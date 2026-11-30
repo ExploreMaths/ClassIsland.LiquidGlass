@@ -1,0 +1,53 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <DefineConstants>$(DefineConstants);LEGACY_SKIA</DefineConstants>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <RootNamespace>ClassIsland.LiquidGlass</RootNamespace>
+    <AssemblyName>ClassIsland.LiquidGlass</AssemblyName>
+    <Version>1.0.0.0</Version>
+    <Platforms>AnyCPU;x64</Platforms>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <!-- ClassIsland 源码（含 ClassIsland.PluginSdk）的位置；可用
+         dotnet build -p:ClassIslandSdkPath=/path/to/ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj 覆盖 -->
+    <ClassIslandSdkPath Condition="'$(ClassIslandSdkPath)' == ''">$(MSBuildThisFileDirectory)../../ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj</ClassIslandSdkPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(ClassIslandSdkPath)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="manifest.yml"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <None Update="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <None Update="icon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <None Update="Licenses/**/*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Shaders\*.sksl" />
+  </ItemGroup>
+
+  <!-- 主题包里的 .axaml / .yml 会被 Avalonia 的默认 glob 抢走，交给 MSBuild 显式复制更稳 -->
+  <Target Name="CopyThemeAssets" AfterTargets="Build">
+    <ItemGroup>
+      <ThemeFiles Include="$(MSBuildProjectDirectory)/Theme/**/*" />
+      <DocFiles Include="$(MSBuildProjectDirectory)/Docs/**/*" />
+    </ItemGroup>
+    <Copy SourceFiles="@(ThemeFiles)"
+          DestinationFolder="$(OutDir)Theme/%(RecursiveDir)"
+          SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(DocFiles)"
+          DestinationFolder="$(OutDir)Docs/%(RecursiveDir)"
+          SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

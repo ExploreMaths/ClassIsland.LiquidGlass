@@ -1,0 +1,27 @@
+float radiusAt(float2 centeredCoord, float4 radii) {
+    if (centeredCoord.x >= 0.0) {
+        if (centeredCoord.y <= 0.0) return radii.y;
+        else return radii.z;
+    } else {
+        if (centeredCoord.y <= 0.0) return radii.x;
+        else return radii.w;
+    }
+}
+
+float sdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    float outside = length(max(cornerCoord, 0.0)) - radius;
+    float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
+    return outside + inside;
+}
+
+float2 gradSdRoundedRect(float2 coord, float2 halfSize, float radius) {
+    float2 cornerCoord = abs(coord) - (halfSize - float2(radius));
+    if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0) {
+        return sign(coord) * normalize(max(cornerCoord, 0.0));
+    } else {
+        // 不用 step()：SkiaSharp 2.88 内置的 SkSL 还没有这个内建函数，会编译失败
+        float gradX = cornerCoord.x >= cornerCoord.y ? 1.0 : 0.0;
+        return sign(coord) * float2(gradX, 1.0 - gradX);
+    }
+}

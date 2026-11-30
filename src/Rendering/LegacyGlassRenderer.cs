@@ -1,0 +1,621 @@
+using System;
+using System.Collections.Generic;
+using ClassIsland.LiquidGlass.Backdrop;
+using SkiaSharp;
+
+namespace ClassIsland.LiquidGlass.Rendering;
+
+/// <summary>
+/// SkiaSharp 2.88（ClassIsland 2.1.0.x / Avalonia 11）用的玻璃渲染器。
+/// <para>
+/// 这个版本的 SkSL 运行时着色器一旦真正参与绘制就会把进程打挂（实测 SIGILL），
+/// 所以这里完全不用 RuntimeEffect，只依赖稳定的图像滤镜：
+/// 把 kyant0/AndroidLiquidGlass 的折射公式在 CPU 上折成一张位移图，
+/// 交给内置 DisplacementMap 采样背景；R/G/B 三次不同位移比例叠出棱边色散；
+/// 边光用 45° 线性渐变描边 + Plus 近似（参数与 SkSL 版一致）。
+/// </para>
+/// </summary>
+internal sealed class LegacyGlassRenderer : IDisposable
+{
+    private readonly Dictionary<(int W, int H, int R, int D, int F), SKImage> _maps = new();
+    private readonly Dictionary<(int W, int H, int R, int A, int F, int O), SKImage> _rims = new();
+
+    public string? ShaderError => null;
+
+    public bool IsAvailable => true;
+
+    public void Draw(SKCanvas canvas, IReadOnlyList<GlassRect> rects, BackdropFrame? frame,
+        float scale, SKPointI surfaceOrigin, GlassStyle style)
+    {
+        foreach (var rect in rects)
+        {
+            if (rect.Width < 2 || rect.Height < 2)
+            {
+                continue;
+            }
+
+            canvas.Save();
+            canvas.Translate((float)rect.X, (float)rect.Y);
+            DrawSingle(canvas, rect, frame, scale, surfaceOrigin, style);
+            canvas.Restore();
+        }
+    }
+
+    private void DrawSingle(SKCanvas canvas, GlassRect rect, BackdropFrame? frame, float scale,
+        SKPointI surfaceOrigin, GlassStyle style)
+    {
+        var w = (float)rect.Width;
+        var h = (float)rect.Height;
+        var radius = (float)Math.Min(rect.Radius, Math.Min(w, h) / 2);
+        var rrect = new SKRoundRect(new SKRect(0, 0, w, h), radius);
+
+        // 1. 投影：上游 ShadowModifier —— 填充形状 → 反向偏移处 Clear → 整层 BlurEffect(radius)
+        if (style.ShadowRadius > 0.1)
+        {
+            DrawShadow(canvas, w, h, radius, scale, style);
+        }
+
+        // 2. 折射 + 色散
+        if (frame != null && style.RefractionHeight > 0.5)
+        {
+            DrawRefraction(canvas, rect, frame, scale, surfaceOrigin, style, radius);
+        }
+
+        // 3. 表面着色（透明模式下不画）
+        if (style.SurfaceOpacity > 0.001)
+        {
+            using var paint = new SKPaint
+            {
+                Color = new SKColor(255, 255, 255, (byte)Math.Clamp(style.SurfaceOpacity * 255, 0, 255)),
+                IsAntialias = true
+            };
+            canvas.DrawRoundRect(rrect, paint);
+        }
+
+        // 4. 边光：上游 DefaultHighlightShader（SDF 方向项）当作 Stroke 画笔
+        if (style.HighlightOpacity > 0.001)
+        {
+            DrawHighlight(canvas, w, h, radius, scale, style);
+        }
+
+        // 5. 内阴影：上游 InnerShadowModifier（填充 → 偏移 Clear → 整层模糊 → 裁回形状）
+        if (style.InnerShadowOpacity > 0.001)
+        {
+            DrawInnerShadow(canvas, w, h, radius, scale, style);
+        }
+    }
+
+    /// <summary>
+    /// 上游 ShadowModifier：离屏画形状（黑 10%）→ 反向偏移 Clear → 整层按 radius 模糊。
+    /// Shadow.radius 默认 24dp，offset = (0, radius/6)，color = black 0.1。
+    /// </summary>
+    private void DrawShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
+    {
+        var rp = (float)style.ShadowRadius * scale;
+        var oy = rp / 6f;
+        var pw = w * scale;
+        var ph = h * scale;
+        var iw = (int)Math.Ceiling(pw + rp * 4f);
+        var ih = (int)Math.Ceiling(ph + rp * 4f + Math.Abs(oy));
+
+        using var surface = SKSurface.Create(new SKImageInfo(iw, ih, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (surface == null)
+        {
+            return;
+        }
+
+        var c = surface.Canvas;
+        c.Translate(rp * 2f, rp * 2f + oy);
+        using (var fill = new SKPaint
+               {
+                   IsAntialias = true,
+                   Color = new SKColor(0, 0, 0, (byte)Math.Clamp(0.1 * 255, 0, 255))
+               })
+        {
+            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), radius * scale), fill);
+        }
+
+        c.Translate(0, -oy);
+        using (var clear = new SKPaint
+               {
+                   IsAntialias = true,
+                   Color = SKColors.Transparent,
+                   BlendMode = SKBlendMode.Clear
+               })
+        {
+            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), radius * scale), clear);
+        }
+
+        using var layer = surface.Snapshot();
+        canvas.Save();
+        canvas.Scale(1f / scale);
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            ImageFilter = SKImageFilter.CreateBlur(Math.Max(0.5f, rp), Math.Max(0.5f, rp))
+        };
+        canvas.DrawImage(layer, -rp * 2f, -rp * 2f, paint);
+        canvas.Restore();
+    }
+
+    /// <summary>
+    /// 上游 HighlightModifier：paint 是 Stroke，strokeWidth = ceil(width*dpi)*2，
+    /// blur = width/2，画笔是 pow(|dot(grad, normal(angle))|, falloff) * color 的着色器，
+    /// 再整体 clip 到形状、Plus 叠加。这里把着色器在 CPU 上烘成一张 alpha 图，其余照抄。
+    /// </summary>
+    private void DrawHighlight(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
+    {
+        var pw = Math.Max(1, (int)Math.Round(w * scale));
+        var ph = Math.Max(1, (int)Math.Round(h * scale));
+        var rp = radius * scale;
+        var rim = GetRimMask(pw, ph, rp, MathF.PI / 4f, 1f, (float)style.HighlightOpacity);
+        if (rim == null)
+        {
+            return;
+        }
+
+        canvas.Save();
+        canvas.Scale(1f / scale);
+        canvas.ClipRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), SKClipOperation.Intersect, true);
+        using var shader = SKShader.CreateImage(rim, SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
+            SKMatrix.CreateIdentity());
+        using var paint = new SKPaint
+        {
+            Shader = shader,
+            IsAntialias = true,
+            Style = SKPaintStyle.Stroke,
+            StrokeWidth = MathF.Ceiling(0.5f * scale) * 2f,
+            BlendMode = SKBlendMode.Plus,
+            MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 0.25f * scale)
+        };
+        canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), paint);
+        canvas.Restore();
+    }
+
+    /// <summary>上游 InnerShadowModifier 的离屏做法：填形状、按 offset 擦掉、整层模糊、裁回形状。</summary>
+    private void DrawInnerShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
+    {
+        var pw = Math.Max(2, (int)Math.Round(w * scale));
+        var ph = Math.Max(2, (int)Math.Round(h * scale));
+        var rp = radius * scale;
+        var blur = (float)style.ShadowRadius * scale;
+        var offY = (float)style.ShadowRadius * scale;
+        var pad = (int)Math.Ceiling(blur * 3f) + 2;
+
+        using var surface = SKSurface.Create(new SKImageInfo(pw + pad * 2, ph + pad * 2,
+            SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (surface == null)
+        {
+            return;
+        }
+
+        var c = surface.Canvas;
+        c.Translate(pad, pad);
+        using (var fill = new SKPaint
+               {
+                   IsAntialias = true,
+                   Color = new SKColor(0, 0, 0, (byte)Math.Clamp(0.15 * 255 * style.InnerShadowOpacity, 0, 255))
+               })
+        {
+            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), fill);
+        }
+
+        c.Translate(0, offY);
+        using (var clear = new SKPaint
+               {
+                   IsAntialias = true,
+                   Color = SKColors.Transparent,
+                   BlendMode = SKBlendMode.Clear
+               })
+        {
+            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), clear);
+        }
+
+        using var layer = surface.Snapshot();
+        canvas.Save();
+        canvas.Scale(1f / scale);
+        canvas.ClipRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), SKClipOperation.Intersect, true);
+        using var paint = new SKPaint
+        {
+            IsAntialias = true,
+            ImageFilter = SKImageFilter.CreateBlur(Math.Max(0.5f, blur), Math.Max(0.5f, blur))
+        };
+        canvas.DrawImage(layer, -pad, -pad, paint);
+        canvas.Restore();
+    }
+
+    /// <summary>
+    /// DefaultHighlightShader 的 CPU 版：alpha = alpha0 * pow(|dot(grad, normal(angle))|, falloff)。
+    /// gradRadius = min(radius*1.5, min(halfSize))，与上游一致。
+    /// </summary>
+    private SKImage? GetRimMask(int w, int h, float radius, float angle, float falloff, float alpha0)
+    {
+        var key = (w, h, (int)MathF.Round(radius * 10f), (int)MathF.Round(angle * 100f),
+            (int)MathF.Round(falloff * 100f), (int)MathF.Round(alpha0 * 100f));
+        if (_rims.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
+        var pixels = bitmap.GetPixels();
+        if (pixels == IntPtr.Zero)
+        {
+            bitmap.Dispose();
+            return null;
+        }
+
+        var halfW = w * 0.5f;
+        var halfH = h * 0.5f;
+        var gradRadius = Math.Min(radius * 1.5f, Math.Min(halfW, halfH));
+        var nx = MathF.Cos(angle);
+        var ny = MathF.Sin(angle);
+        var maxA = Math.Clamp(alpha0, 0f, 1f) * 255f;
+
+        unsafe
+        {
+            var basePtr = (byte*)pixels.ToPointer();
+            var stride = bitmap.RowBytes;
+            for (var y = 0; y < h; y++)
+            {
+                var row = basePtr + y * stride;
+                var cy = y + 0.5f - halfH;
+                for (var x = 0; x < w; x++)
+                {
+                    var cx = x + 0.5f - halfW;
+                    var qx = Math.Abs(cx) - (halfW - gradRadius);
+                    var qy = Math.Abs(cy) - (halfH - gradRadius);
+                    float gx, gy;
+                    if (qx >= 0f || qy >= 0f)
+                    {
+                        var mx = Math.Max(qx, 0f);
+                        var my = Math.Max(qy, 0f);
+                        var len = MathF.Sqrt(mx * mx + my * my);
+                        if (len < 1e-5f)
+                        {
+                            gx = 0f;
+                            gy = 0f;
+                        }
+                        else
+                        {
+                            gx = MathF.Sign(cx) * mx / len;
+                            gy = MathF.Sign(cy) * my / len;
+                        }
+                    }
+                    else
+                    {
+                        var pick = qx >= qy ? 1f : 0f;
+                        gx = MathF.Sign(cx) * pick;
+                        gy = MathF.Sign(cy) * (1f - pick);
+                    }
+
+                    var d = MathF.Abs(gx * nx + gy * ny);
+                    var intensity = falloff == 1f ? d : MathF.Pow(d, falloff);
+                    var a = (byte)Math.Clamp(intensity * maxA, 0, 255);
+                    var o = x * 4;
+                    row[o] = a;
+                    row[o + 1] = a;
+                    row[o + 2] = a;
+                    row[o + 3] = a;
+                }
+            }
+        }
+
+        var image = SKImage.FromBitmap(bitmap);
+        bitmap.Dispose();
+        if (image != null)
+        {
+            _rims[key] = image;
+        }
+
+        return image;
+    }
+
+    private void DrawRefraction(SKCanvas canvas, GlassRect rect, BackdropFrame frame, float scale,
+        SKPointI surfaceOrigin, GlassStyle style, float radius)
+    {
+        var pw = (int)Math.Round(rect.Width * scale);
+        var ph = (int)Math.Round(rect.Height * scale);
+        if (pw < 2 || ph < 2)
+        {
+            return;
+        }
+
+        var range = (float)(Math.Abs(style.RefractionAmount) * 2 + 4);
+        var dispersion = style.ChromaticAberration ? 1f : 0f;
+
+        var left = surfaceOrigin.X - frame.ScreenRect.Left + (float)rect.X * scale;
+        var top = surfaceOrigin.Y - frame.ScreenRect.Top + (float)rect.Y * scale;
+
+        canvas.Save();
+        canvas.Scale(1f / scale);
+        canvas.ClipRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), radius * scale),
+            SKClipOperation.Intersect, true);
+
+        // 上游 backdrop 效果链：vibrancy()（饱和度 1.5 的色彩矩阵）→ blur() → lens()
+        // 这里在同一张离屏图上按这个顺序做：先取背景（含模糊外扩），再做色彩矩阵 + 模糊。
+        var blurSigma = (float)style.BlurRadius * scale;
+        var pad = blurSigma > 0.1f ? (int)Math.Ceiling(blurSigma * 3f) : 0;
+        var cw = pw + pad * 2;
+        var ch = ph + pad * 2;
+
+        using var cropSurface = SKSurface.Create(new SKImageInfo(cw, ch, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (cropSurface == null)
+        {
+            canvas.Restore();
+            return;
+        }
+
+        using (var sampling = new SKPaint { FilterQuality = SKFilterQuality.High })
+        {
+            if (style.Saturation > 0.001 && Math.Abs(style.Saturation - 1.0) > 0.001)
+            {
+                sampling.ColorFilter = SKColorFilter.CreateColorMatrix(SaturationMatrix((float)style.Saturation));
+            }
+
+            if (blurSigma > 0.1f)
+            {
+                sampling.ImageFilter = SKImageFilter.CreateBlur(blurSigma, blurSigma);
+            }
+
+            cropSurface.Canvas.DrawImage(frame.Image, SKRect.Create(left - pad, top - pad, cw, ch),
+                SKRect.Create(0, 0, cw, ch), sampling);
+        }
+
+        using var crop = cropSurface.Snapshot();
+
+        // 上游 RoundedRectRefractionWithDispersionShader 的七次采样，逐次照抄：
+        //   tap = refractedCoord + dispersedCoord * factor，每次只累加自己的通道，
+        //   R 通道总权重 1/3.5*3 + 1/7 = 1，G 为 1/7 + 1/3.5*3 = 1，B 为 1/3*3 = 1。
+        var taps = style.ChromaticAberration
+            ? new[]
+            {
+                (1f,      1f / 3.5f, 0f,        0f),        // red    +1
+                (2f / 3f, 1f / 3.5f, 1f / 7f,   0f),        // orange +2/3
+                (1f / 3f, 1f / 3.5f, 1f / 3.5f, 0f),        // yellow +1/3
+                (0f,      0f,        1f / 3.5f, 0f),        // green   0
+                (-1f / 3f, 0f,       1f / 3.5f, 1f / 3f),   // cyan   -1/3
+                (-2f / 3f, 0f,       0f,        1f / 3f),   // blue   -2/3
+                (-1f,     1f / 7f,   0f,        1f / 3f)    // purple -1
+            }
+            : new[] { (0f, 1f, 1f, 1f) };
+
+        // 三个通道先在同一块离屏面上用 Plus 叠成一张完整的折射图，再整块贴回画布，
+        // 否则 Plus 会连底下原本的背景一起相加，整块变成白的。
+        using var layer = SKSurface.Create(new SKImageInfo(pw, ph, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (layer == null)
+        {
+            canvas.Restore();
+            return;
+        }
+
+        foreach (var (factor, kr, kg, kb) in taps)
+        {
+            var map = GetDisplacement(pw, ph, (int)Math.Round(radius * scale),
+                (float)style.RefractionHeight * scale, (float)(-style.RefractionAmount) * scale,
+                style.DepthEffect, range, dispersion, factor);
+            if (map == null)
+            {
+                continue;
+            }
+
+            using var tapMap = SKImageFilter.CreateImage(map,
+                SKRect.Create(0, 0, pw, ph), SKRect.Create(0, 0, pw, ph), SKFilterQuality.None);
+            var source = kr >= 1f && kg >= 1f && kb >= 1f ? crop : MaskChannel(crop, kr, kg, kb, cw, ch);
+            using var content = SKImageFilter.CreateImage(source,
+                SKRect.Create(0, 0, cw, ch), SKRect.Create(-pad, -pad, cw - pad, ch - pad),
+                SKFilterQuality.None);
+            using var displaced = SKImageFilter.CreateDisplacementMapEffect(
+                SKColorChannel.R, SKColorChannel.G, 2f * range, tapMap, content);
+            using var paint = new SKPaint
+            {
+                ImageFilter = displaced,
+                IsAntialias = true,
+                BlendMode = SKBlendMode.Plus
+            };
+            layer.Canvas.DrawRect(new SKRect(0, 0, pw, ph), paint);
+            if (!ReferenceEquals(source, crop))
+            {
+                source.Dispose();
+            }
+        }
+
+        using var composed = layer.Snapshot();
+        canvas.DrawImage(composed, 0, 0);
+
+        canvas.Restore();
+    }
+
+    /// <summary>上游 colorControlsColorFilter(brightness 0, contrast 1, saturation s) 的色相矩阵。</summary>
+    private static float[] SaturationMatrix(float saturation)
+    {
+        var invSat = 1f - saturation;
+        var r = 0.213f * invSat;
+        var g = 0.715f * invSat;
+        var b = 0.072f * invSat;
+        return new[]
+        {
+            r + saturation, g, b, 0, 0,
+            r, g + saturation, b, 0, 0,
+            r, g, b + saturation, 0, 0,
+            0, 0, 0, 1, 0
+        };
+    }
+
+    /// <summary>把裁出来的背景按通道权重压成一张单色图（用于色散分通道叠加）。</summary>
+    private static SKImage MaskChannel(SKImage crop, float kr, float kg, float kb, int w, int h)
+    {
+        var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (surface == null)
+        {
+            return crop;
+        }
+
+        using (var paint = new SKPaint
+               {
+                   ColorFilter = SKColorFilter.CreateColorMatrix(new[]
+                   {
+                       kr, 0, 0, 0, 0,
+                       0, kg, 0, 0, 0,
+                       0, 0, kb, 0, 0,
+                       0, 0, 0, 1, 0
+                   })
+               })
+        {
+            surface.Canvas.DrawImage(crop, 0, 0, paint);
+        }
+
+        var image = surface.Snapshot();
+        surface.Dispose();
+        return image;
+    }
+
+    /// <summary>
+    /// 位移图：R/G 通道编码 x/y 偏移（0.5 = 不偏移），尺寸不变时复用。
+    /// </summary>
+    private SKImage? GetDisplacement(int w, int h, int radius, float height, float amount,
+        bool depthEffect, float range, float dispersion, float factor)
+    {
+        var key = (w, h, radius, (int)MathF.Round(dispersion * 100f), (int)MathF.Round(factor * 100f));
+        if (_maps.TryGetValue(key, out var cached))
+        {
+            return cached;
+        }
+
+        var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (bitmap.GetPixels() == IntPtr.Zero)
+        {
+            return null;
+        }
+
+        var halfW = w * 0.5f;
+        var halfH = h * 0.5f;
+        var pixels = bitmap.GetPixels();
+        if (pixels == IntPtr.Zero)
+        {
+            bitmap.Dispose();
+            return null;
+        }
+
+        unsafe
+        {
+            var basePtr = (byte*)pixels.ToPointer();
+            var stride = bitmap.RowBytes;
+            for (var y = 0; y < h; y++)
+            {
+                var row = basePtr + y * stride;
+                for (var x = 0; x < w; x++)
+                {
+                    var o = x * 4;
+                    row[o + 2] = 128;
+                    row[o + 3] = 255;
+
+                    var cx = x + 0.5f - halfW;
+                    var cy = y + 0.5f - halfH;
+                    if (!SdfDeform(cx, cy, halfW, halfH, radius, height, amount,
+                            depthEffect ? 1f : 0f, dispersion, factor, out var dx, out var dy))
+                    {
+                        row[o] = 128;
+                        row[o + 1] = 128;
+                        continue;
+                    }
+
+                    row[o] = (byte)Math.Clamp(128f + dx / range * 128f, 0, 255);
+                    row[o + 1] = (byte)Math.Clamp(128f + dy / range * 128f, 0, 255);
+                }
+            }
+        }
+
+        var image = SKImage.FromBitmap(bitmap);
+        bitmap.Dispose();
+        if (image != null)
+        {
+            _maps[key] = image;
+        }
+        return image;
+    }
+
+    /// <summary>圆角矩形折射位移（refraction.sksl 的逐行移植，单位：像素）。</summary>
+    private static bool SdfDeform(float cx, float cy, float halfW, float halfH, float radius,
+        float height, float amount, float depth, float dispersion, float factor,
+        out float dx, out float dy)
+    {
+        dx = dy = 0f;
+
+        var qx = Math.Abs(cx) - (halfW - radius);
+        var qy = Math.Abs(cy) - (halfH - radius);
+        var ox = Math.Max(qx, 0f);
+        var oy = Math.Max(qy, 0f);
+        var sd = (float)Math.Sqrt(ox * (double)ox + oy * (double)oy) - radius + Math.Min(Math.Max(qx, qy), 0f);
+
+        if (-sd >= height)
+        {
+            return false;
+        }
+
+        sd = Math.Min(sd, 0f);
+        var t = Math.Clamp(1f + sd / height, 0f, 1f);
+        var mapped = 1f - (float)Math.Sqrt(Math.Max(0f, 1f - t * t));
+        var d = mapped * amount;
+
+        var gradRadius = Math.Min(radius * 1.5f, Math.Min(halfW, halfH));
+        var gqx = Math.Abs(cx) - (halfW - gradRadius);
+        var gqy = Math.Abs(cy) - (halfH - gradRadius);
+        float gx, gy;
+        if (gqx >= 0f || gqy >= 0f)
+        {
+            var mx = Math.Max(gqx, 0f);
+            var my = Math.Max(gqy, 0f);
+            var len = (float)Math.Sqrt(mx * (double)mx + my * (double)my);
+            if (len < 1e-5f)
+            {
+                return false;
+            }
+            gx = Math.Sign(cx) * mx / len;
+            gy = Math.Sign(cy) * my / len;
+        }
+        else
+        {
+            var pick = gqx >= gqy ? 1f : 0f;
+            gx = Math.Sign(cx) * pick;
+            gy = Math.Sign(cy) * (1f - pick);
+        }
+
+        if (depth > 0f)
+        {
+            // 上游：grad = normalize(gradSdRoundedRect + depthEffect * normalize(centered))
+            var cl = (float)Math.Sqrt(cx * (double)cx + cy * (double)cy) + 1e-4f;
+            gx += depth * cx / cl;
+            gy += depth * cy / cl;
+        }
+
+        // 上游：refractedCoord = coord + d*grad；dispersedCoord = d*grad*chromaticAberration*(cx*cy)/(halfW*halfH)
+        // 第 i 次 tap 采样 refractedCoord + dispersedCoord*factor，等价于 d 乘上 (1 + factor*intensity)。
+        if (factor != 0f)
+        {
+            var intensity = dispersion * (cx * cy) / (halfW * halfH);
+            d *= 1f + factor * intensity;
+        }
+
+        var gl = (float)Math.Sqrt(gx * (double)gx + gy * (double)gy) + 1e-5f;
+        dx = d * gx / gl;
+        dy = d * gy / gl;
+        return true;
+    }
+
+    public void Dispose()
+    {
+        foreach (var item in _maps.Values)
+        {
+            item.Dispose();
+        }
+
+        _maps.Clear();
+        foreach (var item in _rims.Values)
+        {
+            item.Dispose();
+        }
+
+        _rims.Clear();
+    }
+}

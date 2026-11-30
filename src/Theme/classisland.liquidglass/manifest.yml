@@ -1,0 +1,8 @@
+id: classisland.liquidglass
+name: 液态玻璃
+description: 主界面背景换成一块真正会折射的液态玻璃——桌面原样透过，边缘向内弯折出彩色；当主界面长度变化时，玻璃会像水面一样被撑开、回弹、荡两下。
+version: 1.0.0.0
+author: Explore Maths
+url: https://github.com/Kyant0/AndroidLiquidGlass
+banner: banner.png
+verticalSafeAreaPx: 0

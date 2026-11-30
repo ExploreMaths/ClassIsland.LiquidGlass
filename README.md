@@ -1,0 +1,90 @@
+# ClassIsland.LiquidGlass
+
+给 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面换上 **液态玻璃**（Liquid Glass）材质：
+桌面背景原样透过玻璃，只有边缘向内弯折折射，并随行的长度变化像水面一样晃动。
+
+材质算法移植自 [kyant0/AndroidLiquidGlass](https://github.com/kyant0/AndroidLiquidGlass)（SDF + 折射 + 色散 + 边光），
+并按 ClassIsland 2.1.0.x / SkiaSharp 2.88 的能力重写为「位移图 + 图像滤镜」实现。
+
+![截图](docs/screenshot.png)
+
+![晃动](docs/wobble.gif)
+
+## 特性
+
+- **真透明**：玻璃内部逐像素等于背后的桌面（不开模糊、不铺白），只有 12dp 的边缘带发生折射
+- **SDF 折射**：圆角矩形有向距离场 + `circleMap(1 + sd/H)` 的位移曲线，边缘的弯折强度与曲率一致
+- **色散**：7 次采样（red / orange / yellow / green / cyan / blue / purple），带 `(cx*cy)/(halfW*halfH)` 象限项，四角最强、沿轴为零
+- **边光**：`pow(|dot(grad, normal)|, falloff)` 作为描边画笔，45°、0.5dp 宽、Plus 叠加
+- **投影**：填充 → 反向偏移 Clear → 整层模糊（24dp，黑 10%）
+- **晃动**：行宽变化时玻璃先被撑开、过冲、回弹，二阶弹簧 + 液面波
+
+## 安装
+
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.0.0.cipx`
+2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
+3. 在「主题」中启用 `液态玻璃`
+
+便携包目录结构：
+
+```
+ClassIsland.exe
+app-2.1.0.1-0/
+data/
+  Plugins/classisland.liquidglass/   ← 插件放这里
+  Config/Themes/classisland.liquidglass/  ← 主题（插件会自动安装）
+```
+
+## 参数
+
+配置文件：`data/Config/Plugins/classisland.liquidglass/GlassSettings.json`
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `RefractionHeight` | 12 | 折射带宽度（dp） |
+| `RefractionAmount` | 24 | 折射位移量（dp） |
+| `BlurRadius` | 0 | 背景模糊；上游 Transparent 为 2，这里默认关闭 |
+| `Saturation` | 1.0 | 背景饱和度；上游 `vibrancy()` 为 1.5 |
+| `HighlightOpacity` | 0.5 | 边光强度 |
+| `InnerShadowOpacity` | 0 | 内阴影（上游默认不画） |
+| `ShadowRadius` | 24 | 外投影模糊半径（dp） |
+| `DepthEffect` | false | 折射是否叠加向心分量 |
+| `ChromaticAberration` | false | 是否开色散 |
+| `WobbleStrength` | 1 | 晃动幅度 |
+| `WobbleFrequency` | 1.8 | 晃动刚度（Hz） |
+| `WobbleDamping` | 0.5 | 阻尼比，0.4~0.6 会留一次可见余摆 |
+
+## 构建
+
+需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）：
+
+```bash
+git clone https://github.com/ClassIsland/ClassIsland.git
+git clone https://github.com/ExploreMaths/ClassIsland.LiquidGlass.git
+cd ClassIsland.LiquidGlass/src
+dotnet build -c Release -p:ClassIslandSdkPath=../../ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj
+```
+
+产物：`bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，连同同目录的 `manifest.yml`、`icon.png`、`Theme/` 一起放进
+`data/Plugins/classisland.liquidglass/`。
+
+### 为什么有 `LEGACY_SKIA`
+
+ClassIsland 2.1.0.x 用的是 **SkiaSharp 2.88**，它的 SkSL 运行时不支持 `step()` / `shader.eval()`，
+且 `RuntimeEffect` 一旦真正参与绘制会让进程 SIGILL。因此这里把 kyant 的着色器逐行折成 CPU 位移图，
+交给 `SKImageFilter.CreateDisplacementMapEffect` 采样背景，完全不碰 `RuntimeEffect`。
+
+## 已知限制
+
+- 只处理统一圆角的圆角矩形（`radiusAt` 已按四角结构实现，ClassIsland 提供的是统一半径）
+- 主界面为空行时不画玻璃
+- 窗口贴屏幕边缘时，折射采样会按 clamp 外延
+
+## 致谢
+
+- [kyant0/AndroidLiquidGlass](https://github.com/kyant0/AndroidLiquidGlass) — 折射、色散、边光、投影的原始实现（Apache-2.0）
+- [ClassIsland](https://github.com/ClassIsland/ClassIsland) — 插件与主题框架
+
+## 许可
+
+Apache License 2.0，见 [LICENSE](LICENSE)。

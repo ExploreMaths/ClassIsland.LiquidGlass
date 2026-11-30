@@ -1,0 +1,188 @@
+using System;
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace ClassIsland.LiquidGlass.Models;
+
+/// <summary>
+/// 液态玻璃的可调参数，持久化为 PluginConfigFolder/GlassSettings.json。
+/// 默认值取自 AndroidLiquidGlass 中 LiquidButton / Glass Bottom Bar 的推荐组合：
+/// vibrancy + blur(2~4dp) + lens(12dp, 24dp) + 0.5dp 高光。
+/// </summary>
+public class GlassSettings : INotifyPropertyChanged
+{
+    private bool _enabled = true;
+    private string _backdropMode = "auto";
+    private string _backdropImagePath = "";
+    private int _captureFrameRate = 30;
+    private double _refractionHeight = 12;
+    private double _refractionAmount = 24;
+    private bool _depthEffect = true;
+    private bool _chromaticAberration = true;
+    // 默认是上游的 Transparent Liquid Button：不模糊、不增饱和、不铺白，
+    // 玻璃里看到的就是原样的桌面，只有边缘发生折射。
+    private double _blurRadius = 0;
+    private double _saturation = 1.0;
+    private double _surfaceOpacity = 0.0;
+    private double _highlightOpacity = 0.55;
+    private double _innerShadowOpacity = 0.0;
+    private double _shadowRadius = 18;
+    private double _wobbleStrength = 1;
+    private double _wobbleFrequency = 1.8;
+    private double _wobbleDamping = 0.5;
+    private bool _excludeWindowFromCapture = true;
+    private bool _autoEnableTheme = true;
+    private bool _forceTransparentBackground = true;
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    /// <summary>是否启用液态玻璃绘制。</summary>
+    public bool Enabled
+    {
+        get => _enabled;
+        set => Set(ref _enabled, value);
+    }
+
+    /// <summary>背景来源：auto / live / wallpaper / none。</summary>
+    /// <summary>背景图路径。BackgroundMode 为 file 时使用。</summary>
+    public string BackdropImagePath
+    {
+        get => _backdropImagePath;
+        set => Set(ref _backdropImagePath, value);
+    }
+
+    public string BackdropMode
+    {
+        get => _backdropMode;
+        set => Set(ref _backdropMode, value);
+    }
+
+    /// <summary>桌面截取的刷新率（帧/秒）。</summary>
+    public int CaptureFrameRate
+    {
+        get => _captureFrameRate;
+        set => Set(ref _captureFrameRate, value);
+    }
+
+    /// <summary>折射高度（DIP）。必须小于圆角半径，否则圆角处会出现断层。</summary>
+    public double RefractionHeight
+    {
+        get => _refractionHeight;
+        set => Set(ref _refractionHeight, value);
+    }
+
+    /// <summary>折射位移量（DIP）。</summary>
+    public double RefractionAmount
+    {
+        get => _refractionAmount;
+        set => Set(ref _refractionAmount, value);
+    }
+
+    /// <summary>是否启用深度效果。</summary>
+    public bool DepthEffect
+    {
+        get => _depthEffect;
+        set => Set(ref _depthEffect, value);
+    }
+
+    /// <summary>是否启用色散（彩虹边）。</summary>
+    public bool ChromaticAberration
+    {
+        get => _chromaticAberration;
+        set => Set(ref _chromaticAberration, value);
+    }
+
+    /// <summary>模糊半径（DIP）。</summary>
+    public double BlurRadius
+    {
+        get => _blurRadius;
+        set => Set(ref _blurRadius, value);
+    }
+
+    /// <summary>饱和度增益，对应上游 vibrancy() 的 1.5。</summary>
+    public double Saturation
+    {
+        get => _saturation;
+        set => Set(ref _saturation, value);
+    }
+
+    /// <summary>表面着色（提高可读性）的白色不透明度。</summary>
+    public double SurfaceOpacity
+    {
+        get => _surfaceOpacity;
+        set => Set(ref _surfaceOpacity, value);
+    }
+
+    /// <summary>边光不透明度。</summary>
+    public double HighlightOpacity
+    {
+        get => _highlightOpacity;
+        set => Set(ref _highlightOpacity, value);
+    }
+
+    /// <summary>内阴影不透明度。</summary>
+    public double InnerShadowOpacity
+    {
+        get => _innerShadowOpacity;
+        set => Set(ref _innerShadowOpacity, value);
+    }
+
+    /// <summary>外阴影模糊半径（DIP）。</summary>
+    public double ShadowRadius
+    {
+        get => _shadowRadius;
+        set => Set(ref _shadowRadius, value);
+    }
+
+    /// <summary>晃动强度倍率。</summary>
+    public double WobbleStrength
+    {
+        get => _wobbleStrength;
+        set => Set(ref _wobbleStrength, value);
+    }
+
+    /// <summary>晃动频率（Hz）。</summary>
+    public double WobbleFrequency
+    {
+        get => _wobbleFrequency;
+        set => Set(ref _wobbleFrequency, value);
+    }
+
+    /// <summary>晃动阻尼比。</summary>
+    public double WobbleDamping
+    {
+        get => _wobbleDamping;
+        set => Set(ref _wobbleDamping, value);
+    }
+
+    /// <summary>是否把窗口从屏幕截图里排除（避免截到自己，形成递归）。</summary>
+    public bool ExcludeWindowFromCapture
+    {
+        get => _excludeWindowFromCapture;
+        set => Set(ref _excludeWindowFromCapture, value);
+    }
+
+    /// <summary>是否在启动时自动启用随附的「液态玻璃」主题包。</summary>
+    public bool AutoEnableTheme
+    {
+        get => _autoEnableTheme;
+        set => Set(ref _autoEnableTheme, value);
+    }
+
+    /// <summary>是否由插件直接把主界面行背景设为透明（不依赖主题包）。</summary>
+    public bool ForceTransparentBackground
+    {
+        get => _forceTransparentBackground;
+        set => Set(ref _forceTransparentBackground, value);
+    }
+
+    private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (Equals(field, value))
+        {
+            return;
+        }
+        field = value;
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    }
+}

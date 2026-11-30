@@ -1,0 +1,30 @@
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float angle;
+uniform float falloff;
+uniform float glintPhase;
+uniform float glintAmount;
+uniform float opacity;
+
+//{{SDF}}
+
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = coord - halfSize;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    float2 normal = float2(cos(angle), sin(angle));
+    float d = dot(grad, normal);
+    float intensity = pow(abs(d), falloff);
+
+    if (glintAmount > 0.0) {
+        float2 tangent = float2(-normal.y, normal.x);
+        float sweep = 0.5 + 0.5 * sin(dot(centeredCoord, tangent) * 0.06 - glintPhase);
+        intensity *= 1.0 + glintAmount * sweep;
+    }
+
+    float v = intensity * opacity;
+    return half4(v, v, v, v);
+}
