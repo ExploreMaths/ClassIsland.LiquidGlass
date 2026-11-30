@@ -8,6 +8,8 @@
 
 ![截图](docs/screenshot.png)
 
+![细节](docs/detail.png)
+
 ![晃动](docs/wobble.gif)
 
 ## 特性
