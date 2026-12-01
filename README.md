@@ -23,6 +23,7 @@
 - **边光**：`pow(|dot(grad, normal)|, falloff)` 作为描边画笔，45°、0.5dp 宽、Plus 叠加
 - **投影**：填充 → 反向偏移 Clear → 整层模糊（24dp，黑 10%）
 - **晃动**：行宽变化时玻璃先被撑开、过冲、回弹，二阶弹簧 + 液面波
+- **文字色自适应**：玻璃背后偏亮时用黑字、偏暗时用白字，约 1 秒渐变过渡（见下）
 
 ## 安装
 
@@ -58,6 +59,22 @@ data/
 | `WobbleStrength` | 1 | 晃动幅度 |
 | `WobbleFrequency` | 1.8 | 晃动刚度（Hz） |
 | `WobbleDamping` | 0.5 | 阻尼比，0.4~0.6 会留一次可见余摆 |
+| `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限（降 CPU 用） |
+| `AdaptiveForeground` | true | 文字颜色随背景亮度自动切换 |
+
+## 自动文字颜色
+
+对应上游 Experiments 里的 **Adaptive luminance glass**：把玻璃区域缩到 5×5，取 25 个像素按
+`0.2126R + 0.7152G + 0.0722B` 求平均亮度，亮于 0.5 用黑字、暗于 0.5 用白字，中间灰阶平滑过渡
+（时间常数 0.3s，约 1 秒到位；上游是 `tween(1000)` 硬切，这里用连续插值把阈值附近的抖动也吃掉）。
+
+玻璃材质本身不变——仍然是 Transparent 的 lens-only，不引入上游那一页附带的 brightness / contrast / blur。
+
+实现上是通过宿主的 `CustomForegroundColor` + `IsCustomForegroundColorEnabled` 达成的：
+
+- 只在灰度变化超过 1/16 时才写一次，切换过程最多十几写；
+- 插件退出（主界面卸载）时会把这两项还原成你原来的值；
+- 行自己设了自定义前景色的组件不受影响（比如倒计时里的强调色）。
 
 ## 构建
 

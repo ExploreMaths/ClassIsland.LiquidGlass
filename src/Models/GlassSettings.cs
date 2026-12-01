@@ -34,6 +34,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _excludeWindowFromCapture = true;
     private bool _autoEnableTheme = true;
     private bool _forceTransparentBackground = true;
+    private bool _adaptiveForeground = true;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -186,6 +187,16 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _forceTransparentBackground;
         set => Set(ref _forceTransparentBackground, value);
+    }
+
+    /// <summary>
+    /// 文字颜色随背景亮度自动切换（对应上游 Experiments 的 Adaptive luminance glass）：
+    /// 玻璃背后偏亮就用黑字，偏暗就用白字，约 1 秒过渡。只改前景色，不动玻璃材质。
+    /// </summary>
+    public bool AdaptiveForeground
+    {
+        get => _adaptiveForeground;
+        set => Set(ref _adaptiveForeground, value);
     }
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)

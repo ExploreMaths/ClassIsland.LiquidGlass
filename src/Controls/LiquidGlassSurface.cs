@@ -56,6 +56,15 @@ public sealed class LiquidGlassSurface : Control
     private float _bakedScale;
     private bool _dirty = true;
 
+    // 自动前景色（对应上游 Experiments 里的 Adaptive luminance glass）：
+    // 每隔一段时间量一次玻璃背后背景的平均亮度，亮就黑字、暗就白字，中间灰阶过渡。
+    private float _luminanceTarget = 0.5f;
+    private float _luminanceCurrent = 0.5f;
+    private double _appliedGray = -1;
+    private object? _originalForeground;
+    private object? _originalForegroundEnabled;
+    private bool _foregroundSaved;
+
     // 诊断用（LG_PERF=1 时每两秒打印一次烘焙次数与平均耗时）
     internal static double PerfDrawMs;
     internal static int PerfDrawCount;
@@ -136,6 +145,7 @@ public sealed class LiquidGlassSurface : Control
         _source = null;
         _frame?.Dispose();
         _frame = null;
+        RestoreForeground();
         _baked?.Dispose();
         _baked = null;
         _bakedRetired?.Dispose();
@@ -225,6 +235,13 @@ public sealed class LiquidGlassSurface : Control
             captured = TryCapture();
             _lastCapture = now;
         }
+
+        if (captured)
+        {
+            UpdateLuminance();
+        }
+
+        StepAdaptiveForeground(dt);
 
         if (captured || geometryChanged || wobbling)
         {
@@ -472,6 +489,102 @@ public sealed class LiquidGlassSurface : Control
         context.Custom(new BakedGlassDrawOperation(new Rect(0, 0, Bounds.Width, Bounds.Height), _baked));
     }
 
+    /// <summary>
+    /// 量一次玻璃背后背景的平均亮度（0~1，Rec.709 系数），做法和上游一致：
+    /// 把玻璃区域缩到 5×5 再取 25 个像素的均值。
+    /// </summary>
+    private void UpdateLuminance()
+    {
+        if (_frame == null || _rects.Count == 0 || _pixelScale <= 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var union = Union(_rects);
+            // 只取中间 70%，避开折射边缘和边光，取到的才是“玻璃下面真实是什么颜色”
+            var w = union.Width * 0.7;
+            var h = union.Height * 0.7;
+            // _surfaceOrigin 已经是屏幕物理像素，玻璃矩形是 DIP，只有后者需要乘缩放
+            var left = _surfaceOrigin.X - _frame.ScreenRect.Left + (float)((union.X + (union.Width - w) / 2) * _pixelScale);
+            var top = _surfaceOrigin.Y - _frame.ScreenRect.Top + (float)((union.Y + (union.Height - h) / 2) * _pixelScale);
+            var src = new SKRect(left, top, left + (float)(w * _pixelScale), top + (float)(h * _pixelScale));
+
+            using var surface = SKSurface.Create(new SKImageInfo(5, 5, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface == null)
+            {
+                return;
+            }
+
+            surface.Canvas.DrawImage(_frame.Image, src, new SKRect(0, 0, 5, 5));
+            using var snapshot = surface.Snapshot();
+            using var bitmap = new SKBitmap(new SKImageInfo(5, 5, SKColorType.Rgba8888, SKAlphaType.Unpremul));
+            if (!snapshot.ReadPixels(bitmap.Info, bitmap.GetPixels(), bitmap.RowBytes, 0, 0))
+            {
+                return;
+            }
+
+            var sum = 0f;
+            for (var y = 0; y < 5; y++)
+            {
+                for (var x = 0; x < 5; x++)
+                {
+                    var c = bitmap.GetPixel(x, y);
+                    sum += (0.2126f * c.Red + 0.7152f * c.Green + 0.0722f * c.Blue) / 255f;
+                }
+            }
+
+            _luminanceTarget = sum / 25f;
+        }
+        catch
+        {
+            // 取不到就沿用上一次的值
+        }
+    }
+
+    /// <summary>把亮度平滑成灰度前景色写回宿主设置（约 1 秒到位，和上游 tween(1000) 接近）。</summary>
+    private void StepAdaptiveForeground(double dt)
+    {
+        if (!_settings.AdaptiveForeground)
+        {
+            return;
+        }
+
+        // 时间常数 0.3s ≈ 1 秒内完成 95%
+        _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
+
+        // 亮 → 黑字，暗 → 白字；中间用 smoothstep 过渡，避免在阈值附近来回闪
+        var t = Math.Clamp((_luminanceCurrent - 0.42f) / 0.16f, 0f, 1f);
+        t = t * t * (3 - 2 * t);
+        var gray = 1.0 - t;                 // 1 = 黑，0 = 白
+        var level = Math.Round(gray * 16) / 16; // 量化到 16 级，减少设置写入次数
+
+        if (Math.Abs(level - _appliedGray) < 0.001)
+        {
+            return;
+        }
+
+        var v = (byte)Math.Round(level * 255);
+        try
+        {
+            if (!_foregroundSaved)
+            {
+                _originalForeground = ReadAppSetting<object?>("CustomForegroundColor", null);
+                _originalForegroundEnabled = ReadAppSetting<object?>("IsCustomForegroundColorEnabled", null);
+                _foregroundSaved = true;
+            }
+
+            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
+            WriteAppSetting("IsCustomForegroundColorEnabled", true);
+            _appliedGray = level;
+        }
+        catch
+        {
+            // 宿主设置拿不到就算了，不影响玻璃本身
+        }
+    }
+
     /// <summary>把整块玻璃离屏画成一张位图，供后续重绘直接复用。</summary>
     private void Bake(float renderScale)
     {
@@ -632,6 +745,52 @@ public sealed class LiquidGlassSurface : Control
         catch
         {
             _appSettings = null;
+        }
+    }
+
+    /// <summary>插件退出时把宿主的文字颜色设置还原，别把用户的配置改掉。</summary>
+    private void RestoreForeground()
+    {
+        if (!_foregroundSaved)
+        {
+            return;
+        }
+
+        _foregroundSaved = false;
+        try
+        {
+            if (_originalForeground != null)
+            {
+                WriteAppSetting("CustomForegroundColor", _originalForeground);
+            }
+
+            if (_originalForegroundEnabled != null)
+            {
+                WriteAppSetting("IsCustomForegroundColorEnabled", _originalForegroundEnabled);
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+    }
+
+    private void WriteAppSetting(string name, object? value)
+    {
+        ResolveAppSettings();
+        if (_appSettings == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var prop = _appSettings.GetType().GetProperty(name);
+            prop?.SetValue(_appSettings, value);
+        }
+        catch
+        {
+            // ignored
         }
     }
 
