@@ -165,14 +165,26 @@ data/
 
 ## 构建
 
-需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）：
+需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）。两个仓库应放在同一级目录，插件通过相对路径找到 SDK：
+
+```
+某个目录/
+  ClassIsland/                     ← github.com/ClassIsland/ClassIsland
+    ClassIsland.PluginSdk/
+      ClassIsland.PluginSdk.csproj
+  ClassIsland.LiquidGlass/         ← 本仓库
+    src/
+```
 
 ```bash
 git clone https://github.com/ClassIsland/ClassIsland.git
 git clone https://github.com/ExploreMaths/ClassIsland.LiquidGlass.git
 cd ClassIsland.LiquidGlass/src
-dotnet build -c Release -p:ClassIslandSdkPath=../../ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj
+dotnet build -c Release
 ```
+
+SDK 位于其他位置时，用 `-p:ClassIslandSdkPath=<路径>` 指向 `ClassIsland.PluginSdk.csproj`；
+路径不存在时构建会直接给出这条提示，不再抛出一连串找不到 `ClassIsland.Core` 的错误。
 
 产物为 `bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，与其同目录的 `manifest.yml`、`icon.png`、`Theme/`
 一并放入 `data/Plugins/classisland.liquidglass/`。

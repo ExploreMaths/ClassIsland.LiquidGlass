@@ -21,9 +21,15 @@
     <ClassIslandSdkPath Condition="'$(ClassIslandSdkPath)' == ''">$(MSBuildThisFileDirectory)../../ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj</ClassIslandSdkPath>
   </PropertyGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="Exists('$(ClassIslandSdkPath)')">
     <ProjectReference Include="$(ClassIslandSdkPath)" />
   </ItemGroup>
+
+  <!-- 没找到 ClassIsland 源码时只报一条说明，避免后续 2000+ 条 CS0234 把真正原因埋掉 -->
+  <Target Name="EnsureClassIslandSdk" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(ClassIslandSdkPath)')"
+           Text="找不到 ClassIsland 源码：$(ClassIslandSdkPath)&#10;请把 ClassIsland 仓库克隆到与本仓库同级的 ClassIsland 目录（ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj），或用 -p:ClassIslandSdkPath=&lt;路径&gt; 指定该项目文件。" />
+  </Target>
 
   <ItemGroup>
     <!-- 设置页用 FluentAvalonia 的 SettingsExpander，和官方设置页保持同一种卡片。
