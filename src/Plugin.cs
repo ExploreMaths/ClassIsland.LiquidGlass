@@ -25,6 +25,18 @@ public class Plugin : PluginBase
     {
         var settingsPath = Path.Combine(PluginConfigFolder, "GlassSettings.json");
         Settings = ConfigureFileHelper.LoadConfig<GlassSettings>(settingsPath);
+
+        // 仅在设置 LG_OFFLINE_DIR 时触发：把晃动逐帧离屏渲染成 PNG 后退出，用于生成演示动图。
+        var offlineDir = Environment.GetEnvironmentVariable("LG_OFFLINE_DIR");
+        if (!string.IsNullOrEmpty(offlineDir))
+        {
+            var wp = Environment.GetEnvironmentVariable("LG_OFFLINE_WALLPAPER") ?? Settings.BackdropImagePath;
+            var sc = float.TryParse(Environment.GetEnvironmentVariable("LG_OFFLINE_SCALE"), out var s2) ? s2 : 1.59375f;
+            var rt = (Environment.GetEnvironmentVariable("LG_OFFLINE_RECT") ?? "308,32,647,40,20").Split(',');
+            Rendering.OfflineDemoRenderer.Run(offlineDir, settingsPath, wp, -51, -51, sc,
+                double.Parse(rt[0]), double.Parse(rt[1]), double.Parse(rt[2]), double.Parse(rt[3]), double.Parse(rt[4]));
+            Environment.Exit(0);
+        }
         Settings.PropertyChanged += (_, _) =>
         {
             try

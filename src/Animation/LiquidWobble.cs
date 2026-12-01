@@ -33,13 +33,13 @@ internal sealed class LiquidWobble
     private bool _initialized;
 
     /// <summary>跟随刚度（Hz，换算成角频率）。越大越快追上布局。</summary>
-    public double Stiffness { get; set; } = 1.8;
+    public double Stiffness { get; set; } = 2.5;
 
     /// <summary>阻尼比。0.4~0.6 会留下一次可见的余摆，接近 iOS 液态玻璃的手感。</summary>
-    public double Damping { get; set; } = 0.5;
+    public double Damping { get; set; } = 0.6;
 
     /// <summary>变长时玻璃先超出目标尺寸的比例（0~1），即“撑开”的幅度。</summary>
-    public double InflateGain { get; set; } = 0.6;
+    public double InflateGain { get; set; } = 0.0;
 
     /// <summary>液面波的最大振幅（DIP）。</summary>
     public double RippleAmount { get; set; } = 1.0;
@@ -93,27 +93,14 @@ internal sealed class LiquidWobble
             return;
         }
 
-        // 液态玻璃的「晃」：变长时先长过头一点再弹回（像被撑开的水袋），
-        // 变短时先保持原尺寸再慢慢排空——两种情况都不会让内容溢出玻璃边缘。
-        if (dx > 0)
+        // 液态玻璃的「晃」：几何尺寸不跟着布局一起跳变，而是交给弹簧去追新尺寸——
+        // 追的过程里先慢半拍，再带着一次过冲弹回，跟手的是水面而不是刚体。
+        // InflateGain > 0 时额外把目标放大一点，作为可选的“撑开”手感。
+        if (InflateGain > 0)
         {
-            _width = width + dx * InflateGain;
+            _targetWidth += Math.Max(0.0, dx) * InflateGain;
+            _targetHeight += Math.Max(0.0, dy) * InflateGain;
         }
-        else
-        {
-            _width = Math.Max(_width, width);
-        }
-
-        if (dy > 0)
-        {
-            _height = height + dy * InflateGain;
-        }
-        else
-        {
-            _height = Math.Max(_height, height);
-        }
-        _widthVelocity = 0;
-        _heightVelocity = 0;
 
         var magnitude = Math.Abs(dx) + Math.Abs(dy);
         _rippleAmplitude = Math.Min(_rippleAmplitude + Math.Min(5.0, magnitude * 0.18) * RippleAmount, 7.0);
@@ -128,6 +115,34 @@ internal sealed class LiquidWobble
         {
             dirX = 1.0;
         }
+        _angleX = dirX == 0.0 ? 0.2 : dirX;
+        _angleY = dirY == 0.0 ? 0.2 : dirY;
+        var len = Math.Sqrt(_angleX * _angleX + _angleY * _angleY);
+        _angleX /= len;
+        _angleY /= len;
+    }
+
+    /// <summary>演示用：直接给玻璃几何一个位移冲量（不改变布局，也不改目标尺寸）。</summary>
+    public void Impulse(double dw, double dh)
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        _width = Math.Max(1.0, _width + dw);
+        _height = Math.Max(1.0, _height + dh);
+        _widthVelocity = 0;
+        _heightVelocity = 0;
+
+        var magnitude = Math.Abs(dw) + Math.Abs(dh);
+        _rippleAmplitude = Math.Min(5.0, magnitude * 0.18 * RippleAmount);
+        _glintAmplitude = Math.Min(1.0, magnitude / 90.0 * GlintAmount);
+        _ripplePhase = 0.0;
+        _glintPhase = 0.0;
+
+        var dirX = Math.Abs(dw) >= Math.Abs(dh) ? (dw >= 0 ? 1.0 : -1.0) : 0.0;
+        var dirY = dirX == 0.0 ? (dh >= 0 ? 1.0 : -1.0) : 0.0;
         _angleX = dirX == 0.0 ? 0.2 : dirX;
         _angleY = dirY == 0.0 ? 0.2 : dirY;
         var len = Math.Sqrt(_angleX * _angleX + _angleY * _angleY);
