@@ -37,7 +37,14 @@
 | **Adaptive** | 材质同 Transparent，文字颜色按玻璃背后的亮度在黑 / 白之间切换 |
 | **自定义** | 用你自己调的那组参数（折射、模糊、饱和度、晃动、色散、渲染倍率……） |
 
+设置页跟 ClassIsland 自己的设置页同一个排版：`IconText` 分组标题 + FluentAvalonia 的 `SettingsExpander` 卡片，
+每一项都是「图标 · 标题 · 灰色说明 · 右侧控件」，没有另画一套表单。
+
 ![设置页](docs/settings.png)
+
+选「自定义」才会展开下面这组参数：
+
+![自定义材质](docs/settings-custom.png)
 
 ![预设对比](docs/presets.png)
 
@@ -47,7 +54,7 @@
 
 ## 安装
 
-1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.2.1.cipx`
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.3.0.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 
@@ -78,8 +85,8 @@ data/
 | `DepthEffect` | false | 折射是否叠加向心分量 |
 | `ChromaticAberration` | false | 是否开色散 |
 | `WobbleStrength` | 1 | 晃动幅度 |
-| `WobbleFrequency` | 1.8 | 晃动刚度（Hz） |
-| `WobbleDamping` | 0.5 | 阻尼比，0.4~0.6 会留一次可见余摆 |
+| `WobbleFrequency` | 2.5 | 晃动刚度（Hz） |
+| `WobbleDamping` | 0.6 | 阻尼比，0.4~0.6 会留一次可见余摆 |
 | `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限（降 CPU 用） |
 | `AdaptiveForeground` | true | 文字颜色随背景亮度自动切换，仅 `custom` 生效 |
 

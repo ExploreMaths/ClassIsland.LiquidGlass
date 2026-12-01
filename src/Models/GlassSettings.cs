@@ -1,6 +1,7 @@
 using System;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
+using System.Text.Json.Serialization;
 
 namespace ClassIsland.LiquidGlass.Models;
 
@@ -18,19 +19,19 @@ public class GlassSettings : INotifyPropertyChanged
     private double _maxRenderScale = 1.5;
     private double _refractionHeight = 12;
     private double _refractionAmount = 24;
-    private bool _depthEffect = true;
-    private bool _chromaticAberration = true;
+    private bool _depthEffect = false;
+    private bool _chromaticAberration = false;
     // 默认是上游的 Transparent Liquid Button：不模糊、不增饱和、不铺白，
     // 玻璃里看到的就是原样的桌面，只有边缘发生折射。
     private double _blurRadius = 0;
     private double _saturation = 1.0;
     private double _surfaceOpacity = 0.0;
-    private double _highlightOpacity = 0.55;
+    private double _highlightOpacity = 0.5;
     private double _innerShadowOpacity = 0.0;
-    private double _shadowRadius = 18;
+    private double _shadowRadius = 24;
     private double _wobbleStrength = 1;
-    private double _wobbleFrequency = 1.8;
-    private double _wobbleDamping = 0.5;
+    private double _wobbleFrequency = 2.5;
+    private double _wobbleDamping = 0.6;
     private bool _excludeWindowFromCapture = true;
     private bool _autoEnableTheme = true;
     private bool _forceTransparentBackground = true;
@@ -46,8 +47,7 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _enabled, value);
     }
 
-    /// <summary>背景来源：auto / live / wallpaper / none。</summary>
-    /// <summary>背景图路径。BackgroundMode 为 file 时使用。</summary>
+    /// <summary>背景图路径。BackdropMode 为 wallpaper 时使用。</summary>
     public string BackdropImagePath
     {
         get => _backdropImagePath;
@@ -201,22 +201,35 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>当前生效的预设；自定义时为 null。</summary>
+    [JsonIgnore]
     public GlassPresetValues? ActivePreset => GlassPresets.Active(_preset);
 
     /// <summary>是否使用自定义参数。</summary>
+    [JsonIgnore]
     public bool IsCustomPreset => ActivePreset == null;
 
     // 下面这些 Active* 是渲染真正读的值：预设优先，否则回落到用户自己调的字段。
+    [JsonIgnore]
     public double ActiveRefractionHeight => ActivePreset?.RefractionHeight ?? _refractionHeight;
+    [JsonIgnore]
     public double ActiveRefractionAmount => ActivePreset?.RefractionAmount ?? _refractionAmount;
+    [JsonIgnore]
     public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
+    [JsonIgnore]
     public double ActiveSaturation => ActivePreset?.Saturation ?? _saturation;
+    [JsonIgnore]
     public double ActiveSurfaceOpacity => ActivePreset?.SurfaceOpacity ?? _surfaceOpacity;
+    [JsonIgnore]
     public double ActiveHighlightOpacity => ActivePreset?.HighlightOpacity ?? _highlightOpacity;
+    [JsonIgnore]
     public double ActiveInnerShadowOpacity => ActivePreset?.InnerShadowOpacity ?? _innerShadowOpacity;
+    [JsonIgnore]
     public double ActiveShadowRadius => ActivePreset?.ShadowRadius ?? _shadowRadius;
+    [JsonIgnore]
     public bool ActiveDepthEffect => ActivePreset?.DepthEffect ?? _depthEffect;
+    [JsonIgnore]
     public bool ActiveChromaticAberration => ActivePreset?.ChromaticAberration ?? _chromaticAberration;
+    [JsonIgnore]
     public bool ActiveAdaptiveForeground => ActivePreset?.AdaptiveForeground ?? _adaptiveForeground;
 
     /// <summary>

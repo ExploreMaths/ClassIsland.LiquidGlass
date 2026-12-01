@@ -1,156 +1,161 @@
-# ClassIsland 液态玻璃主题
+# ClassIsland.LiquidGlass
 
-把 ClassIsland 的主界面背景换成一块**真正会折射**的液态玻璃：桌面原样从玻璃里透出来（不模糊、不铺白），只有边缘向内弯折并分出彩色（色散），2px 的白色边光沿形状法线流动——也就是上游的 **Transparent Liquid Button**。
-主界面的宽度或高度发生变化时，玻璃不会生硬地跟着变——它会先被撑开、再回弹、荡两下，像水面。
+给 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面换上 **液态玻璃**（Liquid Glass）材质：
+桌面背景原样透过玻璃，只有边缘向内弯折折射，并随行的长度变化像水面一样晃动。
 
-材质完全用 [kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（`backdrop` 模块）的逻辑：圆角矩形 SDF、
-7 次采样色散折射、`vibrancy + blur + lens` 的顺序、0.5dp 高光笔刷。区别只是把 AGSL 换成 SkSL，
-并额外补上了「长度变化 → 晃动」这一层（上游只有交互反馈用的 spring，没有这个动画）。
+材质算法移植自 [kyant0/AndroidLiquidGlass](https://github.com/kyant0/AndroidLiquidGlass)（SDF + 折射 + 色散 + 边光），
+并按 ClassIsland 2.1.0.x / SkiaSharp 2.88 的能力重写为「位移图 + 图像滤镜」实现。
 
-![主界面预览](Docs/preview-desktop.png)
+![截图](docs/screenshot.png)
 
-放在高饱和背景上（上游那个演示 App 的壁纸），透明材质才看得清：画面从玻璃里原样透出来，只有边缘被 lens 弯折。
+![细节](docs/detail.png)
 
-![彩色背景](Docs/preview-desktop-color.png)
+![晃动](docs/wobble.gif)
 
-晃动（主界面多出一行时）：
+> 动图演示的是「在主界面这一行里新增一个组件」：布局宽度 647 → 723 DIP（行是居中的，左右各外扩 38），玻璃用 `spring(0.6, 250)` 去追这个新宽度——先慢半拍、再带一点过冲回正。
+> 帧是用同一套渲染器与弹簧逐帧离屏渲染的（云主机的 X 合成器刷新只有 ~0.5Hz，录屏抓不到这么短的过冲），播放速度为 0.5×。复现：设置 `LG_OFFLINE_DIR`（另见 `LG_OFFLINE_W0/W1/STEP`）后启动，会把每一帧写成 PNG。
 
-![晃动](Docs/preview-wobble.gif)
+## 特性
 
-圆角处的折射与色散特写：
+- **真透明**：玻璃内部逐像素等于背后的桌面（不开模糊、不铺白），只有 12dp 的边缘带发生折射
+- **SDF 折射**：圆角矩形有向距离场 + `circleMap(1 + sd/H)` 的位移曲线，边缘的弯折强度与曲率一致
+- **色散**：7 次采样（red / orange / yellow / green / cyan / blue / purple），带 `(cx*cy)/(halfW*halfH)` 象限项，四角最强、沿轴为零
+- **边光**：`pow(|dot(grad, normal)|, falloff)` 作为描边画笔，45°、0.5dp 宽、Plus 叠加
+- **投影**：填充 → 反向偏移 Clear → 整层模糊（24dp，黑 10%）
+- **晃动**：行宽变化时玻璃先被撑开、过冲、回弹，二阶弹簧 + 液面波
+- **文字色自适应**：玻璃背后偏亮时用黑字、偏暗时用白字，约 1 秒渐变过渡（见下）
+- **四档预设**：Transparent / Surface / Adaptive / 自定义，一个下拉框切换（见下）
 
-![折射特写](Docs/preview-lens.png)
+## 预设
 
-透明 vs 磨砂（同一份 SkSL，只改材质参数）：
+设置页最上面是「材质预设」下拉框。装上插件就一直在用（没有总开关），材质只由这个下拉框决定：
 
-![对比](Docs/preview-compare.png)
+| 预设 | 材质 |
+|---|---|
+| **Transparent** | 全透明：模糊 0、饱和度 1.0、表面着色 0，桌面原样透过，只有 12dp 边缘折射 |
+| **Surface** | 磨砂：模糊 4dp、饱和度 1.5、表面着色 8%、内阴影 12%，像磨砂玻璃压住桌面 |
+| **Adaptive** | 材质同 Transparent，文字颜色按玻璃背后的亮度在黑 / 白之间切换 |
+| **自定义** | 用你自己调的那组参数（折射、模糊、饱和度、晃动、色散、渲染倍率……） |
 
----
+设置页跟 ClassIsland 自己的设置页同一个排版：`IconText` 分组标题 + FluentAvalonia 的 `SettingsExpander` 卡片，
+每一项都是「图标 · 标题 · 灰色说明 · 右侧控件」，没有另画一套表单。
 
-## 它由两部分组成
+![设置页](docs/settings.png)
 
-| 组成 | 作用 |
-| --- | --- |
-| `ClassIsland.LiquidGlass` 插件 | 抓取窗口背后的桌面像素，用 Skia `RuntimeEffect` 画玻璃，并把主界面每行的底色设成透明 |
-| `Theme/classisland.liquidglass` 主题包 | 让主界面自带的底色 / 描边 / 投影让位给插件（XAML 里画不出折射，所以只是个「让路」主题） |
+选「自定义」才会展开下面这组参数：
 
-插件启动后会自动把主题包复制到 `配置目录/Themes/` 并加入启用列表，所以**装插件即可，不需要再手动装主题**。
+![自定义材质](docs/settings-custom.png)
+
+![预设对比](docs/presets.png)
+
+上：Transparent（墙面的光影细节原样透过来）；下：Surface（同样位置被磨平、整体提亮）。
+
+选前三档时，下面的自定义参数不参与计算，数值原样留着你自己的；切回「自定义」立刻恢复。
 
 ## 安装
 
-1. 把 `ClassIsland.LiquidGlass.cipx` 丢进 ClassIsland 的插件安装入口（或在「设置 → 插件」里导入）。
-2. 重启 ClassIsland。
-3. 打开「设置 → 液态玻璃」调整参数；关掉「启用液态玻璃」可即时恢复原样。
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.3.0.cipx`
+2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
+3. 在「主题」中启用 `液态玻璃`
 
-要求：ClassIsland 2.1.x（.NET 10 / Avalonia 12 / SkiaSharp 3.119）。实时桌面截取只支持 Windows 10 2004 及以上。
-
-## 设置项
-
-| 项 | 默认 | 说明 |
-| --- | --- | --- |
-| 背景来源 | 自动 | `实时桌面` 截取窗口背后画面；`壁纸` 直接读桌面壁纸；`纯色` 用程序化色场兜底 |
-| 折射高度 | 12 dp | 边缘被弯折的宽度，建议小于圆角半径 |
-| 折射位移 | 24 dp | 边缘采样向内偏移的距离，越大越像「厚玻璃」 |
-| 模糊半径 | **0** | 0 = 完全透明；调到 10~16 就是上游的 Surface 磨砂质感 |
-| 饱和度 | **1.0** | 1.0 = 不动；1.5 是上游 `vibrancy()` 的磨砂取值 |
-| 表面着色 | **0%** | 0 = 不铺白；6% 是 Surface 的白雾 |
-| 边光 / 内阴影 / 投影 | 55% / 0% / 18dp | 上游 `Highlight` / `InnerShadow` / `Shadow` 的默认量级 |
-| 晃动强度 | 1.0 | 0 关闭晃动；1 为原样；可加到 3 |
-| 晃动频率 | 1.8 Hz | 二阶跟随系统的固有频率 |
-| 晃动阻尼 | 0.5 | 越小余摆越多 |
-| 帧率 | 30 fps | 桌面截取刷新率，掉帧时先降这个 |
-
-## 实现要点
-
-### 1. 折射与色散（移植自上游）
-
-`Shaders/refraction.sksl` 与上游 `Shaders.kt` 逐字对应：
+便携包目录结构：
 
 ```
-sd = sdRoundedRect(centeredCoord, halfSize, radiusAt(centeredCoord, cornerRadii))
-if (-sd >= refractionHeight) return content.eval(coord);   // 内部不折射
-d = circleMap(1 - -sd / refractionHeight) * refractionAmount
-grad = normalize(gradSdRoundedRect(...) + depthEffect * normalize(centeredCoord))
-dispersionIntensity = chromaticAberration * (x * y) / (halfSize.x * halfSize.y)
+ClassIsland.exe
+app-2.1.0.1-0/
+data/
+  Plugins/classisland.liquidglass/   ← 插件放这里
+  Config/Themes/classisland.liquidglass/  ← 主题（插件会自动安装）
 ```
 
-然后按 `<red> <orange> <yellow> <green> <cyan> <blue> <purple>` 七个采样点累加，
-各通道权重 `r/3.5`、`g/3.5`、`b/3.0`、`a/7.0` 与上游完全一致——色散不是近似的「加法边缘」，而是真的一次七次采样。
+## 参数
 
-和上游的两点差异：
+配置文件：`data/Config/Plugins/classisland.liquidglass/GlassSettings.json`
 
-* 上游的 `offset` uniform（用于把画布原点挪到形状原点）在这里由 `canvas.Translate(rect.X, rect.Y)` 代替，着色器里的坐标天然以面板左上角为 0。
-* 多了 `ripple*` / `glint*` 均匀变量，给晃动用，静止时它们为 0，等于没有。
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `Preset` | adaptive | 材质预设：`transparent` / `surface` / `adaptive` / `custom` |
+| `RefractionHeight` | 12 | 折射带宽度（dp），仅 `custom` 生效 |
+| `RefractionAmount` | 24 | 折射位移量（dp） |
+| `BlurRadius` | 0 | 背景模糊；上游 Transparent 为 2，这里默认关闭 |
+| `Saturation` | 1.0 | 背景饱和度；上游 `vibrancy()` 为 1.5 |
+| `HighlightOpacity` | 0.5 | 边光强度 |
+| `InnerShadowOpacity` | 0 | 内阴影（上游默认不画） |
+| `ShadowRadius` | 24 | 外投影模糊半径（dp） |
+| `DepthEffect` | false | 折射是否叠加向心分量 |
+| `ChromaticAberration` | false | 是否开色散 |
+| `WobbleStrength` | 1 | 晃动幅度 |
+| `WobbleFrequency` | 2.5 | 晃动刚度（Hz） |
+| `WobbleDamping` | 0.6 | 阻尼比，0.4~0.6 会留一次可见余摆 |
+| `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限（降 CPU 用） |
+| `AdaptiveForeground` | true | 文字颜色随背景亮度自动切换，仅 `custom` 生效 |
 
-### 2. 边光
+## 自动文字颜色
 
-`Shaders/highlight.sksl` 用同一个 SDF 的法线与光方向加权：
+![对比](docs/adaptive-foreground.png)
 
-```
-intensity = pow(abs(dot(grad, normal)), falloff)
-```
+对应上游 Experiments 里的 **Adaptive luminance glass**：把玻璃区域缩到 5×5，取 25 个像素按
+`0.2126R + 0.7152G + 0.0722B` 求平均亮度，亮于 0.5 用黑字、暗于 0.5 用白字，中间灰阶平滑过渡
+（时间常数 0.3s，约 1 秒到位；上游是 `tween(1000)` 硬切，这里用连续插值把阈值附近的抖动也吃掉）。
 
-画成 2px 描边 + 0.25dp 模糊 + `Plus` 混合，并在形状内裁剪——也就是上游 `HighlightModifier` 的做法。
+玻璃材质本身不变——仍然是 Transparent 的 lens-only，不引入上游那一页附带的 brightness / contrast / blur。
 
-### 3. 绘制顺序
+实现上是通过宿主的 `CustomForegroundColor` + `IsCustomForegroundColorEnabled` 达成的：
 
-严格按上游文档（`color filter ⇒ blur ⇒ lens`），Transparent 时前两步为空：
+- 只在灰度变化超过 1/16 时才写一次，切换过程最多十几写；
+- 插件退出（主界面卸载）时会把这两项还原成你原来的值；
+- 行自己设了自定义前景色的组件不受影响（比如倒计时里的强调色）。
 
-```
-投影(drop shadow) → 折射(色散) → 表面着色(白 6%) → 边光(Plus) → 内阴影
-```
+## 构建
 
-默认走的是上游的 **Transparent** 分支：完全没有 colorFilter、没有 blur、没有 surface，
-着色器的 `content` 直接就是屏幕像素，所以玻璃里看到的桌面是原样的，只有折射区被弯折。
-`vibrancy`（1.5 倍饱和度，亮度权重 0.213 / 0.715 / 0.072，与上游 `ColorFilter.kt` 相同）与
-`SKImageFilter.CreateBlur` 只在把模糊/饱和度调离默认值时才执行，并且整张背景只算一次，多块玻璃共用。
-
-### 4. 晃动（本项目新增）
-
-AndroidLiquidGlass 没有「尺寸变化」的动画，所以这里补了一个二阶跟随系统（`Animation/LiquidWobble.cs`）：
-
-* 玻璃的尺寸不去直接等于布局尺寸，而是作为弹簧去追它：`ω = 2π·f`，`k = ω²`，`c = 2ζω`，半隐式欧拉积分。
-* 变长时先把玻璃**撑过头**（`+Δ · 0.6`）再弹回；变短时先保持原尺寸再慢慢排空，两种情况都不会让文字溢出玻璃边缘。
-* 变化量同时激发一圈沿边缘传播的液面波：`rippleAmp · exp(sd/decay) · sin(dot(coord, dir) · freq − phase)`，
-  直接加在折射位移上，于是玻璃边缘真的会像水面一样抖一下，且振幅随时间指数衰减。
-* 另有一道沿法线扫过的高光（`glintPhase`），随变化量淡入淡出。
-
-`拉伸比例` 在绘制时按「当前面板尺寸」换算成每块玻璃的缩放，因此岛屿分离模式（每行一个胶囊）里每一行都会一起晃。
-
-### 5. 接进 ClassIsland
-
-* `LiquidGlassController` 在 `AppBase.Current.AppStarted` 后等主窗口出现，把 `LiquidGlassSurface` 插到主界面 `GridRoot` 的第 0 层（内容之下）。
-* 每帧用 `RootMainWindowLinesItemsControl.GetRealizedContainers()` + `TransformToVisual` 求每行位置；
-  `Settings.IsIslandSeperated` 为真时逐行画，否则合并成一整块。
-* 桌面像素用 `BitBlt` 从屏幕 DC 抓，同时 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 把主窗口自己排除掉，
-  否则会截到自己形成无限递归。
-* 主界面行底色通过写本地值（优先级高于任何主题样式）变透明，主题开关变化时自动还原。
-
-## 从源码构建
+需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）：
 
 ```bash
-dotnet build -c Release          # 需要 .NET 10 SDK
+git clone https://github.com/ClassIsland/ClassIsland.git
+git clone https://github.com/ExploreMaths/ClassIsland.LiquidGlass.git
+cd ClassIsland.LiquidGlass/src
+dotnet build -c Release -p:ClassIslandSdkPath=../../ClassIsland/ClassIsland.PluginSdk/ClassIsland.PluginSdk.csproj
 ```
 
-产物在 `bin/Release/net10.0/`：把该目录打成 zip 并改名 `ClassIsland.LiquidGlass.cipx` 即可分发
-（zip 根目录要有 `manifest.yml`）。
+产物：`bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，连同同目录的 `manifest.yml`、`icon.png`、`Theme/` 一起放进
+`data/Plugins/classisland.liquidglass/`。
 
-离线校验着色器（不需要 Windows）：
+### 为什么有 `LEGACY_SKIA`
 
-```bash
-python3 tools/render_preview.py all
-```
-
-用 `skia-python` 加载**同一份** `Shaders/*.sksl` 渲染预览图，可以逐像素检查折射 / 色散 / 边光是否正确。
+ClassIsland 2.1.0.x 用的是 **SkiaSharp 2.88**，它的 SkSL 运行时不支持 `step()` / `shader.eval()`，
+且 `RuntimeEffect` 一旦真正参与绘制会让进程 SIGILL。因此这里把 kyant 的着色器逐行折成 CPU 位移图，
+交给 `SKImageFilter.CreateDisplacementMapEffect` 采样背景，完全不碰 `RuntimeEffect`。
 
 ## 已知限制
 
-* 实时桌面截取只在 Windows 生效；其他平台自动降级到「壁纸」或「程序化色场」，玻璃仍然会画，只是背景不是活的。
-* `WDA_EXCLUDEFROMCAPTURE` 在部分屏幕录制软件 / 远程桌面下会被忽略，此时玻璃里会映出窗口自己（递归画面），把「背景来源」改成「壁纸」即可。
-* 每帧从屏幕 DC 抓一次像素，4K 屏 + 大面积玻璃时建议把帧率降到 20 fps。
+- 只处理统一圆角的圆角矩形（`radiusAt` 已按四角结构实现，ClassIsland 提供的是统一半径）
+- 主界面为空行时不画玻璃
+- 窗口贴屏幕边缘时，折射采样会按 clamp 外延
 
-## 致谢与许可
+## 致谢
 
-* 折射、色散、边光的实现来自 [kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)（Apache-2.0），
-  本项目的 SkSL 版本是其 AGSL 着色器的等价移植，许可证见 `Licenses/AndroidLiquidGlass-APACHE-2.0.txt`。
-* 图标与预览图中的壁纸来自 [picsum.photos](https://picsum.photos)（Unsplash 授权）。
+- [kyant0/AndroidLiquidGlass](https://github.com/kyant0/AndroidLiquidGlass) — 折射、色散、边光、投影的原始实现（Apache-2.0）
+- [ClassIsland](https://github.com/ClassIsland/ClassIsland) — 插件与主题框架
+
+## 许可
+
+Apache License 2.0，见 [LICENSE](LICENSE)。
+
+## 性能
+
+玻璃是纯 CPU 合成的（SkiaSharp 这版没有 `RuntimeEffect`），所以开销基本只看像素数。插件做了四件事把它压下来：
+
+- **空闲不重画**：几何、背景没变化时完全不重绘；窗口因为时钟跳秒而重绘时，也只是贴一张已经烘焙好的位图，不再重跑折射和高光。
+- **背景按需抓取**：`backdropMode` 为 `file` 时壁纸是静态的，只在几何变化或每 5 秒兜底刷新时抓一次；只有实时桌面才按 `captureFrameRate` 走。
+- **渲染倍率封顶**：`maxRenderScale`（默认 `1.5`）限制玻璃层分辨率，屏幕缩放更高时先按 1.5 倍画好再放大。文字由宿主自己绘制，清晰度不受影响；4K 200% 缩放下设成 `1.0` 还能再省一半。
+- **巡检降频**：静止时定时器从 60Hz 降到约 8Hz 只做几何检测，动画期间才回到 60Hz。
+
+想进一步降：
+```json
+{
+  "captureFrameRate": 10,
+  "maxRenderScale": 1.0,
+  "chromaticAberration": false,
+  "shadowRadius": 8
+}
+```
