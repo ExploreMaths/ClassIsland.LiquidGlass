@@ -37,6 +37,8 @@
 | **Adaptive** | 材质同 Transparent，文字颜色按玻璃背后的亮度在黑 / 白之间切换 |
 | **自定义** | 用你自己调的那组参数（折射、模糊、饱和度、晃动、色散、渲染倍率……） |
 
+![设置页](docs/settings.png)
+
 ![预设对比](docs/presets.png)
 
 上：Transparent（墙面的光影细节原样透过来）；下：Surface（同样位置被磨平、整体提亮）。
@@ -45,7 +47,7 @@
 
 ## 安装
 
-1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.0.1.cipx`
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.2.1.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 

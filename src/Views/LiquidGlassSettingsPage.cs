@@ -35,17 +35,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var panel = new StackPanel
         {
             Spacing = 12,
-            Margin = new Thickness(0, 0, 0, 24),
+            Margin = new Thickness(0, 0, 12, 24),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
-
-        panel.Children.Add(new TextBlock
-        {
-            Text = "液态玻璃材质",
-            FontSize = 20,
-            FontWeight = FontWeight.SemiBold,
-            Margin = new Thickness(0, 0, 0, 4)
-        });
 
         panel.Children.Add(BuildHint(
             "装上这个插件后主界面就一直使用液态玻璃，没有总开关。材质用下面的预设切换；选「自定义」时，才会用你自己调的参数。"));
@@ -91,8 +83,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         presetPanel.Children.Add(description);
         panel.Children.Add(presetPanel);
 
-        panel.Children.Add(customPanel);
-
         panel.Children.Add(Choice("背景来源", new[] { "auto", "live", "wallpaper", "none" },
             new[] { "自动", "实时桌面", "壁纸", "程序化色场" },
             v => _settings.BackdropMode = v, _settings.BackdropMode));
@@ -103,6 +93,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(Toggle("把窗口从截屏中排除", v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
         panel.Children.Add(Toggle("直接透明化主界面行背景", v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
         panel.Children.Add(Toggle("启动时自动启用「液态玻璃」主题", v => _settings.AutoEnableTheme = v, _settings.AutoEnableTheme));
+
+        panel.Children.Add(customPanel);
 
         Content = new ScrollViewer
         {
