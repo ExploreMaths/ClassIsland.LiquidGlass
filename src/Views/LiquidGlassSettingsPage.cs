@@ -24,12 +24,17 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
     private static readonly string[] PresetKeys =
     {
-        GlassPresets.Transparent, GlassPresets.Surface, GlassPresets.Adaptive, GlassPresets.Custom
+        GlassPresets.Transparent, GlassPresets.Surface, GlassPresets.Adaptive,
+        GlassPresets.AdaptiveFull, GlassPresets.Custom
     };
 
     private static readonly string[] PresetLabels =
     {
-        "Transparent（全透明）", "Surface（磨砂）", "Adaptive（全透明 + 文字自适应）", "自定义"
+        "Transparent（全透明）",
+        "Surface（磨砂）",
+        "Adaptive（文本自适应）",
+        "Adaptive Full（文本 + 背景全自适应）",
+        "自定义"
     };
 
     public LiquidGlassSettingsPage(GlassSettings settings)
@@ -122,8 +127,16 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         SyncPresetUi();
     }
 
-    private static string NormalizePreset(string? preset) =>
-        preset?.Trim().ToLowerInvariant() is { } p && GlassPresets.IsKnown(p) ? p : GlassPresets.Custom;
+    private static string NormalizePreset(string? preset)
+    {
+        var p = preset?.Trim().ToLowerInvariant();
+        if (p is "adaptive-full" or "adaptive_full")
+        {
+            p = GlassPresets.AdaptiveFull;
+        }
+
+        return p != null && GlassPresets.IsKnown(p) ? p : GlassPresets.Custom;
+    }
 
     /// <summary>自定义材质参数：一整组卡片，只有预设选「自定义」时出现。</summary>
     private Control BuildCustomSection()

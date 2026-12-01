@@ -232,6 +232,10 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public bool ActiveAdaptiveForeground => ActivePreset?.AdaptiveForeground ?? _adaptiveForeground;
 
+    /// <summary>材质本身是否也随亮度自适应（只有「全自适应」预设会打开）。</summary>
+    [JsonIgnore]
+    public bool ActiveAdaptiveBackground => ActivePreset?.AdaptiveBackground ?? false;
+
     /// <summary>
     /// 文字颜色随背景亮度自动切换（对应上游 Experiments 的 Adaptive luminance glass）：
     /// 玻璃背后偏亮就用黑字，偏暗就用白字，约 1 秒过渡。只改前景色，不动玻璃材质。

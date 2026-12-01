@@ -28,7 +28,7 @@
 - **投影**：填充 → 反向偏移 Clear → 整层模糊（24dp，黑 10%）
 - **晃动**：行宽变化时玻璃先被撑开、过冲、回弹，二阶弹簧 + 液面波
 - **文字色自适应**：玻璃背后偏亮时用黑字、偏暗时用白字，约 1 秒渐变过渡（见下）
-- **四档预设**：Transparent / Surface / Adaptive / 自定义，一个下拉框切换（见下）
+- **五档预设**：Transparent / Surface / Adaptive / Adaptive Full / 自定义，一个下拉框切换（见下）
 
 ## 预设
 
@@ -38,7 +38,8 @@
 |---|---|
 | **Transparent** | 全透明：模糊 0、饱和度 1.0、表面着色 0，桌面原样透过，只有 12dp 边缘折射 |
 | **Surface** | 磨砂：模糊 4dp、饱和度 1.5、表面着色 8%、内阴影 12%，像磨砂玻璃压住桌面 |
-| **Adaptive** | 材质同 Transparent，文字颜色按玻璃背后的亮度在黑 / 白之间切换 |
+| **Adaptive**（文本自适应） | 材质同 Transparent，只有文字颜色按玻璃背后的亮度在黑 / 白之间切换 |
+| **Adaptive Full**（文本 + 背景全自适应） | 文字和材质一起变：越亮越白越糊（blur 8→16dp、提亮、压对比），越暗越暗越清（blur 8→2dp、压暗），对齐上游 Adaptive luminance glass |
 | **自定义** | 用你自己调的那组参数（折射、模糊、饱和度、晃动、色散、渲染倍率……） |
 
 设置页跟 ClassIsland 自己的设置页同一个排版：`IconText` 分组标题 + FluentAvalonia 的 `SettingsExpander` 卡片，
@@ -54,11 +55,11 @@
 
 上：Transparent（墙面的光影细节原样透过来）；下：Surface（同样位置被磨平、整体提亮）。
 
-选前三档时，下面的自定义参数不参与计算，数值原样留着你自己的；切回「自定义」立刻恢复。
+选前四档时，下面的自定义参数不参与计算，数值原样留着你自己的；切回「自定义」立刻恢复。
 
 ## 安装
 
-1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.3.0.cipx`
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.3.1.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 
@@ -78,7 +79,7 @@ data/
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `Preset` | adaptive | 材质预设：`transparent` / `surface` / `adaptive` / `custom` |
+| `Preset` | adaptive | 材质预设：`transparent` / `surface` / `adaptive` / `adaptivefull` / `custom` |
 | `RefractionHeight` | 12 | 折射带宽度（dp），仅 `custom` 生效 |
 | `RefractionAmount` | 24 | 折射位移量（dp） |
 | `BlurRadius` | 0 | 背景模糊；上游 Transparent 为 2，这里默认关闭 |
@@ -93,6 +94,7 @@ data/
 | `WobbleDamping` | 0.6 | 阻尼比，0.4~0.6 会留一次可见余摆 |
 | `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限（降 CPU 用） |
 | `AdaptiveForeground` | true | 文字颜色随背景亮度自动切换，仅 `custom` 生效 |
+| `Brightness` / `Contrast` | 0 / 1 | 材质提亮与压对比，内部由 `adaptivefull` 按亮度算出来，`custom` 下不开放 |
 
 ## 自动文字颜色
 
@@ -102,7 +104,25 @@ data/
 `0.2126R + 0.7152G + 0.0722B` 求平均亮度，亮于 0.5 用黑字、暗于 0.5 用白字，中间灰阶平滑过渡
 （时间常数 0.3s，约 1 秒到位；上游是 `tween(1000)` 硬切，这里用连续插值把阈值附近的抖动也吃掉）。
 
-玻璃材质本身不变——仍然是 Transparent 的 lens-only，不引入上游那一页附带的 brightness / contrast / blur。
+**Adaptive** 只动文字，玻璃材质不变——仍然是 Transparent 的 lens-only。
+
+**Adaptive Full** 连材质一起交给亮度。上游那一页的做法是先把亮度映射成
+`l = sign(x)·x²`（`x = 2·luminance − 1`），再算三组值：
+
+| 量 | 亮侧（l > 0） | 暗侧（l < 0） |
+|---|---|---|
+| brightness | 0.1 → 0.5 | 0.1 → −0.2 |
+| contrast | 1 → 0 | 1 |
+| blur | 8dp → 16dp | 8dp → 2dp |
+| saturation | 1.5 | 1.5 |
+
+![全自适应](docs/adaptive-full.png)
+
+上：深色桌面——玻璃压暗、边缘变清、文字转白；下：浅色桌面——玻璃提亮、整体变糊、文字转黑。
+
+也就是浅色桌面上玻璃更白更糊、深色桌面上更暗更锐。这里把 contrast / brightness / saturation
+合成一个 `colorControlsColorFilter` 矩阵（与上游 `backdrop/effects/ColorFilter.kt` 同一套公式，
+平移量走 0~255 尺度），值只在量化到 0.01 后才重新烘焙，静止时不额外吃 CPU。
 
 实现上是通过宿主的 `CustomForegroundColor` + `IsCustomForegroundColorEnabled` 达成的：
 

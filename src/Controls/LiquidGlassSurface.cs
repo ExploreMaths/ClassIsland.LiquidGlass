@@ -65,6 +65,13 @@ public sealed class LiquidGlassSurface : Control
     private object? _originalForegroundEnabled;
     private bool _foregroundSaved;
 
+    // 全自适应（AdaptiveFull）：材质本身也跟着亮度走，这里存平滑后的当帧值。
+    private double _dynBrightness;
+    private double _dynContrast = 1;
+    private double _dynBlur = 8;
+    private double _dynSaturation = 1.5;
+    private bool _dynInitialized;
+
     // 诊断用（LG_PERF=1 时每两秒打印一次烘焙次数与平均耗时）
     internal static double PerfDrawMs;
     internal static int PerfDrawCount;
@@ -252,6 +259,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         StepAdaptiveForeground(dt);
+        StepAdaptiveBackground(dt);
 
         if (captured || geometryChanged || wobbling)
         {
@@ -595,6 +603,62 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
+    /// <summary>
+    /// 全自适应：亮度先映射成上游那条 <c>l = sign(x)·x²</c> 曲线（x = 2·luminance − 1），
+    /// 再分别算出 brightness / contrast / blur：越亮越白越糊（blur 8→16dp、contrast 1→0），
+    /// 越暗越暗越清（brightness 0.1→−0.2、blur 8→2dp）。saturation 固定 1.5。
+    /// 只在量化后真的变了才置脏重烘焙，避免每帧白烧 GPU。
+    /// </summary>
+    private void StepAdaptiveBackground(double dt)
+    {
+        if (!_settings.ActiveAdaptiveBackground)
+        {
+            _dynInitialized = false;
+            return;
+        }
+
+        var x = _luminanceCurrent * 2f - 1f;
+        var l = MathF.Sign(x) * x * x;
+
+        var targetBrightness = l > 0f ? Lerp(0.1f, 0.5f, l) : Lerp(0.1f, -0.2f, -l);
+        var targetContrast = l > 0f ? Lerp(1f, 0f, l) : 1f;
+        var targetBlur = l > 0f ? Lerp(8f, 16f, l) : Lerp(8f, 2f, -l);
+        const double targetSaturation = 1.5;
+
+        if (!_dynInitialized)
+        {
+            _dynBrightness = targetBrightness;
+            _dynContrast = targetContrast;
+            _dynBlur = targetBlur;
+            _dynSaturation = targetSaturation;
+            _dynInitialized = true;
+            _dirty = true;
+            InvalidateVisual();
+            return;
+        }
+
+        // 亮度本身已在 StepAdaptiveForeground 里做过 0.3s 平滑，这里只做量化限流。
+        var brightness = Math.Round(targetBrightness * 100) / 100;
+        var contrast = Math.Round(targetContrast * 100) / 100;
+        var blur = Math.Round(targetBlur * 4) / 4;
+
+        if (Math.Abs(brightness - _dynBrightness) < 0.0001 &&
+            Math.Abs(contrast - _dynContrast) < 0.0001 &&
+            Math.Abs(blur - _dynBlur) < 0.0001)
+        {
+            return;
+        }
+
+        _dynBrightness = brightness;
+        _dynContrast = contrast;
+        _dynBlur = blur;
+        _dynSaturation = targetSaturation;
+        _dirty = true;
+        InvalidateVisual();
+    }
+
+    private static double Lerp(double a, double b, double t) => a + (b - a) * t;
+
     /// <summary>把整块玻璃离屏画成一张位图，供后续重绘直接复用。</summary>
     private void Bake(float renderScale)
     {
@@ -639,6 +703,20 @@ public sealed class LiquidGlassSurface : Control
         _style.RefractionAmount = _settings.ActiveRefractionAmount;
         _style.BlurRadius = _settings.ActiveBlurRadius;
         _style.Saturation = _settings.ActiveSaturation;
+
+        if (_settings.ActiveAdaptiveBackground)
+        {
+            // 全自适应：材质参数改由亮度算出来的当帧值接管
+            _style.Brightness = _dynBrightness;
+            _style.Contrast = _dynContrast;
+            _style.BlurRadius = _dynBlur;
+            _style.Saturation = _dynSaturation;
+        }
+        else
+        {
+            _style.Brightness = 0;
+            _style.Contrast = 1;
+        }
         _style.SurfaceOpacity = _settings.ActiveSurfaceOpacity;
         _style.HighlightOpacity = _settings.ActiveHighlightOpacity;
         _style.InnerShadowOpacity = _settings.ActiveInnerShadowOpacity;

@@ -348,9 +348,13 @@ internal sealed class LegacyGlassRenderer : IDisposable
 
         using (var sampling = new SKPaint { FilterQuality = SKFilterQuality.High })
         {
-            if (style.Saturation > 0.001 && Math.Abs(style.Saturation - 1.0) > 0.001)
+            // 上游 colorControls(brightness, contrast, saturation) 三项合成一个矩阵
+            var sat = (float)style.Saturation;
+            var bri = (float)style.Brightness;
+            var con = (float)style.Contrast;
+            if (Math.Abs(sat - 1f) > 0.001f || Math.Abs(bri) > 0.001f || Math.Abs(con - 1f) > 0.001f)
             {
-                sampling.ColorFilter = SKColorFilter.CreateColorMatrix(SaturationMatrix((float)style.Saturation));
+                sampling.ColorFilter = SKColorFilter.CreateColorMatrix(ColorControlsMatrix(bri, con, sat));
             }
 
             if (blurSigma > 0.1f)
@@ -426,18 +430,31 @@ internal sealed class LegacyGlassRenderer : IDisposable
         canvas.Restore();
     }
 
-    /// <summary>上游 colorControlsColorFilter(brightness 0, contrast 1, saturation s) 的色相矩阵。</summary>
-    private static float[] SaturationMatrix(float saturation)
+    /// <summary>
+    /// 上游 <c>colorControlsColorFilter(brightness, contrast, saturation)</c> 的等价矩阵，
+    /// 逐行照抄自 backdrop/effects/ColorFilter.kt：平移量 t 用 0~255 尺度。
+    /// </summary>
+    private static float[] ColorControlsMatrix(float brightness, float contrast, float saturation)
     {
         var invSat = 1f - saturation;
         var r = 0.213f * invSat;
         var g = 0.715f * invSat;
         var b = 0.072f * invSat;
+
+        var c = contrast;
+        var t = (0.5f - c * 0.5f + brightness) * 255f;
+        var s = saturation;
+
+        var cr = c * r;
+        var cg = c * g;
+        var cb = c * b;
+        var cs = c * s;
+
         return new[]
         {
-            r + saturation, g, b, 0, 0,
-            r, g + saturation, b, 0, 0,
-            r, g, b + saturation, 0, 0,
+            cr + cs, cg, cb, 0, t,
+            cr, cg + cs, cb, 0, t,
+            cr, cg, cb + cs, 0, t,
             0, 0, 0, 1, 0
         };
     }

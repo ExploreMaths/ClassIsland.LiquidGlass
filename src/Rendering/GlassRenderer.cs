@@ -21,6 +21,12 @@ internal sealed class GlassStyle
     public double RefractionAmount { get; set; } = 24;
     public double BlurRadius { get; set; } = 14;
     public double Saturation { get; set; } = 1.5;
+
+    /// <summary>对应上游 colorControls 的 brightness（0 为不调整，正值提亮、负值压暗）。</summary>
+    public double Brightness { get; set; }
+
+    /// <summary>对应上游 colorControls 的 contrast（1 为不调整，0 会把画面压成中灰）。</summary>
+    public double Contrast { get; set; } = 1;
     public double SurfaceOpacity { get; set; } = 0.06;
     public double HighlightOpacity { get; set; } = 0.5;
     public double InnerShadowOpacity { get; set; } = 0.15;
@@ -288,20 +294,24 @@ internal sealed class GlassRenderer : IDisposable
         }
 
         // 完全透明的材质：没有任何色彩/模糊处理，直接把桌面像素喂给折射着色器。
-        if (style.BlurRadius <= 0.05 && Math.Abs(style.Saturation - 1.0) < 0.01)
+        if (style.BlurRadius <= 0.05 && Math.Abs(style.Saturation - 1.0) < 0.01 &&
+            Math.Abs(style.Brightness) < 0.001 && Math.Abs(style.Contrast - 1.0) < 0.001)
         {
             return frame.Image;
         }
 
         var rect = frame.ScreenRect;
         if (_blurredBackdrop != null && _blurredRect == rect && Math.Abs(_blurredScale - scale) < 0.01 &&
-            _lastBlur == style.BlurRadius && _lastSaturation == style.Saturation)
+            _lastBlur == style.BlurRadius && _lastSaturation == style.Saturation &&
+            _lastBrightness == style.Brightness && _lastContrast == style.Contrast)
         {
             return _blurredBackdrop;
         }
 
         _lastBlur = style.BlurRadius;
         _lastSaturation = style.Saturation;
+        _lastBrightness = style.Brightness;
+        _lastContrast = style.Contrast;
         _blurredBackdrop?.Dispose();
         _blurredBackdrop = null;
 
@@ -318,7 +328,8 @@ internal sealed class GlassRenderer : IDisposable
         canvas.Clear(SKColors.Transparent);
 
         var sigma = (float)Math.Max(0.1, style.BlurRadius * 0.65 * scale);
-        using var colorFilter = SKColorFilter.CreateColorMatrix(BuildSaturationMatrix((float)style.Saturation));
+        using var colorFilter = SKColorFilter.CreateColorMatrix(
+            ColorControlsMatrix((float)style.Brightness, (float)style.Contrast, (float)style.Saturation));
         using var filter = SKImageFilter.CreateBlur(
             sigma, sigma, SKShaderTileMode.Clamp,
             SKImageFilter.CreateColorFilter(colorFilter));
@@ -335,21 +346,33 @@ internal sealed class GlassRenderer : IDisposable
     private int _blurHeight;
     private double _lastBlur = -1;
     private double _lastSaturation = -1;
+    private double _lastBrightness = double.NaN;
+    private double _lastContrast = double.NaN;
 
     /// <summary>
-    /// 与 AndroidLiquidGlass 的 1.5 倍饱和度等效的颜色矩阵（亮度权重 0.213/0.715/0.072）。
+    /// 上游 <c>colorControlsColorFilter(brightness, contrast, saturation)</c> 的等价矩阵：
+    /// 亮度权重 0.213/0.715/0.072，contrast 绕中灰缩放，最后叠 brightness 平移（0~255 尺度）。
     /// </summary>
-    private static float[] BuildSaturationMatrix(float saturation)
+    private static float[] ColorControlsMatrix(float brightness, float contrast, float saturation)
     {
-        var inv = 1f - saturation;
-        var r = 0.213f * inv;
-        var g = 0.715f * inv;
-        var b = 0.072f * inv;
+        var invSat = 1f - saturation;
+        var r = 0.213f * invSat;
+        var g = 0.715f * invSat;
+        var b = 0.072f * invSat;
+
+        var c = contrast;
+        var t = (0.5f - c * 0.5f + brightness) * 255f;
+
+        var cr = c * r;
+        var cg = c * g;
+        var cb = c * b;
+        var cs = c * saturation;
+
         return new[]
         {
-            r + saturation, g, b, 0f, 0f,
-            r, g + saturation, b, 0f, 0f,
-            r, g, b + saturation, 0f, 0f,
+            cr + cs, cg, cb, 0f, t,
+            cr, cg + cs, cb, 0f, t,
+            cr, cg, cb + cs, 0f, t,
             0f, 0f, 0f, 1f, 0f
         };
     }

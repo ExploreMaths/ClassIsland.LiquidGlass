@@ -29,6 +29,7 @@ public sealed class LiquidGlassController : IDisposable
     private DispatcherTimer? _attachTimer;
     private DispatcherTimer? _patchTimer;
     private bool _themeHandled;
+    private bool _patchLogged;
 
     private readonly Dictionary<Border, (IBrush? Background, Thickness Thickness, BoxShadows Shadow)> _patched = new();
 
@@ -206,10 +207,16 @@ public sealed class LiquidGlassController : IDisposable
             {
                 _patched.Remove(border);
             }
+
+            if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _patched.Count > 0 && !_patchLogged)
+            {
+                _patchLogged = true;
+                Console.WriteLine($"[LG-DIAG] patched {_patched.Count} line backgrounds");
+            }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // ignored
+            Console.WriteLine("[LG-DIAG] patch failed " + ex);
         }
     }
 
