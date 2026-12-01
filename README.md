@@ -59,7 +59,7 @@
 
 ## 安装
 
-1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.3.1.cipx`
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.3.2.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 
@@ -121,8 +121,10 @@ data/
 上：深色桌面——玻璃压暗、边缘变清、文字转白；下：浅色桌面——玻璃提亮、整体变糊、文字转黑。
 
 也就是浅色桌面上玻璃更白更糊、深色桌面上更暗更锐。这里把 contrast / brightness / saturation
-合成一个 `colorControlsColorFilter` 矩阵（与上游 `backdrop/effects/ColorFilter.kt` 同一套公式，
-平移量走 0~255 尺度），值只在量化到 0.01 后才重新烘焙，静止时不额外吃 CPU。
+合成一个 `colorControlsColorFilter` 矩阵，公式与上游 `backdrop/effects/ColorFilter.kt` 逐行对应；
+唯一要换的是平移尺度：上游 Android `ColorMatrix` 的平移是 0~255，Skia 的颜色分量是 0~1，
+所以 `t = 0.5 − 0.5·contrast + brightness` 不能乘 255，否则整条玻璃会被提亮成不透明白板。
+值只在量化到 0.01 后才重新烘焙，静止时不额外吃 CPU。
 
 实现上是通过宿主的 `CustomForegroundColor` + `IsCustomForegroundColorEnabled` 达成的：
 

@@ -442,7 +442,9 @@ internal sealed class LegacyGlassRenderer : IDisposable
         var b = 0.072f * invSat;
 
         var c = contrast;
-        var t = (0.5f - c * 0.5f + brightness) * 255f;
+        // Skia 的颜色分量是 0~1 归一化，平移量也要用 0~1；上游 Android 的 ColorMatrix 是 0~255 尺度，
+        // 直接乘 255 会把整块玻璃提亮成不透明白板。
+        var t = 0.5f - c * 0.5f + brightness;
         var s = saturation;
 
         var cr = c * r;
