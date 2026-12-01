@@ -93,3 +93,22 @@ ClassIsland 2.1.0.x 用的是 **SkiaSharp 2.88**，它的 SkSL 运行时不支�
 ## 许可
 
 Apache License 2.0，见 [LICENSE](LICENSE)。
+
+## 性能
+
+玻璃是纯 CPU 合成的（SkiaSharp 这版没有 `RuntimeEffect`），所以开销基本只看像素数。插件做了四件事把它压下来：
+
+- **空闲不重画**：几何、背景没变化时完全不重绘；窗口因为时钟跳秒而重绘时，也只是贴一张已经烘焙好的位图，不再重跑折射和高光。
+- **背景按需抓取**：`backdropMode` 为 `file` 时壁纸是静态的，只在几何变化或每 5 秒兜底刷新时抓一次；只有实时桌面才按 `captureFrameRate` 走。
+- **渲染倍率封顶**：`maxRenderScale`（默认 `1.5`）限制玻璃层分辨率，屏幕缩放更高时先按 1.5 倍画好再放大。文字由宿主自己绘制，清晰度不受影响；4K 200% 缩放下设成 `1.0` 还能再省一半。
+- **巡检降频**：静止时定时器从 60Hz 降到约 8Hz 只做几何检测，动画期间才回到 60Hz。
+
+想进一步降：
+```json
+{
+  "captureFrameRate": 10,
+  "maxRenderScale": 1.0,
+  "chromaticAberration": false,
+  "shadowRadius": 8
+}
+```

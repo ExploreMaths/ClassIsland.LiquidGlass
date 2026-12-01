@@ -48,6 +48,39 @@ public sealed class LiquidGlassSurface : Control
 
     private SKPointI _surfaceOrigin;
     private float _pixelScale = 1;
+
+    // 烘焙缓存：把整块玻璃先画成一张位图，窗口因为时钟/文字变化重绘时只贴这张图，
+    // 不再重跑一遍折射与高光（这是闲置时 CPU 占用的主要来源）。
+    private SKImage? _baked;
+    private SKImage? _bakedRetired;
+    private float _bakedScale;
+    private bool _dirty = true;
+
+    // 诊断用（LG_PERF=1 时每两秒打印一次烘焙次数与平均耗时）
+    internal static double PerfDrawMs;
+    internal static int PerfDrawCount;
+    private static readonly bool PerfEnabled = Environment.GetEnvironmentVariable("LG_PERF") == "1";
+    private static long _perfLastTick;
+
+    internal static void ReportPerf()
+    {
+        if (!PerfEnabled)
+        {
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (now - _perfLastTick < 2000)
+        {
+            return;
+        }
+
+        _perfLastTick = now;
+        var avg = PerfDrawMs / Math.Max(1, PerfDrawCount);
+        Console.WriteLine($"[LG-PERF] bakes={PerfDrawCount} avg={avg:0.0}ms");
+        PerfDrawMs = 0;
+        PerfDrawCount = 0;
+    }
     private DateTime _lastTick;
     private DateTime _lastCapture = DateTime.MinValue;
     private long _lastPaintLog;
@@ -90,7 +123,7 @@ public sealed class LiquidGlassSurface : Control
         _source ??= BackdropSourceFactory.Create(_settings, _window);
 
         _lastTick = DateTime.UtcNow;
-        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(16), DispatcherPriority.Render, OnTick);
+        _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, OnTick);
         _timer.Start();
     }
 
@@ -103,6 +136,10 @@ public sealed class LiquidGlassSurface : Control
         _source = null;
         _frame?.Dispose();
         _frame = null;
+        _baked?.Dispose();
+        _baked = null;
+        _bakedRetired?.Dispose();
+        _bakedRetired = null;
         foreach (var f in _retiredFrames)
         {
             f.Dispose();
@@ -133,14 +170,15 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var rects = MeasureRects();
-        Console.WriteLine("[LG-DIAG] rects=" + rects.Count);
         if (rects.Count == 0)
         {
             if (_rects.Count > 0)
             {
                 _rects = rects;
+                _dirty = true;
                 InvalidateVisual();
             }
+            SetTickInterval(false);
             return;
         }
 
@@ -167,20 +205,68 @@ public sealed class LiquidGlassSurface : Control
         _panel = panel;
 
         var wobbled = ApplyWobble(rects, panel);
-        _rects = wobbled;
 
+        // 只有几何真的变了才重画：静止时这里一直是 false，
+        // 于是既不抓背景也不触发重绘，CPU 占用接近 0。
+        var geometryChanged = !SameGeometry(wobbled, _rects);
+        _rects = wobbled;
+        var wobbling = !_wobble.IsIdle;
+        if (geometryChanged)
+        {
+            _lastCapture = DateTime.MinValue;
+        }
+
+        // 静态壁纸（file 模式）内容不会变，几秒刷新一次足够；实时桌面才按 CaptureFrameRate 走。
+        var live = _source?.IsLive ?? false;
+        var intervalMs = live ? 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 5, 120) : 5000.0;
         var captured = false;
-        var frameInterval = TimeSpan.FromMilliseconds(1000.0 / Math.Clamp(_settings.CaptureFrameRate, 5, 120));
-        if (now - _lastCapture >= frameInterval)
+        if (_lastCapture == DateTime.MinValue || (now - _lastCapture).TotalMilliseconds >= intervalMs)
         {
             captured = TryCapture();
             _lastCapture = now;
         }
 
-        if (captured || !_wobble.IsIdle)
+        if (captured || geometryChanged || wobbling)
         {
+            _dirty = true;
             InvalidateVisual();
         }
+
+        SetTickInterval(wobbling || DemoWobble);
+    }
+
+    /// <summary>动画期间按 60fps 走，其余时间降到 ~8Hz 巡检，避免空转。</summary>
+    private void SetTickInterval(bool animating)
+    {
+        if (_timer == null)
+        {
+            return;
+        }
+
+        var want = animating ? 16 : 120;
+        if (Math.Abs(_timer.Interval.TotalMilliseconds - want) > 1)
+        {
+            _timer.Interval = TimeSpan.FromMilliseconds(want);
+        }
+    }
+
+    private static bool SameGeometry(List<GlassRect> a, List<GlassRect> b)
+    {
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (Math.Abs(a[i].X - b[i].X) > 0.02 || Math.Abs(a[i].Y - b[i].Y) > 0.02 ||
+                Math.Abs(a[i].Width - b[i].Width) > 0.02 || Math.Abs(a[i].Height - b[i].Height) > 0.02)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private ItemsControl? FindItemsControl()
@@ -281,8 +367,6 @@ public sealed class LiquidGlassSurface : Control
                     null => "null",
                     _ => bg.ToString()
                 };
-                Console.WriteLine($"[LG-DIAG] border b={border.Bounds} aabb={shape} bg={bgTxt} op={border.Opacity} cr={border.CornerRadius} vis={border.IsVisible}");
-
                 shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius));
             }
 
@@ -301,10 +385,6 @@ public sealed class LiquidGlassSurface : Control
 
             var rect = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
                 .TransformToAABB(matrix.Value);
-            if (Environment.TickCount64 - _lastPaintLog > 2000)
-            {
-                Console.WriteLine($"[LG-DIAG] container bounds={container.Bounds} matrix={matrix.Value} aabb={rect} items={items.Bounds} ctrl={Bounds}");
-            }
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
         }
 
@@ -372,22 +452,61 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        if (Environment.TickCount64 - _lastPaintLog > 1000)
+        // 玻璃层的实际分辨率：默认跟随屏幕缩放，但不超过 MaxRenderScale。
+        // 4K / 200% 上按 1.5 倍画再放大，像素少了 44%，文字由宿主自己绘制，清晰度不受影响。
+        var targetScale = _pixelScale > 0.05f ? _pixelScale : 1f;
+        var renderScale = Math.Min(targetScale,
+            (float)Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0));
+
+        if (_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f)
         {
-            _lastPaintLog = Environment.TickCount64;
-            var tl = TopLevel.GetTopLevel(this);
-            Console.WriteLine($"[LG-DIAG] op0={ReadAppSetting<double>("BackgroundOpacity", -1):0.00} n={_rects.Count} rects={string.Join(" | ", _rects.Select(r => $"{r.X:0},{r.Y:0} {r.Width:0}x{r.Height:0}"))} bounds={Bounds.Width:0}x{Bounds.Height:0} scale={_pixelScale} origin={_surfaceOrigin.X},{_surfaceOrigin.Y} frameRect={(_frame == null ? "null" : _frame.ScreenRect.Left + "," + _frame.ScreenRect.Top + " " + _frame.ScreenRect.Width + "x" + _frame.ScreenRect.Height)} rs={(tl == null ? -1 : tl.RenderScaling)} p2s0={this.PointToScreen(new Point(0, 0))} p2s1={this.PointToScreen(new Point(1, 1))}");
+            Bake(renderScale);
+            _dirty = false;
         }
 
-        var op = new LiquidGlassDrawOperation(
-            new Rect(0, 0, Bounds.Width, Bounds.Height),
-            _rects.ToArray(),
-            _frame,
-            _surfaceOrigin,
-            _pixelScale,
-            BuildStyle(),
-            _renderer);
-        context.Custom(op);
+        if (_baked == null)
+        {
+            return;
+        }
+
+        context.Custom(new BakedGlassDrawOperation(new Rect(0, 0, Bounds.Width, Bounds.Height), _baked));
+    }
+
+    /// <summary>把整块玻璃离屏画成一张位图，供后续重绘直接复用。</summary>
+    private void Bake(float renderScale)
+    {
+        var w = (int)Math.Ceiling(Bounds.Width * renderScale);
+        var h = (int)Math.Ceiling(Bounds.Height * renderScale);
+        if (w <= 0 || h <= 0 || w > 16384 || h > 16384)
+        {
+            return;
+        }
+
+        var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var surface = SKSurface.Create(info);
+        if (surface == null)
+        {
+            return;
+        }
+
+        var canvas = surface.Canvas;
+        canvas.Clear(SKColors.Transparent);
+        canvas.Save();
+        canvas.Scale(renderScale);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        _renderer.Draw(canvas, _rects, _frame, _pixelScale, _surfaceOrigin, BuildStyle());
+        sw.Stop();
+        canvas.Restore();
+        PerfDrawMs += sw.Elapsed.TotalMilliseconds;
+        PerfDrawCount++;
+        ReportPerf();
+
+        var image = surface.Snapshot();
+        // 旧的图可能还被上一帧的绘制操作引用，先挂起一轮再释放。
+        _bakedRetired?.Dispose();
+        _bakedRetired = _baked;
+        _baked = image;
+        _bakedScale = renderScale;
     }
 
     private GlassStyle BuildStyle()
@@ -445,7 +564,6 @@ public sealed class LiquidGlassSurface : Control
                 origin.X - pad + width, origin.Y - pad + height);
 
             var frame = _source.Capture(screenRect, scale);
-            Console.WriteLine("[LG-DIAG] capture src=" + _source.GetType().Name + " rect=" + screenRect.Width + "x" + screenRect.Height + " frame=" + (frame != null));
             if (frame == null)
             {
                 return false;
@@ -453,13 +571,6 @@ public sealed class LiquidGlassSurface : Control
 
             _surfaceOrigin = new SKPointI(origin.X, origin.Y);
             _pixelScale = scale;
-            if (!System.IO.File.Exists("/tmp/lg_frame.png"))
-            {
-                using var data = frame.Image.Encode(SKEncodedImageFormat.Png, 90);
-                System.IO.File.WriteAllBytes("/tmp/lg_frame.png", data.ToArray());
-                Console.WriteLine($"[LG-DIAG] dumped frame {frame.Image.Width}x{frame.Image.Height}");
-            }
-
             if (_frame != null)
             {
                 _retiredFrames.Add(_frame);
