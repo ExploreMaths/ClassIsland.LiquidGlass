@@ -24,10 +24,28 @@
 - **投影**：填充 → 反向偏移 Clear → 整层模糊（24dp，黑 10%）
 - **晃动**：行宽变化时玻璃先被撑开、过冲、回弹，二阶弹簧 + 液面波
 - **文字色自适应**：玻璃背后偏亮时用黑字、偏暗时用白字，约 1 秒渐变过渡（见下）
+- **四档预设**：Transparent / Surface / Adaptive / 自定义，一个下拉框切换（见下）
+
+## 预设
+
+设置页最上面是「材质预设」下拉框。装上插件就一直在用（没有总开关），材质只由这个下拉框决定：
+
+| 预设 | 材质 |
+|---|---|
+| **Transparent** | 全透明：模糊 0、饱和度 1.0、表面着色 0，桌面原样透过，只有 12dp 边缘折射 |
+| **Surface** | 磨砂：模糊 4dp、饱和度 1.5、表面着色 8%、内阴影 12%，像磨砂玻璃压住桌面 |
+| **Adaptive** | 材质同 Transparent，文字颜色按玻璃背后的亮度在黑 / 白之间切换 |
+| **自定义** | 用你自己调的那组参数（折射、模糊、饱和度、晃动、色散、渲染倍率……） |
+
+![预设对比](docs/presets.png)
+
+上：Transparent（墙面的光影细节原样透过来）；下：Surface（同样位置被磨平、整体提亮）。
+
+选前三档时，下面的自定义参数不参与计算，数值原样留着你自己的；切回「自定义」立刻恢复。
 
 ## 安装
 
-1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.0.0.cipx`
+1. 下载 Release 里的 `ClassIsland.LiquidGlass-1.0.1.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 里「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 
@@ -47,7 +65,8 @@ data/
 
 | 参数 | 默认 | 说明 |
 |---|---|---|
-| `RefractionHeight` | 12 | 折射带宽度（dp） |
+| `Preset` | adaptive | 材质预设：`transparent` / `surface` / `adaptive` / `custom` |
+| `RefractionHeight` | 12 | 折射带宽度（dp），仅 `custom` 生效 |
 | `RefractionAmount` | 24 | 折射位移量（dp） |
 | `BlurRadius` | 0 | 背景模糊；上游 Transparent 为 2，这里默认关闭 |
 | `Saturation` | 1.0 | 背景饱和度；上游 `vibrancy()` 为 1.5 |
@@ -60,7 +79,7 @@ data/
 | `WobbleFrequency` | 1.8 | 晃动刚度（Hz） |
 | `WobbleDamping` | 0.5 | 阻尼比，0.4~0.6 会留一次可见余摆 |
 | `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限（降 CPU 用） |
-| `AdaptiveForeground` | true | 文字颜色随背景亮度自动切换 |
+| `AdaptiveForeground` | true | 文字颜色随背景亮度自动切换，仅 `custom` 生效 |
 
 ## 自动文字颜色
 

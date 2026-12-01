@@ -35,6 +35,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _autoEnableTheme = true;
     private bool _forceTransparentBackground = true;
     private bool _adaptiveForeground = true;
+    private string _preset = GlassPresets.Adaptive;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -188,6 +189,35 @@ public class GlassSettings : INotifyPropertyChanged
         get => _forceTransparentBackground;
         set => Set(ref _forceTransparentBackground, value);
     }
+
+    /// <summary>
+    /// 材质预设：transparent / surface / adaptive / custom。
+    /// 非 custom 时，下面所有材质参数都不参与计算，改用 <see cref="GlassPresets"/> 里的固定值。
+    /// </summary>
+    public string Preset
+    {
+        get => _preset;
+        set => Set(ref _preset, value);
+    }
+
+    /// <summary>当前生效的预设；自定义时为 null。</summary>
+    public GlassPresetValues? ActivePreset => GlassPresets.Active(_preset);
+
+    /// <summary>是否使用自定义参数。</summary>
+    public bool IsCustomPreset => ActivePreset == null;
+
+    // 下面这些 Active* 是渲染真正读的值：预设优先，否则回落到用户自己调的字段。
+    public double ActiveRefractionHeight => ActivePreset?.RefractionHeight ?? _refractionHeight;
+    public double ActiveRefractionAmount => ActivePreset?.RefractionAmount ?? _refractionAmount;
+    public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
+    public double ActiveSaturation => ActivePreset?.Saturation ?? _saturation;
+    public double ActiveSurfaceOpacity => ActivePreset?.SurfaceOpacity ?? _surfaceOpacity;
+    public double ActiveHighlightOpacity => ActivePreset?.HighlightOpacity ?? _highlightOpacity;
+    public double ActiveInnerShadowOpacity => ActivePreset?.InnerShadowOpacity ?? _innerShadowOpacity;
+    public double ActiveShadowRadius => ActivePreset?.ShadowRadius ?? _shadowRadius;
+    public bool ActiveDepthEffect => ActivePreset?.DepthEffect ?? _depthEffect;
+    public bool ActiveChromaticAberration => ActivePreset?.ChromaticAberration ?? _chromaticAberration;
+    public bool ActiveAdaptiveForeground => ActivePreset?.AdaptiveForeground ?? _adaptiveForeground;
 
     /// <summary>
     /// 文字颜色随背景亮度自动切换（对应上游 Experiments 的 Adaptive luminance glass）：

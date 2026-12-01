@@ -26,6 +26,13 @@ public class Plugin : PluginBase
         var settingsPath = Path.Combine(PluginConfigFolder, "GlassSettings.json");
         Settings = ConfigureFileHelper.LoadConfig<GlassSettings>(settingsPath);
 
+        // 装了就必须启用：旧的「启用液态玻璃」开关已经移除，老配置里关着的话在这里纠正过来。
+        Settings.Enabled = true;
+        if (string.IsNullOrWhiteSpace(Settings.Preset))
+        {
+            Settings.Preset = GlassPresets.Adaptive;
+        }
+
         // 仅在设置 LG_OFFLINE_DIR 时触发：把晃动逐帧离屏渲染成 PNG 后退出，用于生成演示动图。
         var offlineDir = Environment.GetEnvironmentVariable("LG_OFFLINE_DIR");
         if (!string.IsNullOrEmpty(offlineDir))

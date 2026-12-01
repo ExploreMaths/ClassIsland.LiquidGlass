@@ -134,10 +134,14 @@ public sealed class LiquidGlassSurface : Control
         _lastTick = DateTime.UtcNow;
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Render, OnTick);
         _timer.Start();
+
+        // 设置页改了预设或参数时，几何没变也要重新烘焙一次
+        _settings.PropertyChanged += OnSettingsChanged;
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _settings.PropertyChanged -= OnSettingsChanged;
         _timer?.Stop();
         _timer = null;
         _renderer.Dispose();
@@ -156,6 +160,12 @@ public sealed class LiquidGlassSurface : Control
         }
         _retiredFrames.Clear();
         base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        _dirty = true;
+        InvalidateVisual();
     }
 
     private void OnTick(object? sender, EventArgs e)
@@ -546,7 +556,7 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>把亮度平滑成灰度前景色写回宿主设置（约 1 秒到位，和上游 tween(1000) 接近）。</summary>
     private void StepAdaptiveForeground(double dt)
     {
-        if (!_settings.AdaptiveForeground)
+        if (!_settings.ActiveAdaptiveForeground)
         {
             return;
         }
@@ -624,16 +634,17 @@ public sealed class LiquidGlassSurface : Control
 
     private GlassStyle BuildStyle()
     {
-        _style.RefractionHeight = _settings.RefractionHeight;
-        _style.RefractionAmount = _settings.RefractionAmount;
-        _style.BlurRadius = _settings.BlurRadius;
-        _style.Saturation = _settings.Saturation;
-        _style.SurfaceOpacity = _settings.SurfaceOpacity;
-        _style.HighlightOpacity = _settings.HighlightOpacity;
-        _style.InnerShadowOpacity = _settings.InnerShadowOpacity;
-        _style.DepthEffect = _settings.DepthEffect;
-        _style.ChromaticAberration = _settings.ChromaticAberration;
-        _style.ShadowRadius = _settings.ShadowRadius;
+        // 预设优先：选了 transparent / surface / adaptive 时，用户填的数值不参与计算
+        _style.RefractionHeight = _settings.ActiveRefractionHeight;
+        _style.RefractionAmount = _settings.ActiveRefractionAmount;
+        _style.BlurRadius = _settings.ActiveBlurRadius;
+        _style.Saturation = _settings.ActiveSaturation;
+        _style.SurfaceOpacity = _settings.ActiveSurfaceOpacity;
+        _style.HighlightOpacity = _settings.ActiveHighlightOpacity;
+        _style.InnerShadowOpacity = _settings.ActiveInnerShadowOpacity;
+        _style.DepthEffect = _settings.ActiveDepthEffect;
+        _style.ChromaticAberration = _settings.ActiveChromaticAberration;
+        _style.ShadowRadius = _settings.ActiveShadowRadius;
         _style.RippleAmplitude = _wobble.RippleAmplitude * Math.Clamp(_settings.WobbleStrength, 0, 3);
         _style.RipplePhase = _wobble.RipplePhase;
         _style.RippleFrequency = _wobble.RippleFrequency;
