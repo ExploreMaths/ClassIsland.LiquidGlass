@@ -51,6 +51,11 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         try
         {
             EnsureAffinity();
+            if (_failed)
+            {
+                return null;
+            }
+
             EnsureResources(screenRect.Width, screenRect.Height);
 
             if (_desktopDc == IntPtr.Zero)
@@ -86,8 +91,15 @@ internal sealed class ScreenBackdropSource : IBackdropSource
             return;
         }
 
+        // 排除失败时绝不能继续抓屏：那会把窗口自身（连同上一帧玻璃和文字）截回来，
+        // 逐帧叠加成灰块 / 重影。宁可让玻璃没有背景，也不能留下自捕获回环。
+        if (!Win32.SetWindowDisplayAffinity(_windowHandle, Win32.WdaExcludeFromCapture))
+        {
+            _failed = true;
+            return;
+        }
+
         _affinityApplied = true;
-        Win32.SetWindowDisplayAffinity(_windowHandle, Win32.WdaExcludeFromCapture);
     }
 
     private void EnsureResources(int width, int height)

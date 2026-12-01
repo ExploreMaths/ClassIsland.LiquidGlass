@@ -243,9 +243,14 @@ public sealed class LiquidGlassSurface : Control
             _lastCapture = DateTime.MinValue;
         }
 
-        // 静态壁纸（file 模式）内容不会变，几秒刷新一次足够；实时桌面才按 CaptureFrameRate 走。
+        // 实时桌面：静止时 tick 本身就是目标帧率，每 tick 抓一次即可；
+        // 晃动/动画期间 tick 会提到 16ms，这时必须用同一个帧率二次限流，
+        // 否则会跑到 60fps，设置里写的 30 就又不作数了。
+        // 静态图片（file）内容不会变，几秒刷新一次足够。
         var live = _source?.IsLive ?? false;
-        var intervalMs = live ? 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 5, 120) : 5000.0;
+        var intervalMs = live
+            ? (wobbling ? 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120) : 0.0)
+            : 5000.0;
         var captured = false;
         if (_lastCapture == DateTime.MinValue || (now - _lastCapture).TotalMilliseconds >= intervalMs)
         {
@@ -270,7 +275,7 @@ public sealed class LiquidGlassSurface : Control
         SetTickInterval(wobbling || DemoWobble);
     }
 
-    /// <summary>动画期间按 60fps 走，其余时间降到 ~8Hz 巡检，避免空转。</summary>
+    /// <summary>动画期间按 60fps 走，其余时间按「截取帧率」巡检，避免空转。</summary>
     private void SetTickInterval(bool animating)
     {
         if (_timer == null)
@@ -278,7 +283,9 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        var want = animating ? 16 : 120;
+        var want = animating
+            ? 16.0
+            : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
         if (Math.Abs(_timer.Interval.TotalMilliseconds - want) > 1)
         {
             _timer.Interval = TimeSpan.FromMilliseconds(want);

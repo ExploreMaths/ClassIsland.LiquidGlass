@@ -91,12 +91,12 @@ public static class GlassPresets
     {
         return preset?.Trim().ToLowerInvariant() switch
         {
-            Transparent => "不模糊、不铺白，桌面原样透过，只有边缘在折射。",
-            Surface => "模糊 4dp、饱和度 1.5，表面淡淡一层白，像磨砂玻璃压住桌面。",
-            Adaptive => "材质同 Transparent，文字颜色随玻璃背后的明暗自动切黑 / 白。",
+            Transparent => "模糊与表面着色均为 0，桌面原样透过，仅在边缘发生折射。",
+            Surface => "模糊 4dp、饱和度 1.5，表面叠加轻微白色，呈磨砂玻璃效果。",
+            Adaptive => "材质与 Transparent 相同，文字颜色随玻璃背后的明暗自动切换为黑或白。",
             AdaptiveFull or "adaptive-full" or "adaptive_full" =>
-                "文字颜色和材质一起自适应：越亮越白越糊，越暗越暗越清。",
-            _ => "使用下面自己调的参数。"
+                "文字颜色与材质一并自适应：背景越亮，玻璃越亮越模糊；背景越暗，玻璃越暗越清晰。",
+            _ => "使用下方自定义参数。"
         };
     }
 

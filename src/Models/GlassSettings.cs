@@ -21,8 +21,8 @@ public class GlassSettings : INotifyPropertyChanged
     private double _refractionAmount = 24;
     private bool _depthEffect = false;
     private bool _chromaticAberration = false;
-    // 默认是上游的 Transparent Liquid Button：不模糊、不增饱和、不铺白，
-    // 玻璃里看到的就是原样的桌面，只有边缘发生折射。
+    // 默认取上游 Transparent Liquid Button 的配置：不模糊、不增饱和、不叠加白色，
+    // 玻璃中呈现原样的桌面，仅在边缘发生折射。
     private double _blurRadius = 0;
     private double _saturation = 1.0;
     private double _surfaceOpacity = 0.0;
@@ -60,7 +60,10 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _backdropMode, value);
     }
 
-    /// <summary>桌面截取的刷新率（帧/秒）。</summary>
+    /// <summary>
+    /// 玻璃层的刷新频率（帧/秒），同时决定巡检频率与实时背景的抓取频率，实际帧率与该值一致。
+    /// 静态壁纸模式不受其影响（固定每 5 秒兜底刷新）。
+    /// </summary>
     public int CaptureFrameRate
     {
         get => _captureFrameRate;
@@ -68,9 +71,9 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 玻璃层的最大渲染倍率（相对于界面 DIP）。真实值是屏幕缩放（1080p 125% → 1.25，4K 200% → 2.0），
-    /// 超过这个值就先用低分辨率画好再放大，文字由宿主自己绘制，不受影响。
-    /// 4K 上把它设成 1.0~1.5 通常能把 CPU 占用压到原来的三分之一。
+    /// 玻璃层的最大渲染倍率（相对于界面 DIP）。实际取值为屏幕缩放（1080p 125% → 1.25，4K 200% → 2.0），
+    /// 超过该值时先以较低分辨率绘制再放大，文字由宿主绘制，不受影响。
+    /// 在 4K 下设为 1.0~1.5 通常可将 CPU 占用降至约三分之一。
     /// </summary>
     public double MaxRenderScale
     {
@@ -169,7 +172,7 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _wobbleDamping, value);
     }
 
-    /// <summary>是否把窗口从屏幕截图里排除（避免截到自己，形成递归）。</summary>
+    /// <summary>是否在截取屏幕时排除本窗口（避免将窗口自身纳入背景而形成递归）。</summary>
     public bool ExcludeWindowFromCapture
     {
         get => _excludeWindowFromCapture;
@@ -191,8 +194,8 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 材质预设：transparent / surface / adaptive / custom。
-    /// 非 custom 时，下面所有材质参数都不参与计算，改用 <see cref="GlassPresets"/> 里的固定值。
+    /// 材质预设：transparent / surface / adaptive / adaptivefull / custom。
+    /// 非 custom 时，下列材质参数均不参与计算，改用 <see cref="GlassPresets"/> 中的固定值。
     /// </summary>
     public string Preset
     {
@@ -208,7 +211,7 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public bool IsCustomPreset => ActivePreset == null;
 
-    // 下面这些 Active* 是渲染真正读的值：预设优先，否则回落到用户自己调的字段。
+    // 下列 Active* 属性为渲染实际读取的值：优先取预设，否则回落到用户自定义字段。
     [JsonIgnore]
     public double ActiveRefractionHeight => ActivePreset?.RefractionHeight ?? _refractionHeight;
     [JsonIgnore]

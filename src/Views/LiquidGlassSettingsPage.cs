@@ -88,32 +88,32 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(Group("背景", "\uE771"));
 
         panel.Children.Add(Row("背景来源",
-            "玻璃下面显示什么。自动 = 桌面能抓到就用桌面，抓不到就用壁纸。",
+            "指定玻璃层下方的背景内容。选择「自动」时优先截取桌面画面，截取不可用时回退至当前壁纸。",
             "\uE771",
             Choice(new[] { "auto", "live", "wallpaper", "none" },
                 new[] { "自动", "实时桌面", "壁纸", "程序化色场" },
                 v => _settings.BackdropMode = v, _settings.BackdropMode)));
 
-        panel.Children.Add(Row("截取帧率",
-            "桌面背景的抓取频率（帧/秒）。静态壁纸不需要高帧率。",
+        panel.Children.Add(Row("刷新率",
+            "玻璃层的刷新频率（帧/秒），巡检与实时背景抓取均依此执行。默认 30，降低该值可减少 CPU 占用。",
             "\uE9D9",
             SliderRow(5, 60, 1, v => _settings.CaptureFrameRate = (int)Math.Round(v), _settings.CaptureFrameRate)));
 
         // ── 行为 ────────────────────────────────────────────────
         panel.Children.Add(Group("行为", "\uE713"));
 
-        panel.Children.Add(ToggleRow("把窗口从截屏中排除",
-            "避免把自己截进背景里，形成无限套娃。",
+        panel.Children.Add(ToggleRow("截屏时排除本窗口",
+            "截取桌面时将本窗口排除在外，防止窗口自身被纳入背景而产生递归叠加。",
             "\uE8B3",
             v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
 
-        panel.Children.Add(ToggleRow("直接透明化主界面行背景",
-            "插件自己把行底色清空，不依赖主题包也能透出玻璃。",
+        panel.Children.Add(ToggleRow("透明化主界面行背景",
+            "由插件直接清除主界面行的底色，无需依赖主题包即可呈现玻璃效果。",
             "\uE790",
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
         panel.Children.Add(ToggleRow("启动时自动启用「液态玻璃」主题",
-            "开机会自动选中随插件附带的主题包。",
+            "启动时自动选中随插件分发的主题包。",
             "\uE945",
             v => _settings.AutoEnableTheme = v, _settings.AutoEnableTheme));
 
@@ -144,43 +144,43 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var expander = new SettingsExpander
         {
             Header = "自定义材质",
-            Description = "下面这些只在「自定义」预设下参与计算。",
+            Description = "以下参数仅在预设为「自定义」时参与渲染计算。",
             IconSource = new FluentIconSource("\uE790"),
             IsExpanded = true,
             IsVisible = false,
             Margin = new Thickness(0, 4, 0, 0)
         };
 
-        expander.Items.Add(Item("折射高度", "边缘向内弯折的带宽（dp），必须小于行圆角半径。",
+        expander.Items.Add(Item("折射高度", "边缘向内弯折区域的宽度（dp），取值应小于行的圆角半径。",
             SliderRow(2, 32, 0.5, v => _settings.RefractionHeight = v, _settings.RefractionHeight)));
-        expander.Items.Add(Item("折射位移", "边缘的横向位移量（dp），越大弯折越明显。",
+        expander.Items.Add(Item("折射位移", "边缘处的横向位移量（dp），数值越大弯折越明显。",
             SliderRow(2, 64, 1, v => _settings.RefractionAmount = v, _settings.RefractionAmount)));
-        expander.Items.Add(Item("模糊半径", "0 就是全透明；越大越接近磨砂。",
+        expander.Items.Add(Item("模糊半径", "背景模糊半径（dp）。取值为 0 时完全透明，数值越大越接近磨砂。",
             SliderRow(0, 24, 0.5, v => _settings.BlurRadius = v, _settings.BlurRadius)));
-        expander.Items.Add(Item("饱和度", "上游 vibrancy 用的是 1.5。",
+        expander.Items.Add(Item("饱和度", "背景饱和度，上游 vibrancy 实现取值为 1.5。",
             SliderRow(0.8, 2.5, 0.05, v => _settings.Saturation = v, _settings.Saturation)));
-        expander.Items.Add(Item("表面着色", "给玻璃里面盖一层白，提高文字可读性。",
+        expander.Items.Add(Item("表面着色", "在玻璃层内叠加一层白色，用于提升文字可读性。",
             SliderRow(0, 1, 0.01, v => _settings.SurfaceOpacity = v, _settings.SurfaceOpacity)));
-        expander.Items.Add(Item("边光不透明度", "45° 方向的一圈高光。",
+        expander.Items.Add(Item("边光不透明度", "沿 45° 方向的高光强度。",
             SliderRow(0, 1, 0.01, v => _settings.HighlightOpacity = v, _settings.HighlightOpacity)));
-        expander.Items.Add(Item("内阴影不透明度", "玻璃内侧一圈暗边，磨砂质感会用到。",
+        expander.Items.Add(Item("内阴影不透明度", "玻璃内侧暗边的强度，用于强化磨砂质感。",
             SliderRow(0, 0.6, 0.01, v => _settings.InnerShadowOpacity = v, _settings.InnerShadowOpacity)));
-        expander.Items.Add(Item("外投影模糊", "玻璃下方的投影大小（dp），0 为不画。",
+        expander.Items.Add(Item("外投影模糊", "玻璃下方投影的模糊半径（dp），取值为 0 时不绘制投影。",
             SliderRow(0, 48, 1, v => _settings.ShadowRadius = v, _settings.ShadowRadius)));
         expander.Items.Add(Item("晃动强度", "行宽变化时液面波的幅度。",
             SliderRow(0, 2, 0.05, v => _settings.WobbleStrength = v, _settings.WobbleStrength)));
         expander.Items.Add(Item("晃动频率", "弹簧刚度（Hz）。",
             SliderRow(1, 9, 0.1, v => _settings.WobbleFrequency = v, _settings.WobbleFrequency)));
-        expander.Items.Add(Item("晃动阻尼", "0.4~0.6 会留一次可见的余摆。",
+        expander.Items.Add(Item("晃动阻尼", "阻尼比。取值 0.4~0.6 时可保留一次可见的余摆。",
             SliderRow(0.05, 0.9, 0.01, v => _settings.WobbleDamping = v, _settings.WobbleDamping)));
-        expander.Items.Add(Item("渲染倍率上限", "玻璃层的分辨率上限，调低可以省 CPU。",
+        expander.Items.Add(Item("渲染倍率上限", "玻璃层渲染分辨率的上限，降低该值可减少 CPU 占用。",
             SliderRow(0.5, 3, 0.1, v => _settings.MaxRenderScale = v, _settings.MaxRenderScale)));
 
-        expander.Items.Add(Item("色散（彩虹边）", "7 次采样，四角最强、沿轴为零。",
+        expander.Items.Add(Item("色散（彩虹边）", "启用 7 次采样色散，四角强度最高，沿坐标轴方向为零。",
             Toggle(v => _settings.ChromaticAberration = v, _settings.ChromaticAberration)));
-        expander.Items.Add(Item("深度效果", "折射叠加向心分量，玻璃看起来更厚。",
+        expander.Items.Add(Item("深度效果", "在折射中叠加向心分量，使玻璃呈现更明显的厚度感。",
             Toggle(v => _settings.DepthEffect = v, _settings.DepthEffect)));
-        expander.Items.Add(Item("文字颜色随背景自适应", "玻璃背后偏亮用黑字、偏暗用白字，约 1 秒过渡。",
+        expander.Items.Add(Item("文字颜色随背景自适应", "背景偏亮时使用黑色文字，偏暗时使用白色文字，过渡时间约为 1 秒。",
             Toggle(v => _settings.AdaptiveForeground = v, _settings.AdaptiveForeground)));
 
         return expander;
