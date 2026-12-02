@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.IO;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -114,6 +116,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "\uE945",
             v => _settings.AutoEnableTheme = v, _settings.AutoEnableTheme));
 
+        panel.Children.Add(Row("诊断日志",
+            "记录窗口排除的校验结果、抓取失败原因与背景变化量。实时桌面显示异常时，请附上该文件以便定位。",
+            "\uE7BA",
+            LogButton()));
+
         Content = new ScrollViewer
         {
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
@@ -228,6 +235,57 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             }
         };
         return toggle;
+    }
+
+    /// <summary>打开诊断日志所在位置，并在资源管理器中选中文件。</summary>
+    private static Button LogButton()
+    {
+        var button = new Button
+        {
+            Content = "查看日志",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        button.Click += (_, _) => OpenLog();
+        return button;
+    }
+
+    private static void OpenLog()
+    {
+        try
+        {
+            var path = Diagnostics.LogPath;
+            if (string.IsNullOrEmpty(path))
+            {
+                return;
+            }
+
+            Diagnostics.Log("log opened from settings page");
+
+            if (!File.Exists(path))
+            {
+                File.WriteAllText(path, "（尚无记录，运行一段时间后重新查看）" + Environment.NewLine);
+            }
+
+            if (OperatingSystem.IsWindows())
+            {
+                // 选中文件而不是仅打开目录，用户可以直接复制。
+                Process.Start(new ProcessStartInfo("explorer.exe", $"/select,\"{path}\"")
+                {
+                    UseShellExecute = true
+                });
+            }
+            else
+            {
+                Process.Start(new ProcessStartInfo(Path.GetDirectoryName(path)!)
+                {
+                    UseShellExecute = true
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("open log failed: " + ex.Message);
+        }
     }
 
     private static ComboBox Choice(string[] keys, string[] labels, Action<string> set, string value)
