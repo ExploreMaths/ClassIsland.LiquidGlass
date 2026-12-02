@@ -46,7 +46,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     {
         _window = window;
         _excludeWindow = excludeWindow;
-        LogOnce($"source created exclude={_excludeWindow}");
+        LogOnce($"背景源已创建，排除自身窗口={(_excludeWindow ? "是" : "否")}");
     }
 
     public string Name => "实时桌面";
@@ -91,7 +91,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
             if (!Win32.BitBlt(_memoryDc, 0, 0, screenRect.Width, screenRect.Height,
                     _desktopDc, screenRect.Left, screenRect.Top, Win32.SrcCopy | Win32.CaptureBlt))
             {
-                LogOnce("bitblt failed");
+                LogOnce("抓屏失败：BitBlt 未完成");
                 return null;
             }
 
@@ -99,7 +99,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
             // 否则 CPU 端读到的永远是第一帧。
             if (Win32.GetDIBits(_memoryDc, _bitmap, 0, (uint)_height, _bits, ref _bitmapInfo, 0) == 0)
             {
-                LogOnce("getdibits failed");
+                LogOnce("抓屏失败：GetDIBits 未返回像素");
                 return null;
             }
 
@@ -111,7 +111,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         catch (Exception ex)
         {
             _failed = true;
-            Diagnostics.Log($"capture exception {ex.GetType().Name}: {ex.Message}");
+            Diagnostics.Log($"抓屏异常 {ex.GetType().Name}：{ex.Message}");
             return null;
         }
     }
@@ -161,7 +161,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
 
             var mean = diff / (double)(FrameSampleSize * FrameSampleSize * 3);
             Array.Copy(_curSample, _prevSample, _curSample.Length);
-            Diagnostics.Log($"capture ok {screenRect.Width}x{screenRect.Height} frameDiff={mean:F1}");
+            Diagnostics.Log($"抓屏成功 {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}");
         }
         catch
         {
@@ -176,13 +176,13 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     {
         if (!OperatingSystem.IsWindows())
         {
-            LogOnce("not windows");
+            LogOnce("当前不是 Windows 系统，不进行窗口排除");
             return false;
         }
 
         if (!_excludeWindow)
         {
-            LogOnce("exclude disabled by settings");
+            LogOnce("设置中已关闭窗口排除");
             return true;
         }
 
@@ -191,7 +191,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         var handle = _window?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (handle == IntPtr.Zero)
         {
-            LogOnce("window handle not ready");
+            LogOnce("窗口句柄尚未就绪，本帧跳过");
             return false;
         }
 
@@ -207,7 +207,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         if (Win32.GetSystemMetrics(Win32.SmRemoteSession) != 0)
         {
             _failed = true;
-            Diagnostics.Log("exclude failed: remote session");
+            Diagnostics.Log("窗口排除失败：当前为远程桌面会话");
             return false;
         }
 
@@ -218,7 +218,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         if (!setOk)
         {
             _failed = true;
-            Diagnostics.Log($"exclude failed: SetWindowDisplayAffinity returned false, readback=0x{actual:X}");
+            Diagnostics.Log($"窗口排除失败：SetWindowDisplayAffinity 返回失败，回读值 0x{actual:X}");
             return false;
         }
 
@@ -226,13 +226,13 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         if (actual != Win32.WdaExcludeFromCapture)
         {
             _failed = true;
-            Diagnostics.Log($"exclude failed: readback 0x{actual:X}, expected 0x{Win32.WdaExcludeFromCapture:X}");
+            Diagnostics.Log($"窗口排除失败：回读值 0x{actual:X}，期望 0x{Win32.WdaExcludeFromCapture:X}");
             return false;
         }
 
         _windowHandle = handle;
         _affinityApplied = true;
-        Diagnostics.Log($"exclude applied: handle=0x{handle:X} readback=0x{actual:X}");
+        Diagnostics.Log($"窗口排除成功：句柄 0x{handle:X}，回读值 0x{actual:X}");
         return true;
     }
 

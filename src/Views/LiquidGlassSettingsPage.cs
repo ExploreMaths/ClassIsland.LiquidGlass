@@ -328,7 +328,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 return;
             }
 
-            Diagnostics.Log("log opened from settings page");
+            Diagnostics.Log("已从设置页打开日志");
 
             if (!File.Exists(path))
             {
@@ -353,7 +353,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("open log failed: " + ex.Message);
+            Diagnostics.Log("打开日志失败：" + ex.Message);
         }
     }
 

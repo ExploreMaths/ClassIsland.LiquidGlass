@@ -171,7 +171,7 @@ public sealed class LiquidGlassSurface : Control
             var top = TopLevel.GetTopLevel(this);
             if (top == null)
             {
-                Diagnostics.Log("dump: no toplevel");
+                Diagnostics.Log("文字导出：未取到窗口");
                 return;
             }
 
@@ -190,15 +190,15 @@ public sealed class LiquidGlassSurface : Control
 
                 var brush = tb.Foreground as ISolidColorBrush;
                 var fg = brush == null ? "-" : $"#{brush.Color.A:X2}{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}";
-                var inherit = tb.Foreground == null ? "inherit" : "own";
-                Diagnostics.Log($"text [{count}] '{tb.Text!.Trim()}' fg={fg} {inherit} opacity={tb.Opacity:0.00} enabled={tb.IsEnabled} parent={tb.Parent?.GetType().Name}");
+                var inherit = tb.Foreground == null ? "继承" : "本地";
+                Diagnostics.Log($"文字 [{count}]「{tb.Text!.Trim()}」颜色={fg} {inherit} 透明度={tb.Opacity:0.00} 可用={(tb.IsEnabled ? "是" : "否")} 父级={tb.Parent?.GetType().Name}");
             }
 
-            Diagnostics.Log($"dump: finished {count} textblocks");
+            Diagnostics.Log($"文字导出完成，共 {count} 条");
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("dump failed " + ex.Message);
+            Diagnostics.Log("文字导出失败：" + ex.Message);
         }
     }
 
@@ -557,13 +557,13 @@ public sealed class LiquidGlassSurface : Control
         var builder = new StringBuilder();
         foreach (var rect in rects)
         {
-            builder.Append($"({rect.X:F0},{rect.Y:F0},{rect.Width:F0}x{rect.Height:F0}) ");
+            builder.Append($"({rect.X:F0},{rect.Y:F0}) {rect.Width:F0}×{rect.Height:F0}；");
         }
 
         var parentBounds = (Parent as Visual)?.Bounds ?? default;
         Diagnostics.Log(
-            $"geometry surface=({Bounds.X:F0},{Bounds.Y:F0},{Bounds.Width:F0}x{Bounds.Height:F0}) " +
-            $"parent={parentBounds.Width:F0}x{parentBounds.Height:F0} rects={builder.ToString().Trim()}");
+            $"玻璃范围 位置=({Bounds.X:F0},{Bounds.Y:F0}) 尺寸={Bounds.Width:F0}×{Bounds.Height:F0} " +
+            $"父级={parentBounds.Width:F0}×{parentBounds.Height:F0} 各行矩形={builder.ToString().TrimEnd('；')}");
     }
 
     private static PanelRect Union(List<GlassRect> rects)
@@ -704,19 +704,21 @@ public sealed class LiquidGlassSurface : Control
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
 
         // 只取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
-        // 0.45~0.55 之间留死区，背景亮度在阈值附近抖动时不会来回换色。
+        // 阈值带迟滞：已经白字的，要到明显变亮才转黑；已经黑字的，要到明显变暗才转白。
+        // 否则背景亮度恰好在边界附近时会来回闪。
+        const float ToWhite = 0.42f;
+        const float ToBlack = 0.60f;
+
+        // 首次判定直接按暗阈值二分，避免启动瞬间先白一下再翻黑
+        var wasWhite = _appliedGray >= 0 ? _appliedGray >= 0.5 : _luminanceCurrent <= ToWhite;
         double level;
-        if (_luminanceCurrent <= 0.45f)
+        if (wasWhite)
         {
-            level = 1.0;                    // 纯白
-        }
-        else if (_luminanceCurrent >= 0.55f)
-        {
-            level = 0.0;                    // 纯黑
+            level = _luminanceCurrent >= ToBlack ? 0.0 : 1.0;
         }
         else
         {
-            level = _appliedGray < 0 ? 1.0 : _appliedGray;
+            level = _luminanceCurrent <= ToWhite ? 1.0 : 0.0;
         }
 
         if (Math.Abs(level - _appliedGray) < 0.001)
@@ -858,7 +860,7 @@ public sealed class LiquidGlassSurface : Control
 
         _lastAdaptiveLog = now;
         _lastAdaptiveLevel = level;
-        Diagnostics.Log($"foreground luminance={_luminanceCurrent:0.000} level={level:0.00} white={level >= 0.5}");
+        Diagnostics.Log($"前景色 背景亮度={_luminanceCurrent:0.000}，档位={level:0.00}，取白色={(level >= 0.5 ? "是" : "否")}");
     }
 
     /// <summary>

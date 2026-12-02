@@ -49,7 +49,7 @@ internal static class Diagnostics
                     File.Move(_path, _path + ".1", true);
                 }
 
-                File.AppendAllText(_path, $"{DateTime.Now:HH:mm:ss.fff} {message}{Environment.NewLine}");
+                File.AppendAllText(_path, $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
             }
         }
         catch
@@ -63,10 +63,10 @@ internal static class Diagnostics
         try
         {
             var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "?";
-            Log($"==== 启动 插件 {version} ====");
-            Log($"OS: {Environment.OSVersion} ({Environment.OSVersion.VersionString}) 64bit={Environment.Is64BitOperatingSystem} process64={Environment.Is64BitProcess}");
-            Log($"CLR: {Environment.Version}  cores={Environment.ProcessorCount}");
-            Log($"diag: {LogPath}");
+            Log($"插件已启动，版本 {version}");
+            Log($"操作系统：{Environment.OSVersion}，64 位系统={(Environment.Is64BitOperatingSystem ? "是" : "否")}，64 位进程={(Environment.Is64BitProcess ? "是" : "否")}");
+            Log($"运行时：{Environment.Version}，核心数 {Environment.ProcessorCount}");
+            Log($"日志位置：{LogPath}");
         }
         catch (Exception ex)
         {
