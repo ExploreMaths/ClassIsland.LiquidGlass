@@ -273,12 +273,22 @@ public sealed class LiquidGlassSurface : Control
         var rects = MeasureRects();
         if (rects.Count == 0)
         {
+            // 没有任何可见的行：玻璃不绘制，也就不需要按刷新率抓屏与重烘焙。
+            // 只保留低频巡检，等行重新出现时再恢复，避免整块空转。
             if (_rects.Count > 0)
             {
                 _rects = rects;
                 MarkDirty();
+                Diagnostics.Log("没有可见的行，玻璃暂停绘制与抓屏");
             }
-            SetTickInterval(false);
+
+            if (_baked != null && !_bakeInFlight)
+            {
+                _baked.Dispose();
+                _baked = null;
+            }
+
+            SetTickInterval(false, idle: true);
             return;
         }
 
@@ -351,16 +361,19 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>动画期间按 60fps 走，其余时间按「截取帧率」巡检，避免空转。</summary>
-    private void SetTickInterval(bool animating)
+    private void SetTickInterval(bool animating, bool idle = false)
     {
         if (_timer == null)
         {
             return;
         }
 
-        var want = animating
-            ? 16.0
-            : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
+        // idle：没有可见行时的低频巡检，只用来等行重新出现
+        var want = idle
+            ? 250.0
+            : animating
+                ? 16.0
+                : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
         if (Math.Abs(_timer.Interval.TotalMilliseconds - want) > 1)
         {
             _timer.Interval = TimeSpan.FromMilliseconds(want);
