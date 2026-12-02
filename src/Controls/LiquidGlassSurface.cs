@@ -65,6 +65,7 @@ public sealed class LiquidGlassSurface : Control
     // 每隔一段时间量一次玻璃背后背景的平均亮度，亮就黑字、暗就白字，中间灰阶过渡。
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
+    private bool _luminanceMeasured;
     private double _appliedGray = -1;
     private object? _originalForeground;
     private object? _originalForegroundEnabled;
@@ -280,7 +281,8 @@ public sealed class LiquidGlassSurface : Control
             _lastCapture = now;
         }
 
-        if (captured)
+        // 帧内容没变时也要把第一次的亮度量出来，否则静态壁纸下会一直沿用初值
+        if (captured || !_luminanceMeasured)
         {
             UpdateLuminance();
         }
@@ -630,6 +632,7 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _luminanceTarget = sum / 25f;
+            _luminanceMeasured = true;
         }
         catch
         {
@@ -648,11 +651,21 @@ public sealed class LiquidGlassSurface : Control
         // 时间常数 0.3s ≈ 1 秒内完成 95%
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
 
-        // 亮 → 黑字，暗 → 白字；中间用 smoothstep 过渡，避免在阈值附近来回闪
-        var t = Math.Clamp((_luminanceCurrent - 0.42f) / 0.16f, 0f, 1f);
-        t = t * t * (3 - 2 * t);
-        var gray = 1.0 - t;                 // 1 = 黑，0 = 白
-        var level = Math.Round(gray * 16) / 16; // 量化到 16 级，减少设置写入次数
+        // 只取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
+        // 0.45~0.55 之间留死区，背景亮度在阈值附近抖动时不会来回换色。
+        double level;
+        if (_luminanceCurrent <= 0.45f)
+        {
+            level = 1.0;                    // 纯白
+        }
+        else if (_luminanceCurrent >= 0.55f)
+        {
+            level = 0.0;                    // 纯黑
+        }
+        else
+        {
+            level = _appliedGray < 0 ? 1.0 : _appliedGray;
+        }
 
         if (Math.Abs(level - _appliedGray) < 0.001)
         {
@@ -672,11 +685,29 @@ public sealed class LiquidGlassSurface : Control
             WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
             WriteAppSetting("IsCustomForegroundColorEnabled", true);
             _appliedGray = level;
+            LogAdaptive(level);
         }
         catch
         {
             // 宿主设置拿不到就算了，不影响玻璃本身
         }
+    }
+
+    private DateTime _lastAdaptiveLog;
+    private double _lastAdaptiveLevel = -1;
+
+    /// <summary>前景色判定变化时记一条，便于定位“背景很暗但文字没反白”。</summary>
+    private void LogAdaptive(double level)
+    {
+        var now = DateTime.UtcNow;
+        if (level == _lastAdaptiveLevel && (now - _lastAdaptiveLog).TotalSeconds < 5)
+        {
+            return;
+        }
+
+        _lastAdaptiveLog = now;
+        _lastAdaptiveLevel = level;
+        Diagnostics.Log($"foreground luminance={_luminanceCurrent:0.000} level={level:0.00} white={level >= 0.5}");
     }
 
     /// <summary>

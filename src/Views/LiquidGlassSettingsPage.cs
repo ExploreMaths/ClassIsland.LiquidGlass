@@ -190,7 +190,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             Toggle(v => _settings.ChromaticAberration = v, _settings.ChromaticAberration)));
         expander.Items.Add(Item("深度效果", "在折射中叠加向心分量，使玻璃呈现更明显的厚度感。",
             Toggle(v => _settings.DepthEffect = v, _settings.DepthEffect)));
-        expander.Items.Add(Item("文字颜色随背景自适应", "背景偏亮时使用黑色文字，偏暗时使用白色文字，过渡时间约为 1 秒。",
+        expander.Items.Add(Item("文字颜色随背景自适应", "背景偏亮时使用黑色文字，偏暗时使用白色文字。接近黑色时直接取纯白，不经过灰色中间态。",
             Toggle(v => _settings.AdaptiveForeground = v, _settings.AdaptiveForeground)));
 
         expander.Items.Add(Item("恢复默认设置", "将以上参数全部恢复为初始值，预设保持不变。",
