@@ -13,7 +13,6 @@ internal static class BackdropSourceFactory
     public static IBackdropSource Create(GlassSettings settings, Window? window)
     {
         var mode = (settings.BackdropMode ?? "auto").Trim().ToLowerInvariant();
-        var handle = window?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
 
         switch (mode)
         {
@@ -25,12 +24,12 @@ internal static class BackdropSourceFactory
                 return new WallpaperBackdropSource(settings.BackdropImagePath);
             case "live":
                 return OperatingSystem.IsWindows()
-                    ? new ScreenBackdropSource(handle, settings.ExcludeWindowFromCapture)
+                    ? new ScreenBackdropSource(window, settings.ExcludeWindowFromCapture)
                     : new ProceduralBackdropSource();
             default:
                 if (OperatingSystem.IsWindows())
                 {
-                    return new ScreenBackdropSource(handle, settings.ExcludeWindowFromCapture);
+                    return new ScreenBackdropSource(window, settings.ExcludeWindowFromCapture);
                 }
                 return new WallpaperBackdropSource();
         }

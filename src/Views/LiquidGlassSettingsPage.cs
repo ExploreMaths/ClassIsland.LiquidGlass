@@ -103,7 +103,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(Group("行为", "\uE713"));
 
         panel.Children.Add(ToggleRow("截屏时排除本窗口",
-            "截取桌面时将本窗口排除在外，防止窗口自身被纳入背景而产生递归叠加。",
+            "截取桌面时将本窗口排除在外，防止窗口自身被纳入背景而产生递归叠加；系统无法确认排除生效时将暂停截取。",
             "\uE8B3",
             v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
 

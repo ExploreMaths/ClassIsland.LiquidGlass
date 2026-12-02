@@ -1,5 +1,6 @@
 using System;
 using System.Runtime.InteropServices;
+using Avalonia.Controls;
 using ClassIsland.LiquidGlass.Interop;
 using SkiaSharp;
 
@@ -13,12 +14,17 @@ namespace ClassIsland.LiquidGlass.Backdrop;
 /// 同时通过 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 把主窗口自身从捕获中排除，
 /// 否则会截到自己，产生无限递归的画面。
 /// </para>
+/// <para>
+/// 排除未确认生效时不抓屏：句柄未就绪、远程桌面会话、调用失败、
+/// 以及调用后回读到的值与排除标志不符，都视为未生效。
+/// </para>
 /// </summary>
 internal sealed class ScreenBackdropSource : IBackdropSource
 {
-    private readonly IntPtr _windowHandle;
+    private readonly Window? _window;
     private readonly bool _excludeWindow;
 
+    private IntPtr _windowHandle;
     private IntPtr _desktopDc;
     private IntPtr _memoryDc;
     private IntPtr _bitmap;
@@ -29,9 +35,9 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     private bool _failed;
     private Win32.BitmapInfo _bitmapInfo;
 
-    public ScreenBackdropSource(IntPtr windowHandle, bool excludeWindow)
+    public ScreenBackdropSource(Window? window, bool excludeWindow)
     {
-        _windowHandle = windowHandle;
+        _window = window;
         _excludeWindow = excludeWindow;
     }
 
@@ -50,8 +56,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
 
         try
         {
-            EnsureAffinity();
-            if (_failed)
+            if (!EnsureAffinity())
             {
                 return null;
             }
@@ -84,22 +89,62 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         }
     }
 
-    private void EnsureAffinity()
+    /// <summary>
+    /// 确认本窗口已从捕获中排除。返回 false 表示本帧不能抓屏。
+    /// </summary>
+    private bool EnsureAffinity()
     {
-        if (_affinityApplied || !_excludeWindow || _windowHandle == IntPtr.Zero || !OperatingSystem.IsWindows())
+        if (!OperatingSystem.IsWindows())
         {
-            return;
+            return false;
+        }
+
+        if (!_excludeWindow)
+        {
+            return true;
+        }
+
+        // 窗口句柄可能尚未创建，也可能在窗口重建后变化，因此每次抓帧重新解析，
+        // 不在构造时固定。取不到就本帧跳过，等窗口真正就绪后再试。
+        var handle = _window?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (handle == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        // 句柄与上次设置排除时的不是同一个（窗口被重建），需要对新窗口重新设置。
+        if (_affinityApplied && handle == _windowHandle)
+        {
+            return true;
+        }
+
+        _affinityApplied = false;
+
+        // 远程桌面会话下 WDA_EXCLUDEFROMCAPTURE 不生效，抓回来仍是叠加了自身的画面。
+        if (Win32.GetSystemMetrics(Win32.SmRemoteSession) != 0)
+        {
+            _failed = true;
+            return false;
         }
 
         // 排除失败时绝不能继续抓屏：那会把窗口自身（连同上一帧玻璃和文字）截回来，
-        // 逐帧叠加成灰块 / 重影。宁可让玻璃没有背景，也不能留下自捕获回环。
-        if (!Win32.SetWindowDisplayAffinity(_windowHandle, Win32.WdaExcludeFromCapture))
+        // 逐帧叠加成灰块 / 重影。
+        if (!Win32.SetWindowDisplayAffinity(handle, Win32.WdaExcludeFromCapture))
         {
             _failed = true;
-            return;
+            return false;
         }
 
+        // 调用成功不等于系统执行了，回读确认值确实是排除标志。
+        if (!Win32.GetWindowDisplayAffinity(handle, out var actual) || actual != Win32.WdaExcludeFromCapture)
+        {
+            _failed = true;
+            return false;
+        }
+
+        _windowHandle = handle;
         _affinityApplied = true;
+        return true;
     }
 
     private void EnsureResources(int width, int height)

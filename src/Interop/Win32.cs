@@ -59,6 +59,12 @@ internal static class Win32
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint affinity);
 
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint affinity);
+
+    /// <summary>SM_REMOTESESSION：当前会话是否为远程桌面。</summary>
+    public const int SmRemoteSession = 0x1000;
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool SystemParametersInfoW(uint action, uint param, IntPtr value, uint winIni);
 

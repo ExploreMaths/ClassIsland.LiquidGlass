@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -55,6 +56,9 @@ public sealed class LiquidGlassSurface : Control
     private SKImage? _bakedRetired;
     private float _bakedScale;
     private bool _dirty = true;
+    private int _dirtyVersion;
+    private bool _bakeInFlight;
+    private bool _detachPending;
 
     // 自动前景色（对应上游 Experiments 里的 Adaptive luminance glass）：
     // 每隔一段时间量一次玻璃背后背景的平均亮度，亮就黑字、暗就白字，中间灰阶过渡。
@@ -151,16 +155,26 @@ public sealed class LiquidGlassSurface : Control
         _settings.PropertyChanged -= OnSettingsChanged;
         _timer?.Stop();
         _timer = null;
-        _renderer.Dispose();
         _source?.Dispose();
         _source = null;
-        _frame?.Dispose();
-        _frame = null;
         RestoreForeground();
         _baked?.Dispose();
         _baked = null;
         _bakedRetired?.Dispose();
         _bakedRetired = null;
+
+        // 后台烘焙可能正在用渲染器和当前帧，等它回来再释放，避免跨线程释放。
+        if (_bakeInFlight)
+        {
+            _detachPending = true;
+        }
+        else
+        {
+            _renderer.Dispose();
+            _frame?.Dispose();
+            _frame = null;
+        }
+
         foreach (var f in _retiredFrames)
         {
             f.Dispose();
@@ -171,7 +185,14 @@ public sealed class LiquidGlassSurface : Control
 
     private void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        MarkDirty();
+    }
+
+    /// <summary>标记玻璃需要重画，并记一次版本号，供后台烘焙判断是否已经有更新的请求。</summary>
+    private void MarkDirty()
+    {
         _dirty = true;
+        _dirtyVersion++;
         InvalidateVisual();
     }
 
@@ -202,8 +223,7 @@ public sealed class LiquidGlassSurface : Control
             if (_rects.Count > 0)
             {
                 _rects = rects;
-                _dirty = true;
-                InvalidateVisual();
+                MarkDirty();
             }
             SetTickInterval(false);
             return;
@@ -233,8 +253,7 @@ public sealed class LiquidGlassSurface : Control
 
         var wobbled = ApplyWobble(rects, panel);
 
-        // 只有几何真的变了才重画：静止时这里一直是 false，
-        // 于是既不抓背景也不触发重绘，CPU 占用接近 0。
+        // 几何变化必须重画；抓屏仍按刷新率进行，但抓到的内容与上一帧相同就不换帧、不重烘焙。
         var geometryChanged = !SameGeometry(wobbled, _rects);
         _rects = wobbled;
         var wobbling = !_wobble.IsIdle;
@@ -268,8 +287,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (captured || geometryChanged || wobbling)
         {
-            _dirty = true;
-            InvalidateVisual();
+            MarkDirty();
         }
 
         SetTickInterval(wobbling || DemoWobble);
@@ -500,10 +518,9 @@ public sealed class LiquidGlassSurface : Control
         var renderScale = Math.Min(targetScale,
             (float)Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0));
 
-        if (_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f)
+        if ((_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f) && !_bakeInFlight)
         {
-            Bake(renderScale);
-            _dirty = false;
+            RequestBake(renderScale);
         }
 
         if (_baked == null)
@@ -639,8 +656,7 @@ public sealed class LiquidGlassSurface : Control
             _dynBlur = targetBlur;
             _dynSaturation = targetSaturation;
             _dynInitialized = true;
-            _dirty = true;
-            InvalidateVisual();
+            MarkDirty();
             return;
         }
 
@@ -660,14 +676,16 @@ public sealed class LiquidGlassSurface : Control
         _dynContrast = contrast;
         _dynBlur = blur;
         _dynSaturation = targetSaturation;
-        _dirty = true;
-        InvalidateVisual();
+        MarkDirty();
     }
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
-    /// <summary>把整块玻璃离屏画成一张位图，供后续重绘直接复用。</summary>
-    private void Bake(float renderScale)
+    /// <summary>
+    /// 把整块玻璃离屏画成一张位图，供后续重绘直接复用。
+    /// 绘制放到线程池执行，避免折射与模糊阻塞 UI 线程；同一时刻只跑一个烘焙任务。
+    /// </summary>
+    private void RequestBake(float renderScale)
     {
         var w = (int)Math.Ceiling(Bounds.Width * renderScale);
         var h = (int)Math.Ceiling(Bounds.Height * renderScale);
@@ -676,31 +694,90 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
-        using var surface = SKSurface.Create(info);
-        if (surface == null)
+        if (_bakeInFlight)
         {
             return;
         }
 
-        var canvas = surface.Canvas;
-        canvas.Clear(SKColors.Transparent);
-        canvas.Save();
-        canvas.Scale(renderScale);
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        _renderer.Draw(canvas, _rects, _frame, _pixelScale, _surfaceOrigin, BuildStyle());
-        sw.Stop();
-        canvas.Restore();
-        PerfDrawMs += sw.Elapsed.TotalMilliseconds;
-        PerfDrawCount++;
-        ReportPerf();
+        // 取快照：后台线程只读这些值，不再碰 UI 线程上的字段。
+        var frame = _frame;
+        var rects = _rects.ToArray();
+        var pixelScale = _pixelScale;
+        var origin = _surfaceOrigin;
+        var style = BuildStyle();
+        var version = _dirtyVersion;
 
-        var image = surface.Snapshot();
-        // 旧的图可能还被上一帧的绘制操作引用，先挂起一轮再释放。
-        _bakedRetired?.Dispose();
-        _bakedRetired = _baked;
-        _baked = image;
-        _bakedScale = renderScale;
+        _bakeInFlight = true;
+        Task.Run(() =>
+        {
+            SKImage? image = null;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
+                using var surface = SKSurface.Create(info);
+                if (surface != null)
+                {
+                    var canvas = surface.Canvas;
+                    canvas.Clear(SKColors.Transparent);
+                    canvas.Save();
+                    canvas.Scale(renderScale);
+                    _renderer.Draw(canvas, rects, frame, pixelScale, origin, style);
+                    canvas.Restore();
+                    image = surface.Snapshot();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("[LG-DIAG] bake failed " + ex.Message);
+            }
+            sw.Stop();
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                _bakeInFlight = false;
+                PerfDrawMs += sw.Elapsed.TotalMilliseconds;
+                PerfDrawCount++;
+                ReportPerf();
+
+                // 绘制面已经卸载：这时才轮到释放渲染器和帧。
+                if (_detachPending)
+                {
+                    _detachPending = false;
+                    _renderer.Dispose();
+                    _frame?.Dispose();
+                    _frame = null;
+                    image?.Dispose();
+                    return;
+                }
+
+                if (image == null)
+                {
+                    return;
+                }
+
+                // 绘制面已经卸载，这张图没有用了。
+                if (VisualRoot == null)
+                {
+                    image.Dispose();
+                    return;
+                }
+
+                // 旧的图可能还被上一帧的绘制操作引用，先挂起一轮再释放。
+                _bakedRetired?.Dispose();
+                _bakedRetired = _baked;
+                _baked = image;
+                _bakedScale = renderScale;
+
+                // 烘焙期间如果又有新的改动，保留脏标记，下一帧继续烘。
+                if (_dirtyVersion == version)
+                {
+                    _dirty = false;
+                }
+
+                InvalidateVisual();
+            });
+        });
     }
 
     private GlassStyle BuildStyle()
@@ -778,16 +855,26 @@ public sealed class LiquidGlassSurface : Control
                 return false;
             }
 
+            // 抓屏照旧按刷新率进行，但内容没变就不必换帧、也就不必重烘焙。
+            if (_frame != null && !FrameDiffers(_frame, frame))
+            {
+                frame.Dispose();
+                return false;
+            }
+
             _surfaceOrigin = new SKPointI(origin.X, origin.Y);
             _pixelScale = scale;
             if (_frame != null)
             {
                 _retiredFrames.Add(_frame);
             }
-            if (_retiredFrames.Count > 2)
+            if (!_bakeInFlight)
             {
-                _retiredFrames[0].Dispose();
-                _retiredFrames.RemoveAt(0);
+                while (_retiredFrames.Count > 2)
+                {
+                    _retiredFrames[0].Dispose();
+                    _retiredFrames.RemoveAt(0);
+                }
             }
             _frame = frame;
             return true;
@@ -797,6 +884,46 @@ public sealed class LiquidGlassSurface : Control
             Console.WriteLine("[LG-DIAG] capture failed: " + ex.GetType().Name + " " + ex.Message);
             return false;
         }
+    }
+
+    /// <summary>
+    /// 粗略比较两帧是否有可见变化：按 32×32 网格采样，累计三通道差值。
+    /// 桌面完全静止时两次抓屏通常逐像素相同，阈值只用于滤掉轻微的合成抖动。
+    /// </summary>
+    private static bool FrameDiffers(BackdropFrame a, BackdropFrame b)
+    {
+        var ia = a.Image;
+        var ib = b.Image;
+        if (ia.Width != ib.Width || ia.Height != ib.Height)
+        {
+            return true;
+        }
+
+        using var pa = ia.PeekPixels();
+        using var pb = ib.PeekPixels();
+        if (pa == null || pb == null)
+        {
+            return true;
+        }
+
+        const int grid = 32;
+        var maxX = ia.Width - 1;
+        var maxY = ia.Height - 1;
+        long diff = 0;
+        for (var y = 0; y < grid; y++)
+        {
+            var py = y * maxY / (grid - 1);
+            for (var x = 0; x < grid; x++)
+            {
+                var px = x * maxX / (grid - 1);
+                var ca = pa.GetPixelColor(px, py);
+                var cb = pb.GetPixelColor(px, py);
+                diff += Math.Abs(ca.Red - cb.Red) + Math.Abs(ca.Green - cb.Green) + Math.Abs(ca.Blue - cb.Blue);
+            }
+        }
+
+        // 共 32×32×3 = 3072 项；每项平均差超过 0.5 才算画面变了。
+        return diff > 1536;
     }
 
     #region 读取宿主设置（通过反射，避免引用 ClassIsland 应用程序集）
