@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
@@ -42,7 +43,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     public LiquidGlassSettingsPage(GlassSettings settings)
     {
         _settings = settings;
+        Rebuild();
+    }
 
+    /// <summary>按当前设置重建页面内容，恢复默认值后用它刷新全部控件。</summary>
+    private void Rebuild()
+    {
         // 边距与间距交由宿主的 settings-container 样式统一处理，避免覆盖其内边距。
         var panel = new StackPanel();
         panel.Classes.Add("settings-container");
@@ -187,7 +193,70 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         expander.Items.Add(Item("文字颜色随背景自适应", "背景偏亮时使用黑色文字，偏暗时使用白色文字，过渡时间约为 1 秒。",
             Toggle(v => _settings.AdaptiveForeground = v, _settings.AdaptiveForeground)));
 
+        expander.Items.Add(Item("恢复默认设置", "将以上参数全部恢复为初始值，预设保持不变。",
+            RestoreDefaultsButton()));
+
         return expander;
+    }
+
+    private Button RestoreDefaultsButton()
+    {
+        var button = new Button
+        {
+            Content = "恢复默认",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        button.Click += (_, _) => _ = ConfirmRestoreAsync();
+        return button;
+    }
+
+    private async Task ConfirmRestoreAsync()
+    {
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel == null)
+        {
+            return;
+        }
+
+        var dialog = new ContentDialog
+        {
+            Title = "恢复默认设置",
+            Content = "确认将自定义材质参数恢复为默认值吗？",
+            PrimaryButtonText = "确定",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary
+        };
+
+        var result = await dialog.ShowAsync(topLevel);
+        if (result != ContentDialogResult.Primary)
+        {
+            return;
+        }
+
+        RestoreDefaults();
+    }
+
+    /// <summary>把自定义材质参数写回默认值，并重建界面让所有控件同步。</summary>
+    private void RestoreDefaults()
+    {
+        var defaults = new GlassSettings();
+        _settings.RefractionHeight = defaults.RefractionHeight;
+        _settings.RefractionAmount = defaults.RefractionAmount;
+        _settings.BlurRadius = defaults.BlurRadius;
+        _settings.Saturation = defaults.Saturation;
+        _settings.SurfaceOpacity = defaults.SurfaceOpacity;
+        _settings.HighlightOpacity = defaults.HighlightOpacity;
+        _settings.InnerShadowOpacity = defaults.InnerShadowOpacity;
+        _settings.ShadowRadius = defaults.ShadowRadius;
+        _settings.WobbleStrength = defaults.WobbleStrength;
+        _settings.WobbleFrequency = defaults.WobbleFrequency;
+        _settings.WobbleDamping = defaults.WobbleDamping;
+        _settings.MaxRenderScale = defaults.MaxRenderScale;
+        _settings.ChromaticAberration = defaults.ChromaticAberration;
+        _settings.DepthEffect = defaults.DepthEffect;
+        _settings.AdaptiveForeground = defaults.AdaptiveForeground;
+
+        Rebuild();
     }
 
     private static SettingsExpanderItem Item(string header, string description, Control footer) => new()
