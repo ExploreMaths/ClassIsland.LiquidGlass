@@ -60,6 +60,8 @@ public class Plugin : PluginBase
         services.AddSingleton<LiquidGlassController>();
         services.AddSettingsPage<LiquidGlassSettingsPage>();
 
+        Diagnostics.LogEnvironment();
+
         // AppStarted 在插件 Initialize 之后触发，此时 MainWindow 已创建。
         var app = ClassIsland.Core.AppBase.Current;
         if (app != null)

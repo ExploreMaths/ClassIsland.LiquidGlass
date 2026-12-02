@@ -59,7 +59,7 @@
 
 ## 安装
 
-1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.5.cipx`
+1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.6.cipx`
 2. 解压到便携包 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 
@@ -204,6 +204,7 @@ ClassIsland 2.1.0.x 使用 SkiaSharp 2.88，其 SkSL 运行时不支持 `step()`
 - 主界面为空行时不绘制玻璃
 - 窗口贴屏幕边缘时，折射采样按 clamp 外延
 - 实时桌面模式下，若系统无法确认「排除本窗口」已生效（回读校验不符、远程会话、句柄尚不可用），本轮抓取暂停，玻璃保持上一帧画面，待条件恢复后自动继续
+- 反馈抓屏相关问题时，请附上 `%LOCALAPPDATA%\ClassIsland\liquidglass-diag.log`，其中记录了排除校验结果与抓取区域的变化量
 
 ## 致谢
 
