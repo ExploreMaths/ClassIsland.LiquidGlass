@@ -41,11 +41,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     {
         _settings = settings;
 
-        var panel = new StackPanel
-        {
-            Spacing = 8,
-            Margin = new Thickness(0, 0, 12, 24)
-        };
+        // 边距与间距交由宿主的 settings-container 样式统一处理，避免覆盖其内边距。
+        var panel = new StackPanel();
         panel.Classes.Add("settings-container");
         panel.Classes.Add("animated-intro");
 
