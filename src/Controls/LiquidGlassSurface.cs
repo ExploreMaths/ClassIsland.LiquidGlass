@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -103,6 +104,7 @@ public sealed class LiquidGlassSurface : Control
     }
     private DateTime _lastTick;
     private DateTime _lastCapture = DateTime.MinValue;
+    private DateTime _lastGeometryLog = DateTime.MinValue;
     private long _lastPaintLog;
     private long _lastShapeLog;
 
@@ -260,6 +262,7 @@ public sealed class LiquidGlassSurface : Control
         if (geometryChanged)
         {
             _lastCapture = DateTime.MinValue;
+            LogGeometry(wobbled);
         }
 
         // 实时桌面：静止时 tick 本身就是目标帧率，每 tick 抓一次即可；
@@ -402,10 +405,11 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 主题里有些行（例如只放文字的副行）虽然有 line-background 边框，但原版把它整体设成全透明，
-                // 界面上并没有可见的岛屿。宿主主题用 Opacity 表达这件事（行底色不透明度），
-                // 玻璃只做在真正可见的行上，否则会给空行凭空糊一块玻璃。
-                if (border.Opacity < 0.02)
+                // 主题里有些行（例如只放文字的副行）虽然有 line-background 边框，但界面把它整体设成全透明，
+                // 并没有可见的岛屿。透明度可能写在边框上，也可能写在外层容器甚至行元素上，
+                // 因此按祖先链累乘后的实际不透明度判断；只看边框自身会把看不见的行也算进来，
+                // 多行合并后玻璃就会被撑大或整体下移。
+                if (!IsRowVisible(border))
                 {
                     continue;
                 }
@@ -458,6 +462,54 @@ public sealed class LiquidGlassSurface : Control
         }
 
         return list;
+    }
+
+    /// <summary>
+    /// 这一行在界面上是否真的可见：把边框自身与祖先的 Opacity 累乘，
+    /// 任一环节接近全透明都视为没有岛屿。只看边框自身的 Opacity 会漏掉
+    /// 透明度写在外层容器上的情况。
+    /// </summary>
+    private bool IsRowVisible(Border border)
+    {
+        var opacity = 1.0;
+        Visual? current = border;
+        while (current != null && !ReferenceEquals(current, this))
+        {
+            opacity *= current.Opacity;
+            if (opacity < 0.02)
+            {
+                return false;
+            }
+
+            current = current.GetVisualParent();
+        }
+
+        return opacity >= 0.02;
+    }
+
+    /// <summary>
+    /// 记录玻璃实际使用的矩形与绘制面范围，用于定位"玻璃与文字错位"。
+    /// 节流到每秒一条，避免逐帧刷屏。
+    /// </summary>
+    private void LogGeometry(List<GlassRect> rects)
+    {
+        var now = DateTime.Now;
+        if ((now - _lastGeometryLog).TotalSeconds < 1)
+        {
+            return;
+        }
+
+        _lastGeometryLog = now;
+        var builder = new StringBuilder();
+        foreach (var rect in rects)
+        {
+            builder.Append($"({rect.X:F0},{rect.Y:F0},{rect.Width:F0}x{rect.Height:F0}) ");
+        }
+
+        var parentBounds = (Parent as Visual)?.Bounds ?? default;
+        Diagnostics.Log(
+            $"geometry surface=({Bounds.X:F0},{Bounds.Y:F0},{Bounds.Width:F0}x{Bounds.Height:F0}) " +
+            $"parent={parentBounds.Width:F0}x{parentBounds.Height:F0} rects={builder.ToString().Trim()}");
     }
 
     private static PanelRect Union(List<GlassRect> rects)
@@ -856,10 +908,18 @@ public sealed class LiquidGlassSurface : Control
             }
 
             // 抓屏照旧按刷新率进行，但内容没变就不必换帧、也就不必重烘焙。
+            // 例外：采样原点或屏幕缩放变了（窗口平移、跨显示器）。原点决定背景贴在玻璃的
+            // 哪个位置，此时即使像素相同也必须换帧，否则玻璃里的画面会与窗口错开。
             if (_frame != null && !FrameDiffers(_frame, frame))
             {
-                frame.Dispose();
-                return false;
+                var moved = _surfaceOrigin.X != origin.X
+                            || _surfaceOrigin.Y != origin.Y
+                            || Math.Abs(_pixelScale - scale) > 0.001f;
+                if (!moved)
+                {
+                    frame.Dispose();
+                    return false;
+                }
             }
 
             _surfaceOrigin = new SKPointI(origin.X, origin.Y);
