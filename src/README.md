@@ -59,7 +59,7 @@
 
 ## 安装
 
-1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.12.cipx`
+1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.13.cipx`
 2. 解压到便携包 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」
 3. 在「主题」中启用 `液态玻璃`
 

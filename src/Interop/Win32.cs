@@ -62,6 +62,20 @@ internal static class Win32
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool GetWindowDisplayAffinity(IntPtr hWnd, out uint affinity);
 
+    /// <summary>读取窗口扩展样式。分层窗口（WS_EX_LAYERED）不进入 GDI 前台缓冲，
+    /// BitBlt 抓屏幕时本来就抓不到它，这一点决定了自捕获是否会出现。</summary>
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern int GetWindowLongW(IntPtr hWnd, int index);
+
+    /// <summary>GWL_EXSTYLE</summary>
+    public const int GwlExStyle = -20;
+
+    /// <summary>WS_EX_LAYERED</summary>
+    public const int WsExLayered = 0x00080000;
+
+    /// <summary>WS_EX_NOREDIRECTIONBITMAP：窗口内容由合成引擎直接呈现，GDI 屏幕 DC 上同样没有它。</summary>
+    public const int WsExNoRedirectionBitmap = 0x00200000;
+
     /// <summary>SM_REMOTESESSION：当前会话是否为远程桌面。</summary>
     public const int SmRemoteSession = 0x1000;
 

@@ -233,6 +233,13 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         _windowHandle = handle;
         _affinityApplied = true;
         Diagnostics.Log($"窗口排除成功：句柄 0x{handle:X}，回读值 0x{actual:X}");
+
+        // 分层窗口与无重定向位图的窗口不进入 GDI 前台缓冲，BitBlt 抓屏幕时天然看不到自己；
+        // 普通窗口则必须靠上面的排除标志。记录该状态，便于定位"排除成功却仍抓到自己"。
+        var exStyle = Win32.GetWindowLongW(handle, Win32.GwlExStyle);
+        var layered = (exStyle & Win32.WsExLayered) != 0;
+        var noRedirection = (exStyle & Win32.WsExNoRedirectionBitmap) != 0;
+        Diagnostics.Log($"窗口样式：0x{exStyle:X8}，分层窗口={(layered ? "是" : "否")}，无重定向位图={(noRedirection ? "是" : "否")}");
         return true;
     }
 
