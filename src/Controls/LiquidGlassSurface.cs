@@ -66,6 +66,11 @@ public sealed class LiquidGlassSurface : Control
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
     private bool _luminanceMeasured;
+
+    // 主界面里有少数文本把颜色写成了本地值（例如「无作业日」和课表汇总），
+    // 宿主切换前景色时不会带着它们走，这里单独记录并校正。
+    private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
+    private DateTime _lastTextSync;
     private double _appliedGray = -1;
     private object? _originalForeground;
     private object? _originalForegroundEnabled;
@@ -151,6 +156,50 @@ public sealed class LiquidGlassSurface : Control
 
         // 设置页改了预设或参数时，几何没变也要重新烘焙一次
         _settings.PropertyChanged += OnSettingsChanged;
+
+        if (Environment.GetEnvironmentVariable("LG_DUMP_TEXT") == "1")
+        {
+            DispatcherTimer.RunOnce(DumpText, TimeSpan.FromSeconds(3));
+        }
+    }
+
+    /// <summary>诊断用：把主窗口里每条文字的颜色、透明度、可用状态打出来。</summary>
+    private void DumpText()
+    {
+        try
+        {
+            var top = TopLevel.GetTopLevel(this);
+            if (top == null)
+            {
+                Diagnostics.Log("dump: no toplevel");
+                return;
+            }
+
+            var count = 0;
+            foreach (var tb in top.GetVisualDescendants().OfType<TextBlock>())
+            {
+                if (string.IsNullOrWhiteSpace(tb.Text))
+                {
+                    continue;
+                }
+
+                if (++count > 120)
+                {
+                    break;
+                }
+
+                var brush = tb.Foreground as ISolidColorBrush;
+                var fg = brush == null ? "-" : $"#{brush.Color.A:X2}{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}";
+                var inherit = tb.Foreground == null ? "inherit" : "own";
+                Diagnostics.Log($"text [{count}] '{tb.Text!.Trim()}' fg={fg} {inherit} opacity={tb.Opacity:0.00} enabled={tb.IsEnabled} parent={tb.Parent?.GetType().Name}");
+            }
+
+            Diagnostics.Log($"dump: finished {count} textblocks");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("dump failed " + ex.Message);
+        }
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
@@ -161,6 +210,7 @@ public sealed class LiquidGlassSurface : Control
         _source?.Dispose();
         _source = null;
         RestoreForeground();
+        RestorePatchedText();
         _baked?.Dispose();
         _baked = null;
         _bakedRetired?.Dispose();
@@ -294,6 +344,8 @@ public sealed class LiquidGlassSurface : Control
         {
             MarkDirty();
         }
+
+        SyncTextForeground();
 
         SetTickInterval(wobbling || DemoWobble);
     }
@@ -691,6 +743,105 @@ public sealed class LiquidGlassSurface : Control
         {
             // 宿主设置拿不到就算了，不影响玻璃本身
         }
+    }
+
+    /// <summary>
+    /// 让主界面里颜色写死的文本跟随当前前景色。只处理灰阶颜色，
+    /// 彩色文字（倒计时绿字、标签白字）保持原样。
+    /// </summary>
+    private void SyncTextForeground()
+    {
+        if (!_settings.ActiveAdaptiveForeground)
+        {
+            RestorePatchedText();
+            return;
+        }
+
+        if (_appliedGray < 0)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if ((now - _lastTextSync).TotalSeconds < 2)
+        {
+            return;
+        }
+
+        _lastTextSync = now;
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null)
+        {
+            return;
+        }
+
+        var wantWhite = _appliedGray >= 0.5;
+        var target = wantWhite ? Colors.White : Colors.Black;
+        var targetLum = wantWhite ? 1.0 : 0.0;
+
+        foreach (var tb in top.GetVisualDescendants().OfType<TextBlock>())
+        {
+            if (tb.Foreground is not ISolidColorBrush brush)
+            {
+                continue;
+            }
+
+            var c = brush.Color;
+            if (c.A == 0)
+            {
+                continue;
+            }
+
+            // 有彩色倾向的保持不动
+            var max = Math.Max(c.R, Math.Max(c.G, c.B));
+            var min = Math.Min(c.R, Math.Min(c.G, c.B));
+            if (max - min > 24)
+            {
+                continue;
+            }
+
+            var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+            if (Math.Abs(lum - targetLum) < 0.35)
+            {
+                continue;
+            }
+
+            RememberText(tb, tb.Foreground);
+            tb.Foreground = new SolidColorBrush(Color.FromArgb(c.A, target.R, target.G, target.B));
+        }
+    }
+
+    private void RememberText(TextBlock tb, IBrush? original)
+    {
+        foreach (var entry in _patchedText)
+        {
+            if (entry.Target.TryGetTarget(out var t) && ReferenceEquals(t, tb))
+            {
+                return;
+            }
+        }
+
+        _patchedText.Add((new WeakReference<TextBlock>(tb), original));
+    }
+
+    /// <summary>关闭自适应时把改过的文字颜色放回去。</summary>
+    private void RestorePatchedText()
+    {
+        if (_patchedText.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var (target, original) in _patchedText)
+        {
+            if (target.TryGetTarget(out var tb))
+            {
+                tb.Foreground = original;
+            }
+        }
+
+        _patchedText.Clear();
     }
 
     private DateTime _lastAdaptiveLog;
