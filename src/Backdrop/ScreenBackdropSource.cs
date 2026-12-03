@@ -149,7 +149,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
 
             var info = new SKImageInfo(_width, _height, SKColorType.Bgra8888, SKAlphaType.Opaque);
             var image = SKImage.FromPixelCopy(info, _bits, info.RowBytes);
-            LogFrameSample(screenRect);
+            LogFrameSample(screenRect, renderScaling);
             return image == null ? null : new BackdropFrame(image, screenRect, renderScaling);
         }
         catch (Exception ex)
@@ -221,7 +221,7 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     /// 记录抓取区域的帧间变化：窗口与桌面都不动时该值应接近 0，
     /// 若持续偏大而画面本身静止，说明抓回来的内容在自行变化（自捕获的典型特征）。
     /// </summary>
-    private void LogFrameSample(SKRectI screenRect)
+    private void LogFrameSample(SKRectI screenRect, float renderScaling)
     {
         if (_bits == IntPtr.Zero || _width <= 0 || _height <= 0)
         {
@@ -263,7 +263,20 @@ internal sealed class ScreenBackdropSource : IBackdropSource
             var mean = diff / (double)(FrameSampleSize * FrameSampleSize * 3);
             Array.Copy(_curSample, _prevSample, _curSample.Length);
             // 记绝对屏幕坐标：玻璃内容相对窗口错位 / 整窗意外移动时，靠这一行定位。
-            Diagnostics.Log($"抓屏成功 屏幕=({screenRect.Left},{screenRect.Top}) {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}");
+            Diagnostics.Log($"抓屏成功 屏幕=({screenRect.Left},{screenRect.Top}) {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}，渲染比例={renderScaling:F3}");
+
+            // 坐标三方核对：捕获矩形（PointToScreen 空间）vs 客户区实际屏幕位置（Win32 物理）。
+            // 两者之差应恒等于补边 pad（±1px 取整）。若随 ClassIsland 缩放档位跳变 → 坐标空间撒谎，抓到现行。
+            if (_windowHandle != IntPtr.Zero &&
+                Win32.GetClientRect(_windowHandle, out var clientRect) && clientRect.Right > 0)
+            {
+                var pt = new Win32.POINT { X = 0, Y = 0 };
+                if (Win32.ClientToScreen(_windowHandle, ref pt))
+                {
+                    Diagnostics.Log($"坐标核对：客户区屏幕原点=({pt.X},{pt.Y}) 尺寸={clientRect.Right}×{clientRect.Bottom}，" +
+                                    $"捕获原点-客户区原点=({screenRect.Left - pt.X},{screenRect.Top - pt.Y})（应恒为 -pad，约 -18×渲染比例（±1 取整））");
+                }
+            }
         }
         catch
         {
