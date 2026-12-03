@@ -55,6 +55,7 @@ public sealed class LiquidGlassSurface : Control
     // 不再重跑一遍折射与高光（这是闲置时 CPU 占用的主要来源）。
     private SKImage? _baked;
     private SKImage? _bakedRetired;
+    private SKImage? _bakedRetired2;
     private float _bakedScale;
     private bool _dirty = true;
     private int _dirtyVersion;
@@ -109,6 +110,7 @@ public sealed class LiquidGlassSurface : Control
         PerfDrawCount = 0;
     }
     private DateTime _lastTick;
+    private DateTime _lastTickErrorLog;
     private DateTime _lastCapture = DateTime.MinValue;
     private DateTime _lastGeometryLog = DateTime.MinValue;
     private long _lastPaintLog;
@@ -215,6 +217,8 @@ public sealed class LiquidGlassSurface : Control
         _baked = null;
         _bakedRetired?.Dispose();
         _bakedRetired = null;
+        _bakedRetired2?.Dispose();
+        _bakedRetired2 = null;
 
         // 后台烘焙可能正在用渲染器和当前帧，等它回来再释放，避免跨线程释放。
         if (_bakeInFlight)
@@ -258,6 +262,24 @@ public sealed class LiquidGlassSurface : Control
     }
 
     private void OnTick(object? sender, EventArgs e)
+    {
+        try
+        {
+            OnTickCore(sender, e);
+        }
+        catch (Exception ex)
+        {
+            // 定时器在 UI 线程上跑：任何漏网异常都会变成未处理异常带走整个进程。
+            // 吞掉并限频记录，宁可玻璃一时不刷新，不让 CI 闪退。
+            if ((DateTime.UtcNow - _lastTickErrorLog).TotalSeconds > 5)
+            {
+                _lastTickErrorLog = DateTime.UtcNow;
+                Diagnostics.Log($"OnTick 异常（已吞，防闪退）：{ex.GetType().Name} {ex.Message}");
+            }
+        }
+    }
+
+    private void OnTickCore(object? sender, EventArgs e)
     {
         if (_settings == null || !_settings.Enabled)
         {
@@ -1019,7 +1041,10 @@ public sealed class LiquidGlassSurface : Control
                 }
 
                 // 旧的图可能还被上一帧的绘制操作引用，先挂起一轮再释放。
-                _bakedRetired?.Dispose();
+                // 两格轮换：渲染线程在卡顿期间可能还压着上一帧的绘制，晚一轮释放，
+                // 避免"释放瞬间仍在绘制"导致的 libSkiaSharp 原生崩溃。
+                _bakedRetired2?.Dispose();
+                _bakedRetired2 = _bakedRetired;
                 _bakedRetired = _baked;
                 _baked = image;
                 _bakedScale = renderScale;
