@@ -233,6 +233,21 @@ public sealed class LiquidGlassSurface : Control
         base.OnDetachedFromVisualTree(e);
     }
 
+    /// <summary>烘焙图退役入口。渲染线程可能还压着上一帧的绘制引用（卡顿期间会积压
+    /// 两帧以上），任何分支都不许直接 Dispose 现役图——经两格轮换，晚两轮再真正释放。
+    /// 2026-12-03 崩溃实案：暂停分支直接 Dispose 导致 sk_canvas_draw_image_rect 越界读。</summary>
+    private void RetireBaked(SKImage? image)
+    {
+        if (image == null)
+        {
+            return;
+        }
+
+        _bakedRetired2?.Dispose();
+        _bakedRetired2 = _bakedRetired;
+        _bakedRetired = image;
+    }
+
     /// <summary>渲染器、当前帧与退役帧的统一下葬处。后台烘焙在跑时不能调用——
     /// 它手里握着这些对象的引用，提前 Dispose 等于让它在已释放的位图上画画。</summary>
     private void DisposeRendererAndFrames()
@@ -314,7 +329,10 @@ public sealed class LiquidGlassSurface : Control
 
             if (_baked != null && !_bakeInFlight)
             {
-                _baked.Dispose();
+                // 2026-12-03 崩溃实案（事件 1000/1026）：翻摆期间此处每次直接 Dispose，
+                // 渲染线程还压着引用 → sk_canvas_draw_image_rect 越界读、进程闪退。
+                // 走同一套两格退役轮换，与烘焙完成分支一致。
+                RetireBaked(_baked);
                 _baked = null;
             }
 
@@ -1040,12 +1058,8 @@ public sealed class LiquidGlassSurface : Control
                     return;
                 }
 
-                // 旧的图可能还被上一帧的绘制操作引用，先挂起一轮再释放。
-                // 两格轮换：渲染线程在卡顿期间可能还压着上一帧的绘制，晚一轮释放，
-                // 避免"释放瞬间仍在绘制"导致的 libSkiaSharp 原生崩溃。
-                _bakedRetired2?.Dispose();
-                _bakedRetired2 = _bakedRetired;
-                _bakedRetired = _baked;
+                // 旧的图可能还被渲染线程引用：统一走两格退役轮换（见 RetireBaked）。
+                RetireBaked(_baked);
                 _baked = image;
                 _bakedScale = renderScale;
 

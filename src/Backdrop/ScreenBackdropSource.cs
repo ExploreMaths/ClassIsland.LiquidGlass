@@ -37,8 +37,11 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     private Win32.BitmapInfo _bitmapInfo;
 
     // 诊断：采样上一帧的平均色，用于判断背景是否持续变化。
-    private readonly byte[] _prevSample = new byte[FrameSampleSize * 3];
-    private readonly byte[] _curSample = new byte[FrameSampleSize * 3];
+    // 注意：采样网格是 FrameSampleSize² 个点、每点 3 字节（BGR），
+    // 容量必须是 FrameSampleSize*FrameSampleSize*3——写成 *3 会让每次采样越界、
+    // 被静默吞掉，「抓屏成功」永远打不出来（1.3.16~1.3.19 的实测教训）。
+    private readonly byte[] _prevSample = new byte[FrameSampleSize * FrameSampleSize * 3];
+    private readonly byte[] _curSample = new byte[FrameSampleSize * FrameSampleSize * 3];
     private DateTime _lastSampleLog = DateTime.MinValue;
     private string _lastState = string.Empty;
     private const int FrameSampleSize = 16;
@@ -278,9 +281,15 @@ internal sealed class ScreenBackdropSource : IBackdropSource
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
-            // 采样失败不影响抓屏。
+            // 采样失败不影响抓屏，但必须留一条痕：这个 catch 曾经静默吞掉
+            // 持续两年多的数组越界，让整条诊断链成了哑炮（见字段声明处注释）。
+            if (_lastState != "帧采样异常")
+            {
+                _lastState = "帧采样异常";
+                Diagnostics.Log($"帧采样异常（已吞）：{ex.GetType().Name} {ex.Message}");
+            }
         }
     }
 
