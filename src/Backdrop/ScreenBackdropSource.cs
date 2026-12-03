@@ -32,6 +32,12 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     private int _width;
     private int _height;
     private bool _affinityApplied;
+
+    /// <summary>排除状态回读校验的周期（秒）。驱动复位、拓扑变化、第三方挂钩
+    /// 都会在不换窗口句柄的前提下抹掉 SetWindowDisplayAffinity，必须定期回读。</summary>
+    private const double AffinityRecheckSeconds = 2;
+    private DateTime _lastAffinityCheck = DateTime.MinValue;
+
     private bool _failed;
     private Win32.BitmapInfo _bitmapInfo;
 
@@ -69,15 +75,46 @@ internal sealed class ScreenBackdropSource : IBackdropSource
 
     public BackdropFrame? Capture(SKRectI screenRect, float renderScaling)
     {
-        if (_failed || screenRect.Width <= 0 || screenRect.Height <= 0)
+        if (screenRect.Width <= 0 || screenRect.Height <= 0)
         {
             return null;
+        }
+
+        // 失败后不是永久放弃：限时重试。驱动/会话状态恢复后抓屏自己就能好，
+        // 永久闩锁只会让玻璃永远定格在第一帧。
+        if (_failed)
+        {
+            if (DateTime.UtcNow < _retryAt)
+            {
+                return null;
+            }
+
+            _failed = false;
+            _affinityApplied = false;
+            Diagnostics.Log("抓屏重试：上次失败已过 3 秒，重新检查排除状态");
         }
 
         try
         {
             if (!EnsureAffinity())
             {
+                return null;
+            }
+
+            // 截取范围钳制到虚拟屏幕（所有显示器并集）内。源坐标在屏幕外时 BitBlt
+            // 读到的是未定义的帧缓冲内容（黑块、条纹或上一帧残影），玻璃贴屏幕上沿时
+            // 上沿每一帧都会踩到；钳制后越界部分保持全零，折射采样到的是透明边。
+            var vsLeft = Win32.GetSystemMetrics(Win32.SmXVirtualScreen);
+            var vsTop = Win32.GetSystemMetrics(Win32.SmYVirtualScreen);
+            var vsRight = vsLeft + Win32.GetSystemMetrics(Win32.SmCxVirtualScreen);
+            var vsBottom = vsTop + Win32.GetSystemMetrics(Win32.SmCyVirtualScreen);
+            var left = Math.Max(screenRect.Left, vsLeft);
+            var top = Math.Max(screenRect.Top, vsTop);
+            var right = Math.Min(screenRect.Right, vsRight);
+            var bottom = Math.Min(screenRect.Bottom, vsBottom);
+            if (right <= left || bottom <= top)
+            {
+                LogOnce("抓屏跳过：玻璃完全位于屏幕之外");
                 return null;
             }
 
@@ -88,8 +125,18 @@ internal sealed class ScreenBackdropSource : IBackdropSource
                 _desktopDc = Win32.GetDC(IntPtr.Zero);
             }
 
-            if (!Win32.BitBlt(_memoryDc, 0, 0, screenRect.Width, screenRect.Height,
-                    _desktopDc, screenRect.Left, screenRect.Top, Win32.SrcCopy | Win32.CaptureBlt))
+            // 先把整幅缓冲清零：屏幕外的那一圈不允许把未定义内容喂给折射。
+            var totalBytes = _width * _height * 4;
+            if (_zeroBuffer == null || _zeroBuffer.Length < totalBytes)
+            {
+                _zeroBuffer = new byte[totalBytes];
+            }
+
+            Marshal.Copy(_zeroBuffer, 0, _bits, totalBytes);
+
+            if (!Win32.BitBlt(_memoryDc, left - screenRect.Left, top - screenRect.Top,
+                    right - left, bottom - top,
+                    _desktopDc, left, top, Win32.SrcCopy | Win32.CaptureBlt))
             {
                 LogOnce("抓屏失败：BitBlt 未完成");
                 return null;
@@ -110,10 +157,20 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         }
         catch (Exception ex)
         {
-            _failed = true;
-            Diagnostics.Log($"抓屏异常 {ex.GetType().Name}：{ex.Message}");
+            Fail($"抓屏异常 {ex.GetType().Name}：{ex.Message}");
             return null;
         }
+    }
+
+    private byte[] _zeroBuffer = Array.Empty<byte>();
+    private DateTime _retryAt = DateTime.MinValue;
+
+    /// <summary>进入失败状态：本帧及之后的若干秒不再抓屏，到点自动重试。</summary>
+    private void Fail(string message)
+    {
+        _failed = true;
+        _retryAt = DateTime.UtcNow.AddSeconds(3);
+        Diagnostics.Log(message);
     }
 
     /// <summary>
@@ -161,7 +218,8 @@ internal sealed class ScreenBackdropSource : IBackdropSource
 
             var mean = diff / (double)(FrameSampleSize * FrameSampleSize * 3);
             Array.Copy(_curSample, _prevSample, _curSample.Length);
-            Diagnostics.Log($"抓屏成功 {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}");
+            // 记绝对屏幕坐标：玻璃内容相对窗口错位 / 整窗意外移动时，靠这一行定位。
+            Diagnostics.Log($"抓屏成功 屏幕=({screenRect.Left},{screenRect.Top}) {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}");
         }
         catch
         {
@@ -195,20 +253,39 @@ internal sealed class ScreenBackdropSource : IBackdropSource
             return false;
         }
 
-        // 句柄与上次设置排除时的不是同一个（窗口被重建），需要对新窗口重新设置。
-        if (_affinityApplied && handle == _windowHandle)
+        // 排除状态会被外部悄悄重置（显卡驱动复位、显示器拓扑变化、录屏软件挂钩），
+        // 只信一次回读等于裸奔：句柄变化或每 2 秒回读一次，丢了就当场重设并记日志。
+        var now = DateTime.UtcNow;
+        var revalidate = _affinityApplied && handle == _windowHandle &&
+                         (now - _lastAffinityCheck).TotalSeconds >= AffinityRecheckSeconds;
+        if (_affinityApplied && handle == _windowHandle && !revalidate)
         {
             return true;
         }
+        _lastAffinityCheck = now;
+        var hadAffinity = _affinityApplied && handle == _windowHandle;
 
         _affinityApplied = false;
 
         // 远程桌面会话下 WDA_EXCLUDEFROMCAPTURE 不生效，抓回来仍是叠加了自身的画面。
         if (Win32.GetSystemMetrics(Win32.SmRemoteSession) != 0)
         {
-            _failed = true;
-            Diagnostics.Log("窗口排除失败：当前为远程桌面会话");
+            Fail("窗口排除失败：当前为远程桌面会话");
             return false;
+        }
+
+        // 定期检查且状态还在就不动它，免得无谓的系统调用和日志。
+        Win32.GetWindowDisplayAffinity(handle, out var current);
+        if (hadAffinity && current == Win32.WdaExcludeFromCapture)
+        {
+            _affinityApplied = true;
+            return true;
+        }
+
+        if (hadAffinity)
+        {
+            // 这就是"玻璃里有自己"的现行犯：上一轮回读还是排除状态，现在没了。
+            Diagnostics.Log($"窗口排除状态丢失：回读 0x{current:X}，重新设置");
         }
 
         // 排除失败时绝不能继续抓屏：那会把窗口自身（连同上一帧玻璃和文字）截回来，
@@ -217,16 +294,14 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         Win32.GetWindowDisplayAffinity(handle, out var actual);
         if (!setOk)
         {
-            _failed = true;
-            Diagnostics.Log($"窗口排除失败：SetWindowDisplayAffinity 返回失败，回读值 0x{actual:X}");
+            Fail($"窗口排除失败：SetWindowDisplayAffinity 返回失败，回读值 0x{actual:X}");
             return false;
         }
 
         // 调用成功不等于系统执行了，回读确认值确实是排除标志。
         if (actual != Win32.WdaExcludeFromCapture)
         {
-            _failed = true;
-            Diagnostics.Log($"窗口排除失败：回读值 0x{actual:X}，期望 0x{Win32.WdaExcludeFromCapture:X}");
+            Fail($"窗口排除失败：回读值 0x{actual:X}，期望 0x{Win32.WdaExcludeFromCapture:X}");
             return false;
         }
 

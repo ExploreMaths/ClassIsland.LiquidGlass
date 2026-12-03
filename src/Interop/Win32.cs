@@ -79,6 +79,14 @@ internal static class Win32
     /// <summary>SM_REMOTESESSION：当前会话是否为远程桌面。</summary>
     public const int SmRemoteSession = 0x1000;
 
+    /// <summary>SM_XVIRTUALSCREEN / SM_YVIRTUALSCREEN：虚拟屏幕原点。</summary>
+    public const int SmXVirtualScreen = 76;
+    public const int SmYVirtualScreen = 77;
+
+    /// <summary>SM_CXVIRTUALSCREEN / SM_CYVIRTUALSCREEN：虚拟屏幕总宽高（所有显示器并集）。</summary>
+    public const int SmCxVirtualScreen = 78;
+    public const int SmCyVirtualScreen = 79;
+
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern bool SystemParametersInfoW(uint action, uint param, IntPtr value, uint winIni);
 

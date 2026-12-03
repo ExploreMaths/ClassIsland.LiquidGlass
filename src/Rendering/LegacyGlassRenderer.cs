@@ -17,7 +17,7 @@ namespace ClassIsland.LiquidGlass.Rendering;
 /// </summary>
 internal sealed class LegacyGlassRenderer : IDisposable
 {
-    private readonly Dictionary<(int W, int H, int R, int D, int F), SKImage> _maps = new();
+    private readonly Dictionary<(int W, int H, int R, int Ht, int A, int Dp, int Rg, int D, int F), SKImage> _maps = new();
     private readonly Dictionary<(int W, int H, int R, int A, int F, int O), SKImage> _rims = new();
 
     public string? ShaderError => null;
@@ -495,7 +495,9 @@ internal sealed class LegacyGlassRenderer : IDisposable
     private SKImage? GetDisplacement(int w, int h, int radius, float height, float amount,
         bool depthEffect, float range, float dispersion, float factor)
     {
-        var key = (w, h, radius, (int)MathF.Round(dispersion * 100f), (int)MathF.Round(factor * 100f));
+        var key = (w, h, radius, (int)MathF.Round(height * 10f), (int)MathF.Round(amount * 10f),
+            depthEffect ? 1 : 0, (int)MathF.Round(range * 10f),
+            (int)MathF.Round(dispersion * 100f), (int)MathF.Round(factor * 100f));
         if (_maps.TryGetValue(key, out var cached))
         {
             return cached;
@@ -504,6 +506,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
         var bitmap = new SKBitmap(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
         if (bitmap.GetPixels() == IntPtr.Zero)
         {
+            bitmap.Dispose();
             return null;
         }
 

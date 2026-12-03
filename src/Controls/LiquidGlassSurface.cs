@@ -223,17 +223,25 @@ public sealed class LiquidGlassSurface : Control
         }
         else
         {
-            _renderer.Dispose();
-            _frame?.Dispose();
-            _frame = null;
+            DisposeRendererAndFrames();
         }
 
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    /// <summary>渲染器、当前帧与退役帧的统一下葬处。后台烘焙在跑时不能调用——
+    /// 它手里握着这些对象的引用，提前 Dispose 等于让它在已释放的位图上画画。</summary>
+    private void DisposeRendererAndFrames()
+    {
+        _renderer.Dispose();
+        _frame?.Dispose();
+        _frame = null;
         foreach (var f in _retiredFrames)
         {
             f.Dispose();
         }
+
         _retiredFrames.Clear();
-        base.OnDetachedFromVisualTree(e);
     }
 
     private void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -993,9 +1001,7 @@ public sealed class LiquidGlassSurface : Control
                 if (_detachPending)
                 {
                     _detachPending = false;
-                    _renderer.Dispose();
-                    _frame?.Dispose();
-                    _frame = null;
+                    DisposeRendererAndFrames();
                     image?.Dispose();
                     return;
                 }
