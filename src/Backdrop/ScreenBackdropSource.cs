@@ -120,15 +120,6 @@ internal sealed class ScreenBackdropSource : IBackdropSource
                 _desktopDc = Win32.GetDC(IntPtr.Zero);
             }
 
-            // 先把整幅缓冲清零：屏幕外的那一圈不允许把未定义内容喂给折射。
-            var totalBytes = _width * _height * 4;
-            if (_zeroBuffer == null || _zeroBuffer.Length < totalBytes)
-            {
-                _zeroBuffer = new byte[totalBytes];
-            }
-
-            Marshal.Copy(_zeroBuffer, 0, _bits, totalBytes);
-
             if (!Win32.BitBlt(_memoryDc, left - screenRect.Left, top - screenRect.Top,
                     right - left, bottom - top,
                     _desktopDc, left, top, Win32.SrcCopy | Win32.CaptureBlt))
@@ -145,6 +136,17 @@ internal sealed class ScreenBackdropSource : IBackdropSource
                 return null;
             }
 
+            // 屏幕外的那一圈不做清零（1.3.15 的清零会让贴边图标的折射出现黑带断层），
+            // 而是用最近的有效边缘像素向外延伸：内容确定、无黑带，和上游"碰巧是正常的"
+            // 旧帧残留观感一致，还没有旧帧残影的滞后。
+            if (left > screenRect.Left || top > screenRect.Top ||
+                right < screenRect.Right || bottom < screenRect.Bottom)
+            {
+                LogOnce("抓屏：玻璃部分在屏幕外，越界带已用边缘像素填充");
+                ReplicateEdgeBands(_bits, _width, _height,
+                    left - screenRect.Left, top - screenRect.Top, right - left, bottom - top);
+            }
+
             var info = new SKImageInfo(_width, _height, SKColorType.Bgra8888, SKAlphaType.Opaque);
             var image = SKImage.FromPixelCopy(info, _bits, info.RowBytes);
             LogFrameSample(screenRect);
@@ -157,8 +159,55 @@ internal sealed class ScreenBackdropSource : IBackdropSource
         }
     }
 
-    private byte[] _zeroBuffer = Array.Empty<byte>();
     private DateTime _retryAt = DateTime.MinValue;
+
+    /// <summary>把有效区（BitBlt 实际写入的矩形）之外的边缘带用边缘像素逐行/逐列复制填满，
+    /// 保证折射采样到屏幕外区域时看到的是确定的、与画面连续的内容。</summary>
+    private static void ReplicateEdgeBands(IntPtr bits, int width, int height,
+        int validX, int validY, int validW, int validH)
+    {
+        var stride = width * 4;
+        var row = new byte[stride];
+        for (var y = 0; y < validY; y++)
+        {
+            Marshal.Copy(IntPtr.Add(bits, validY * stride), row, 0, stride);
+            Marshal.Copy(row, 0, IntPtr.Add(bits, y * stride), stride);
+        }
+
+        for (var y = validY + validH; y < height; y++)
+        {
+            Marshal.Copy(IntPtr.Add(bits, (validY + validH - 1) * stride), row, 0, stride);
+            Marshal.Copy(row, 0, IntPtr.Add(bits, y * stride), stride);
+        }
+
+        if (validX <= 0 && validX + validW >= width)
+        {
+            return;
+        }
+
+        var px = new byte[4];
+        for (var y = 0; y < height; y++)
+        {
+            var line = bits + y * stride;
+            if (validX > 0)
+            {
+                Marshal.Copy(line + validX * 4, px, 0, 4);
+                for (var x = 0; x < validX; x++)
+                {
+                    Marshal.Copy(px, 0, line + x * 4, 4);
+                }
+            }
+
+            if (validX + validW < width)
+            {
+                Marshal.Copy(line + (validX + validW - 1) * 4, px, 0, 4);
+                for (var x = validX + validW; x < width; x++)
+                {
+                    Marshal.Copy(px, 0, line + x * 4, 4);
+                }
+            }
+        }
+    }
 
     /// <summary>进入失败状态：本帧及之后的若干秒不再抓屏，到点自动重试。</summary>
     private void Fail(string message)
