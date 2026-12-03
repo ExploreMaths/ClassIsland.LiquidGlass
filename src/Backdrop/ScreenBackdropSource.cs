@@ -33,11 +33,6 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     private int _height;
     private bool _affinityApplied;
 
-    /// <summary>排除状态回读校验的周期（秒）。驱动复位、拓扑变化、第三方挂钩
-    /// 都会在不换窗口句柄的前提下抹掉 SetWindowDisplayAffinity，必须定期回读。</summary>
-    private const double AffinityRecheckSeconds = 2;
-    private DateTime _lastAffinityCheck = DateTime.MinValue;
-
     private bool _failed;
     private Win32.BitmapInfo _bitmapInfo;
 
@@ -253,39 +248,32 @@ internal sealed class ScreenBackdropSource : IBackdropSource
             return false;
         }
 
-        // 排除状态会被外部悄悄重置（显卡驱动复位、显示器拓扑变化、录屏软件挂钩），
-        // 只信一次回读等于裸奔：句柄变化或每 2 秒回读一次，丢了就当场重设并记日志。
-        var now = DateTime.UtcNow;
-        var revalidate = _affinityApplied && handle == _windowHandle &&
-                         (now - _lastAffinityCheck).TotalSeconds >= AffinityRecheckSeconds;
-        if (_affinityApplied && handle == _windowHandle && !revalidate)
+        // 排除状态会被外部以秒级甚至更快的节奏反复抹掉（希沃与办公机日志均已实锤：
+        // 刚设好 2 秒回读就变 0x0，不设回读则永久丢失并自捕获）。
+        // 所以这里不做任何节流：每帧一次回读（一次只读系统调用，30fps 下可忽略），
+        // 发现丢失当帧重设，绝不让自捕获帧漏进玻璃。
+        if (_affinityApplied && handle == _windowHandle)
         {
-            return true;
-        }
-        _lastAffinityCheck = now;
-        var hadAffinity = _affinityApplied && handle == _windowHandle;
+            Win32.GetWindowDisplayAffinity(handle, out var current);
+            if (current == Win32.WdaExcludeFromCapture)
+            {
+                return true;
+            }
 
-        _affinityApplied = false;
+            // 这就是"玻璃里有自己"的现行犯：上一帧还是排除状态，这一帧没了。
+            _affinityApplied = false;
+            Diagnostics.Log($"窗口排除状态丢失：回读 0x{current:X}，重新设置");
+        }
+        else
+        {
+            _affinityApplied = false;
+        }
 
         // 远程桌面会话下 WDA_EXCLUDEFROMCAPTURE 不生效，抓回来仍是叠加了自身的画面。
         if (Win32.GetSystemMetrics(Win32.SmRemoteSession) != 0)
         {
             Fail("窗口排除失败：当前为远程桌面会话");
             return false;
-        }
-
-        // 定期检查且状态还在就不动它，免得无谓的系统调用和日志。
-        Win32.GetWindowDisplayAffinity(handle, out var current);
-        if (hadAffinity && current == Win32.WdaExcludeFromCapture)
-        {
-            _affinityApplied = true;
-            return true;
-        }
-
-        if (hadAffinity)
-        {
-            // 这就是"玻璃里有自己"的现行犯：上一轮回读还是排除状态，现在没了。
-            Diagnostics.Log($"窗口排除状态丢失：回读 0x{current:X}，重新设置");
         }
 
         // 排除失败时绝不能继续抓屏：那会把窗口自身（连同上一帧玻璃和文字）截回来，
