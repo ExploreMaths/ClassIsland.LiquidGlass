@@ -48,7 +48,7 @@ layout = {"Name": "E2E", "Layouts": items, "_is_selected": True,
           "Id": "11111111-2222-3333-4444-555555555555"}
 plans = {}
 for wd in range(7):
-    plans[f"cp-{wd}"] = {
+    plans[f"00000000-0000-0000-0000-00000000000{wd}"] = {
         "TimeLayout": layout["Id"],
         "TimeRule": {"WeekDay": wd, "WeekCountDiv": 0, "OddEvenWeek": 2},
         "Classes": classes, "IsEnabled": True, "Name": f"CI-{wd}"}
