@@ -1,0 +1,72 @@
+name: E2E Windows
+
+# 每次发 tag 自动跑；也可手动触发（验证任意提交）。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  e2e:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Build plugin package
+        shell: pwsh
+        run: |
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q
+          $src = "src/bin/x64/Release/net8.0"
+          $dst = "out/cipx"
+          New-Item -ItemType Directory -Force $dst | Out-Null
+          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst
+          Copy-Item "$src/Licenses", "$src/Theme" $dst -Recurse
+          New-Item -ItemType Directory -Force out | Out-Null
+          Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
+
+      - name: Download ClassIsland (official portable)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/ClassIsland/ClassIsland/releases/download/2.1.0.1/ClassIsland_app_windows_x64_selfContained_folder.zip" -OutFile ci.zip
+          Expand-Archive ci.zip -DestinationPath ci
+
+      - name: Install plugin into data/Plugins
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "ci/data/Plugins/ClassIsland.LiquidGlass" | Out-Null
+          Expand-Archive out/ClassIsland.LiquidGlass.cipx -DestinationPath "ci/data/Plugins/ClassIsland.LiquidGlass"
+
+      - name: Launch ClassIsland, wait, screenshot, collect logs
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
+          Write-Host "Launching $exe"
+          Start-Process $exe
+          Start-Sleep 30
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+          $bmp.Save("out/screenshot.png")
+          $g.Dispose(); $bmp.Dispose()
+          Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+
+      - name: Upload artifacts (logs + screenshot + cipx)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-result
+          path: |
+            out/screenshot.png
+            out/ClassIsland.LiquidGlass.cipx
+            ci/data/logs/**
+            ci/data/**/*.log
