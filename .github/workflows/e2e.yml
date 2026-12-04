@@ -50,17 +50,16 @@ jobs:
           New-Item -ItemType Directory -Force "ci/data/Plugins/ClassIsland.LiquidGlass" | Out-Null
           Expand-Archive out/ClassIsland.LiquidGlass.cipx -DestinationPath "ci/data/Plugins/ClassIsland.LiquidGlass"
 
-      # 复刻学校环境：跳过向导、动态课表（空窗在作业开始后 ~10 分钟）、插件设置对齐迁移后默认值
-      - name: Seed his environment (settings + dynamic timetable + plugin config)
+      # 复刻学校环境：直接克隆用户真实数据目录（双行岛 + extraIsland 规则 + 真实课表/字体），玻璃配置用测试种子
+      - name: Seed his environment (clone his real data folder)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force "ci/data/Profiles", "ci/data/Config/Plugins/classisland.liquidglass" | Out-Null
-          Copy-Item ci-seed/Settings.json     "ci/data/Settings.json" -Force
+          Copy-Item ci/hisdata/* ci/data/ -Recurse -Force
+          New-Item -ItemType Directory -Force "ci/data/Config/Plugins/classisland.liquidglass" | Out-Null
           Copy-Item ci-seed/GlassSettings.json "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json" -Force
-          python ci/seedgen.py ci/data/Profiles/Default.json ci/data/gap.txt
           New-Item -ItemType Directory -Force out | Out-Null
-          Copy-Item ci/data/Profiles/Default.json out/seed-Default.json -Force
-          Copy-Item ci/data/gap.txt out/gap.txt -Force
+          Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
+          Copy-Item ci/data/Config/ComponentLayouts/Default.json out/his-ComponentLayout.json -Force
 
       # 高对比竖条纹壁纸：折射位移在条纹边界上肉眼可查（测「反射假/边缘色带」）
       - name: Draw striped wallpaper and set it
@@ -123,16 +122,18 @@ jobs:
             $g.Dispose(); $bmp.Dispose()
           }
           Start-Sleep 15;  RaiseCiWindow; Shot "shot-15s.png"
-          # 对准动态空窗（seedgen 生成 gap.txt）：满课表 -> 空态坍缩，连拍 4 张
-          $gp = (Get-Content ci/data/gap.txt).Trim()      # "HH:MM" 本地时间
-          $g = Get-Date -Hour ([int]$gp.Split(':')[0]) -Minute ([int]$gp.Split(':')[1]) -Second 0
-          $wait = ($g.AddSeconds(-5) - (Get-Date)).TotalSeconds
-          Write-Host "gap at $gp, waiting $([int]$wait)s"
-          if ($wait -gt 0) { Start-Sleep $wait }
-          RaiseCiWindow; Shot "shot-g0.png"; Start-Sleep 11
-          RaiseCiWindow; Shot "shot-g1.png"; Start-Sleep 14
-          RaiseCiWindow; Shot "shot-g2.png"; Start-Sleep 20
-          RaiseCiWindow; Shot "shot-g3.png"
+          # Bug① 复现：最大化再取消最大化 -> 第二行按规则隐藏/出现，逐帧检查玻璃是否瞬移半高
+          $np = Start-Process notepad -PassThru
+          Start-Sleep 3
+          [U32.W]::ShowWindow($np.MainWindowHandle, 3) | Out-Null   # SW_MAXIMIZE
+          Start-Sleep 3; RaiseCiWindow; Shot "shot-m1-max.png"
+          [U32.W]::ShowWindow($np.MainWindowHandle, 9) | Out-Null   # SW_RESTORE
+          Start-Sleep 3; RaiseCiWindow; Shot "shot-m2-restore.png"
+          [U32.W]::ShowWindow($np.MainWindowHandle, 3) | Out-Null
+          Start-Sleep 1; RaiseCiWindow; Shot "shot-m3-max-fast.png"
+          [U32.W]::ShowWindow($np.MainWindowHandle, 9) | Out-Null
+          Start-Sleep 1; RaiseCiWindow; Shot "shot-m4-restore-fast.png"
+          Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
