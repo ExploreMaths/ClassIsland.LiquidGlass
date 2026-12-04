@@ -79,7 +79,7 @@ jobs:
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
-      - name: Launch ClassIsland with diagnostics, screenshots at 15s / 35s
+      - name: Launch ClassIsland with diagnostics, raise its window, screenshots at 15s / 35s
         shell: pwsh
         run: |
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
@@ -90,6 +90,23 @@ jobs:
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
+          Add-Type -Namespace U32 -Name W -MemberDefinition @'
+          [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
+          [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+          [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);
+          '@
+          function RaiseCiWindow() {
+            Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_.MainWindowHandle -ne 0) {
+                [U32.W]::ShowWindow($_.MainWindowHandle, 9) | Out-Null
+                [U32.W]::SetWindowPos($_.MainWindowHandle, -1, 0, 0, 0, 0, 0x0043) | Out-Null  # HWND_TOPMOST, NOMOVE|NOSIZE|NOACTIVATE|SHOWWINDOW
+              }
+            }
+          }
+          # 把遮挡的 agent 终端窗口最小化，露出整屏
+          Get-Process | Where-Object { $_.MainWindowTitle -match 'GitHub|Host| runner' } | ForEach-Object {
+            [U32.W]::ShowWindow($_.MainWindowHandle, 6) | Out-Null
+          }
           function Shot($name) {
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -98,22 +115,19 @@ jobs:
             $bmp.Save("out/$name", [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose(); $bmp.Dispose()
           }
-          Start-Sleep 15;  Shot "shot-15s.png"
-          Start-Sleep 20;  Shot "shot-35s.png"
+          Start-Sleep 15;  RaiseCiWindow; Shot "shot-15s.png"
+          Start-Sleep 20;  RaiseCiWindow; Shot "shot-35s.png"
+          # 诊断日志与 CI 日志归拢到 out/
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
+          Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
 
-      - name: Upload artifacts (screenshots + diag log + CI log + cipx)
+      - name: Upload artifacts (staged in out/)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-result
           path: |
-            out/shot-15s.png
-            out/shot-35s.png
-            out/ClassIsland.LiquidGlass.cipx
-            ci/data/logs/**
-            ci/data/**/*.log
-            ci/data/Profiles/Default.json
-            ci/data/Settings.json
-            ${{ env.LOCALAPPDATA }}\ClassIsland\liquidglass-diag.log
+            out/*
