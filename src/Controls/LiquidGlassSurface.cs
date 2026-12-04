@@ -120,6 +120,8 @@ public sealed class LiquidGlassSurface : Control
     private bool _resolvedSettings;
     private int _memoryLogCounter;
     private bool _movedRetire;
+    private int _idleStreak;
+    private int _lastBakeRequestMs = -1000;
 
     private static System.Reflection.PropertyInfo? _notificationPlayingProp;
     private static object? _notificationHost;
@@ -378,21 +380,27 @@ public sealed class LiquidGlassSurface : Control
         if (geometryChanged)
         {
             _lastCapture = DateTime.MinValue;
+            _idleStreak = 0;
             LogGeometry(wobbled);
         }
 
-        // 实时桌面：静止时 tick 本身就是目标帧率，每 tick 抓一次即可；
-        // 晃动/动画期间 tick 会提到 16ms，这时必须用同一个帧率二次限流，
-        // 否则会跑到 60fps，设置里写的 30 就又不作数了。
+        // 实时桌面：静止时按「截取帧率」巡检；晃动/动画期间 tick 会提到 16ms，这时必须用同一个帧率
+        // 二次限流，否则会跑到 60fps，设置里写的帧率就不作数了。
         // 静态图片（file）内容不会变，几秒刷新一次足够。
+        // 静止退避（上游只按合成帧率出效果，绝不做空转轮询）：连续抓到相同内容时抓屏间隔成倍
+        // 拉长（上限 400ms）——BitBlt 与 DWM 抢带宽，空转会拖慢其它窗口的拖动；一旦有变化立刻回全速。
         var live = _source?.IsLive ?? false;
+        var rateMs = 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
         var intervalMs = live
-            ? (wobbling ? 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120) : 0.0)
+            ? (wobbling ? rateMs : Math.Min(rateMs * (1 << Math.Min(_idleStreak, 5)), 400.0))
             : 5000.0;
         var captured = false;
         if (_lastCapture == DateTime.MinValue || (now - _lastCapture).TotalMilliseconds >= intervalMs)
         {
-            captured = TryCapture();
+            var unchanged = false;
+            captured = TryCapture(out unchanged);
+            // 抓不到（失败）不算空闲，保持全速重试；只有「抓到且相同」才退避。
+            _idleStreak = unchanged ? Math.Min(_idleStreak + 1, 20) : 0;
             _lastCapture = now;
         }
 
@@ -741,8 +749,14 @@ public sealed class LiquidGlassSurface : Control
             : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
         var renderScale = Math.Min(targetScale, (float)cap);
 
-        if ((_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f) && !_bakeInFlight && !_movedRetire)
+        // 烘焙合流：内容连续变化时（拖动窗口经过玻璃、秒级倒计时）每 tick 都脏，逐帧重烘会吃满
+        // CPU 拖慢整个系统——上游也只在合成帧率出一帧，不做冗余中间帧。25ms 内只发一次请求，
+        // 中间帧直接丢弃，玻璃最多滞后 25ms。
+        var bakeDue = _baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f;
+        if (bakeDue && !_bakeInFlight && !_movedRetire &&
+            Environment.TickCount - _lastBakeRequestMs >= 25)
         {
+            _lastBakeRequestMs = Environment.TickCount;
             RequestBake(renderScale);
         }
 
@@ -1221,8 +1235,9 @@ public sealed class LiquidGlassSurface : Control
         return _style;
     }
 
-    private bool TryCapture()
+    private bool TryCapture(out bool unchanged)
     {
+        unchanged = false;
         var topLevel = TopLevel.GetTopLevel(this);
         if (topLevel == null || _source == null)
         {
@@ -1242,15 +1257,48 @@ public sealed class LiquidGlassSurface : Control
             }
 
             var pad = (int)Math.Ceiling(PaddingDip * scale);
-            var width = (int)Math.Ceiling(Bounds.Width * scale) + pad * 2;
-            var height = (int)Math.Ceiling(Bounds.Height * scale) + pad * 2;
+
+            // 只抓玻璃行并集，不抓整块窗口：全窗口 BitBlt 与 DWM/输入处理抢 CPU 和显存带宽，
+            // 会拖慢其它窗口的拖动响应（Issue #1 卡顿）。玻璃外的画面本就不可见——
+            // 折射/亮度采样都落在玻璃行内，阴影与边光也不依赖抓屏内容。
+            var hasRect = false;
+            double uLeft = 0, uTop = 0, uRight = 0, uBottom = 0;
+            foreach (var r in _rects)
+            {
+                if (!hasRect)
+                {
+                    uLeft = r.X;
+                    uTop = r.Y;
+                    uRight = r.X + r.Width;
+                    uBottom = r.Y + r.Height;
+                    hasRect = true;
+                }
+                else
+                {
+                    uLeft = Math.Min(uLeft, r.X);
+                    uTop = Math.Min(uTop, r.Y);
+                    uRight = Math.Max(uRight, r.X + r.Width);
+                    uBottom = Math.Max(uBottom, r.Y + r.Height);
+                }
+            }
+
+            if (!hasRect)
+            {
+                return false;
+            }
+
+            var leftPx = origin.X + (int)Math.Floor(uLeft * scale) - pad;
+            var topPx = origin.Y + (int)Math.Floor(uTop * scale) - pad;
+            var rightPx = origin.X + (int)Math.Ceiling(uRight * scale) + pad;
+            var bottomPx = origin.Y + (int)Math.Ceiling(uBottom * scale) + pad;
+            var width = rightPx - leftPx;
+            var height = bottomPx - topPx;
             if (width <= 0 || height <= 0 || width > 8192 || height > 8192)
             {
                 return false;
             }
 
-            var screenRect = new SKRectI(origin.X - pad, origin.Y - pad,
-                origin.X - pad + width, origin.Y - pad + height);
+            var screenRect = new SKRectI(leftPx, topPx, rightPx, bottomPx);
 
             var frame = _source.Capture(screenRect, scale);
             if (frame == null)
@@ -1259,16 +1307,20 @@ public sealed class LiquidGlassSurface : Control
             }
 
             // 抓屏照旧按刷新率进行，但内容没变就不必换帧、也就不必重烘焙。
-            // 例外：采样原点或屏幕缩放变了（窗口平移、跨显示器）。原点决定背景贴在玻璃的
-            // 哪个位置，此时即使像素相同也必须换帧，否则玻璃里的画面会与窗口错开。
+            // 例外：采样原点或屏幕缩放变了（窗口平移、跨显示器），或抓取矩形变了（玻璃行并集
+            // 整体平移）。原点和矩形决定背景贴在玻璃的哪个位置，此时即使像素相同也必须换帧，
+            // 否则玻璃里的画面会与窗口错开。
             if (_frame != null && !FrameDiffers(_frame, frame))
             {
                 var moved = _surfaceOrigin.X != origin.X
                             || _surfaceOrigin.Y != origin.Y
+                            || _frame.ScreenRect.Left != leftPx
+                            || _frame.ScreenRect.Top != topPx
                             || Math.Abs(_pixelScale - scale) > 0.001f;
                 if (!moved)
                 {
                     frame.Dispose();
+                    unchanged = true;
                     return false;
                 }
             }
