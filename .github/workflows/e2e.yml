@@ -58,6 +58,9 @@ jobs:
           Copy-Item ci-seed/Settings.json     "ci/data/Settings.json" -Force
           Copy-Item ci-seed/GlassSettings.json "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json" -Force
           python ci/seedgen.py ci/data/Profiles/Default.json ci/data/gap.txt
+          New-Item -ItemType Directory -Force out | Out-Null
+          Copy-Item ci/data/Profiles/Default.json out/seed-Default.json -Force
+          Copy-Item ci/data/gap.txt out/gap.txt -Force
 
       # 高对比竖条纹壁纸：折射位移在条纹边界上肉眼可查（测「反射假/边缘色带」）
       - name: Draw striped wallpaper and set it

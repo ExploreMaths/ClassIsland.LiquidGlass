@@ -21,7 +21,7 @@ os.makedirs(os.path.dirname(out), exist_ok=True)
 os.makedirs(os.path.dirname(gapfile), exist_ok=True)
 now = datetime.datetime.now()
 gap_start = (now + datetime.timedelta(minutes=10)).hour * 60 + (now + datetime.timedelta(minutes=10)).minute
-gap_end = gap_start + 8
+gap_end = 24 * 60   # 空窗一直开到当天结束：空窗一过 = 「今天没有课程」，岛屿必然坍缩
 
 names = ["语文", "数学", "英语", "物理", "化学", "生物"]
 subjects = {f"00000000-0000-0000-0000-0000000010{i:02d}": {"Name": n, "Initial": n}
