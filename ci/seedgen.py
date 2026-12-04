@@ -5,10 +5,12 @@
 # 截图对准空窗前后 —— 岛屿从"满课表"坍缩成"今天没有课程"空态，
 # 行数剧变，专测 Bug①（行增删导致玻璃高宽形变/瞬移半高）。
 # 空窗外维持 45 分钟连排，保证任何时刻岛上都有内容。
-import json, sys, datetime
+import json, sys, os, datetime
 
 out = sys.argv[1] if len(sys.argv) > 1 else "ci/data/Profiles/Default.json"
 gapfile = sys.argv[2] if len(sys.argv) > 2 else "ci/data/gap.txt"
+os.makedirs(os.path.dirname(out), exist_ok=True)
+os.makedirs(os.path.dirname(gapfile), exist_ok=True)
 now = datetime.datetime.now()
 gap_start = (now + datetime.timedelta(minutes=10)).hour * 60 + (now + datetime.timedelta(minutes=10)).minute
 gap_end = gap_start + 8
