@@ -1,0 +1,7 @@
+{
+  "Enabled": true,
+  "Preset": "adaptive",
+  "CaptureFrameRate": 60,
+  "MaxRenderScale": 1.5,
+  "MaxRenderScaleAuto": true
+}

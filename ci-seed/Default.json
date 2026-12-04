@@ -1,0 +1,1396 @@
+{
+  "Id": "00000000-0000-0000-0000-000000009999",
+  "Name": "CI-Profile",
+  "Subjects": {
+    "00000000-0000-0000-0000-000000001000": {
+      "Name": "语文",
+      "Initial": "语"
+    },
+    "00000000-0000-0000-0000-000000001001": {
+      "Name": "数学",
+      "Initial": "数"
+    },
+    "00000000-0000-0000-0000-000000001002": {
+      "Name": "英语",
+      "Initial": "英"
+    },
+    "00000000-0000-0000-0000-000000001003": {
+      "Name": "物理",
+      "Initial": "物"
+    },
+    "00000000-0000-0000-0000-000000001004": {
+      "Name": "化学",
+      "Initial": "化"
+    },
+    "00000000-0000-0000-0000-000000001005": {
+      "Name": "生物",
+      "Initial": "生"
+    }
+  },
+  "TimeLayouts": {
+    "11111111-2222-3333-4444-555555555555": {
+      "Name": "全天45分钟",
+      "Layouts": [
+        {
+          "StartTime": "00:00:00",
+          "EndTime": "00:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "00:45:00",
+          "EndTime": "01:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "01:30:00",
+          "EndTime": "02:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "02:15:00",
+          "EndTime": "03:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "03:00:00",
+          "EndTime": "03:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "03:45:00",
+          "EndTime": "04:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "04:30:00",
+          "EndTime": "05:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "05:15:00",
+          "EndTime": "06:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "06:00:00",
+          "EndTime": "06:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "06:45:00",
+          "EndTime": "07:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "07:30:00",
+          "EndTime": "08:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "08:15:00",
+          "EndTime": "09:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "09:00:00",
+          "EndTime": "09:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "09:45:00",
+          "EndTime": "10:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "10:30:00",
+          "EndTime": "11:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "11:15:00",
+          "EndTime": "12:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "12:00:00",
+          "EndTime": "12:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "12:45:00",
+          "EndTime": "13:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "13:30:00",
+          "EndTime": "14:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "14:15:00",
+          "EndTime": "15:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "15:00:00",
+          "EndTime": "15:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "15:45:00",
+          "EndTime": "16:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "16:30:00",
+          "EndTime": "17:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "17:15:00",
+          "EndTime": "18:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "18:00:00",
+          "EndTime": "18:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "18:45:00",
+          "EndTime": "19:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "19:30:00",
+          "EndTime": "20:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "20:15:00",
+          "EndTime": "21:00:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "21:00:00",
+          "EndTime": "21:45:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "21:45:00",
+          "EndTime": "22:30:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "22:30:00",
+          "EndTime": "23:15:00",
+          "TimeType": 0
+        },
+        {
+          "StartTime": "23:15:00",
+          "EndTime": "24:00:00",
+          "TimeType": 0
+        }
+      ]
+    }
+  },
+  "ClassPlans": {
+    "00000000-0000-0000-0000-000000002000": {
+      "Name": "周日课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 0,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    },
+    "00000000-0000-0000-0000-000000002001": {
+      "Name": "周一课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 1,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    },
+    "00000000-0000-0000-0000-000000002002": {
+      "Name": "周二课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 2,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    },
+    "00000000-0000-0000-0000-000000002003": {
+      "Name": "周三课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 3,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    },
+    "00000000-0000-0000-0000-000000002004": {
+      "Name": "周四课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 4,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    },
+    "00000000-0000-0000-0000-000000002005": {
+      "Name": "周五课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 5,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    },
+    "00000000-0000-0000-0000-000000002006": {
+      "Name": "周六课表",
+      "TimeLayoutId": "11111111-2222-3333-4444-555555555555",
+      "TimeRule": {
+        "WeekDay": 6,
+        "WeekCountDiv": 0,
+        "WeekCountDivTotal": 2
+      },
+      "Classes": [
+        {
+          "Index": 0,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 1,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 2,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 3,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 4,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 5,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 6,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 7,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 8,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 9,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 10,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 11,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 12,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 13,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 14,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 15,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 16,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 17,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 18,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 19,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 20,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 21,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 22,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 23,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 24,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 25,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        },
+        {
+          "Index": 26,
+          "SubjectId": "00000000-0000-0000-0000-000000001002",
+          "IsEnabled": true
+        },
+        {
+          "Index": 27,
+          "SubjectId": "00000000-0000-0000-0000-000000001003",
+          "IsEnabled": true
+        },
+        {
+          "Index": 28,
+          "SubjectId": "00000000-0000-0000-0000-000000001004",
+          "IsEnabled": true
+        },
+        {
+          "Index": 29,
+          "SubjectId": "00000000-0000-0000-0000-000000001005",
+          "IsEnabled": true
+        },
+        {
+          "Index": 30,
+          "SubjectId": "00000000-0000-0000-0000-000000001000",
+          "IsEnabled": true
+        },
+        {
+          "Index": 31,
+          "SubjectId": "00000000-0000-0000-0000-000000001001",
+          "IsEnabled": true
+        }
+      ]
+    }
+  }
+}

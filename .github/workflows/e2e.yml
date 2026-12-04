@@ -47,31 +47,73 @@ jobs:
           New-Item -ItemType Directory -Force "ci/data/Plugins/ClassIsland.LiquidGlass" | Out-Null
           Expand-Archive out/ClassIsland.LiquidGlass.cipx -DestinationPath "ci/data/Plugins/ClassIsland.LiquidGlass"
 
-      - name: Launch ClassIsland, wait, screenshot, collect logs
+      # 复刻学校环境：跳过向导、注入全天课表（任何时区时刻都有课）、插件设置对齐 1.3.21 迁移后默认值
+      - name: Seed his environment (settings + timetable + plugin config)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force "ci/data/Profiles", "ci/data/Config/Plugins/classisland.liquidglass" | Out-Null
+          Copy-Item ci-seed/Settings.json     "ci/data/Settings.json" -Force
+          Copy-Item ci-seed/Default.json      "ci/data/Profiles/Default.json" -Force
+          Copy-Item ci-seed/GlassSettings.json "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json" -Force
+
+      # 高对比竖条纹壁纸：折射位移在条纹边界上肉眼可查（测「反射假/边缘色带」）
+      - name: Draw striped wallpaper and set it
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          $w, $h = 1024, 768
+          $bmp = New-Object System.Drawing.Bitmap $w, $h
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $colors = @([System.Drawing.Color]::FromArgb(230,30,30), [System.Drawing.Color]::FromArgb(30,200,30),
+                      [System.Drawing.Color]::FromArgb(40,80,255), [System.Drawing.Color]::FromArgb(250,230,20),
+                      [System.Drawing.Color]::FromArgb(20,220,220), [System.Drawing.Color]::FromArgb(230,30,200))
+          $stripe = 48
+          for ($x = 0; $x -lt $w; $x += $stripe) {
+              $c = $colors[($x / $stripe) % $colors.Count]
+              $g.FillRectangle((New-Object System.Drawing.SolidBrush $c), $x, 0, $stripe, $h)
+          }
+          $g.FillRectangle([System.Drawing.Brushes]::Black, 0, ($h*0.62), $w, 40)
+          $g.FillRectangle([System.Drawing.Brushes]::White, 0, ($h*0.82), $w, 40)
+          $bmp.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
+          $g.Dispose(); $bmp.Dispose()
+          Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
+          [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
+
+      - name: Launch ClassIsland with diagnostics, screenshots at 15s / 35s
         shell: pwsh
         run: |
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           Write-Host "Launching $exe"
+          $env:LG_PERF = '1'
+          $env:LG_DIAG = '1'
+          $env:LG_DUMP_TEXT = '1'
           Start-Process $exe
-          Start-Sleep 30
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
-          $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-          $bmp.Save("out/screenshot.png")
-          $g.Dispose(); $bmp.Dispose()
+          function Shot($name) {
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save("out/$name", [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          Start-Sleep 15;  Shot "shot-15s.png"
+          Start-Sleep 20;  Shot "shot-35s.png"
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
 
-      - name: Upload artifacts (logs + screenshot + cipx)
+      - name: Upload artifacts (screenshots + diag log + CI log + cipx)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: e2e-result
           path: |
-            out/screenshot.png
+            out/shot-15s.png
+            out/shot-35s.png
             out/ClassIsland.LiquidGlass.cipx
             ci/data/logs/**
             ci/data/**/*.log
+            ci/data/Profiles/Default.json
+            ci/data/Settings.json
+            ${{ env.LOCALAPPDATA }}\ClassIsland\liquidglass-diag.log
