@@ -37,7 +37,8 @@ while m < 24 * 60 - 1:
     if e - s < 1:
         m += 1
         continue
-    items.append({"StartTime": f"{hm(s)}:00", "EndTime": f"{hm(e)}:00", "TimeType": 0})
+    items.append({"StartTime": f"{hm(s)}:00",
+                  "EndTime": ("23:59:59" if e >= 1440 else f"{hm(e)}:00"), "TimeType": 0})
     classes.append({"Time": f"{hm(s)}:00",
                     "Subjects": [subjects[ci % 6], None, None, None], "IsChanged": False})
     ci += 1
