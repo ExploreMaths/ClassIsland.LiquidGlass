@@ -106,6 +106,7 @@ public sealed class LiquidGlassSurface : Control
         _perfLastTick = now;
         var avg = PerfDrawMs / Math.Max(1, PerfDrawCount);
         Console.WriteLine($"[LG-PERF] bakes={PerfDrawCount} avg={avg:0.0}ms");
+        Diagnostics.Log($"[LG-PERF] bakes={PerfDrawCount} avg={avg:0.0}ms");
         PerfDrawMs = 0;
         PerfDrawCount = 0;
     }

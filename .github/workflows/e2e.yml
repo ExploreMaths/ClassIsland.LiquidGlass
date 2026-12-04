@@ -117,7 +117,13 @@ jobs:
             $g.Dispose(); $bmp.Dispose()
           }
           Start-Sleep 15;  RaiseCiWindow; Shot "shot-15s.png"
-          Start-Sleep 20;  RaiseCiWindow; Shot "shot-35s.png"
+          # 对准下一个 45 分钟课边界（:00/:45 网格），连拍 4 张抓「行增删瞬移」
+          $now = Get-Date
+          $mins = [math]::Floor(($now.Hour * 60 + $now.Minute) / 45.0) * 45 + 45
+          $boundary = Get-Date -Hour ([math]::Floor($mins / 60) % 24) -Minute ($mins % 60) -Second 0
+          $wait = ($boundary.AddSeconds(-3) - (Get-Date)).TotalSeconds
+          if ($wait -gt 0 -and $wait -lt 240) { Start-Sleep $wait }
+          1..4 | ForEach-Object { RaiseCiWindow; Shot "shot-b$_.png"; Start-Sleep 3 }
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
