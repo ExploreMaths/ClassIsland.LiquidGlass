@@ -1,6 +1,10 @@
 name: E2E Windows
 
 # 每次发 tag 自动跑；也可手动触发（验证任意提交）。
+# 复刻学校环境：官方 ClassIsland 2.1.0.1 + 本插件（本地 cipx 源）+ 全日课表种子
+# + 条纹壁纸（折射可见）+ 诊断三灯（LG_PERF / LG_DUMP_TEXT / LG_NO_EXCLUDE）。
+# 截图对准动态空窗（seedgen 按作业开始时刻排课，现在+10min 处开 8min 无课空窗），
+# 岛屿从满课表坍缩成"今天没有课程"，专测行增删导致的玻璃形变（Bug①）。
 on:
   workflow_dispatch:
   push:
@@ -10,7 +14,7 @@ on:
 jobs:
   e2e:
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
 
@@ -26,115 +30,115 @@ jobs:
       - name: Build plugin package
         shell: pwsh
         run: |
-          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q
-          $src = "src/bin/x64/Release/net8.0"
-          $dst = "out/cipx"
-          New-Item -ItemType Directory -Force $dst | Out-Null
-          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst
-          Copy-Item "$src/Licenses", "$src/Theme" $dst -Recurse
-          New-Item -ItemType Directory -Force out | Out-Null
-          Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release_packing -p:Platform=x64
+          Get-ChildItem out -Recurse | Select-Object FullName
 
-      - name: Download ClassIsland (official portable)
+      - name: Generate dynamic timetable seed (gap at now+10min)
         shell: pwsh
         run: |
-          Invoke-WebRequest "https://github.com/ClassIsland/ClassIsland/releases/download/2.1.0.1/ClassIsland_app_windows_x64_selfContained_folder.zip" -OutFile ci.zip
-          Expand-Archive ci.zip -DestinationPath ci
+          python ci/seedgen.py ci/data/Profiles/Default.json ci/data/gap.txt
 
-      - name: Install plugin into data/Plugins
+      - name: Seed plugin market + CI config (skip wizard, enable diagnostics)
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force "ci/data/Plugins/ClassIsland.LiquidGlass" | Out-Null
-          Expand-Archive out/ClassIsland.LiquidGlass.cipx -DestinationPath "ci/data/Plugins/ClassIsland.LiquidGlass"
+          Copy-Item ci-seed/Settings.json ci/data/Settings.json -Force
+          New-Item -ItemType Directory -Force ci/data/Plugins/classisland.liquidglass | Out-Null
+          Copy-Item ci-seed/GlassSettings.json ci/data/Plugins/classisland.liquidglass/GlassSettings.json -Force
+          New-Item -ItemType Directory -Force ci/market/classisland.liquidglass | Out-Null
+          Copy-Item out/packing/classisland.liquidglass.cipx ci/market/classisland.liquidglass/classisland.liquidglass.cipx -Force
+          Copy-Item out/packing/full.nupkg ci/market/classisland.liquidglass/classisland.liquidglass.nupkg -Force
+          $idx = [ordered]@{ Versions = [ordered]@{ "1.3.23.0" = [ordered]@{ } } }
+          $idx | ConvertTo-Json -Depth 5 | Out-File ci/market/index.json -Encoding utf8
+          $ls = Get-ChildItem ci/data -Recurse | Select-Object -ExpandProperty FullName
+          Write-Host ($ls -join "`n")
 
-      # 复刻学校环境：跳过向导、注入全天课表（任何时区时刻都有课）、插件设置对齐 1.3.21 迁移后默认值
-      - name: Seed his environment (settings + timetable + plugin config)
+      - name: Install official ClassIsland portable
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force "ci/data/Profiles", "ci/data/Config/Plugins/classisland.liquidglass" | Out-Null
-          Copy-Item ci-seed/Settings.json     "ci/data/Settings.json" -Force
-          Copy-Item ci-seed/Default.json      "ci/data/Profiles/Default.json" -Force
-          Copy-Item ci-seed/GlassSettings.json "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json" -Force
-
-      # 高对比竖条纹壁纸：折射位移在条纹边界上肉眼可查（测「反射假/边缘色带」）
-      - name: Draw striped wallpaper and set it
-        shell: pwsh
-        run: |
-          Add-Type -AssemblyName System.Drawing
-          $w, $h = 1024, 768
-          $bmp = New-Object System.Drawing.Bitmap $w, $h
-          $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $colors = @([System.Drawing.Color]::FromArgb(230,30,30), [System.Drawing.Color]::FromArgb(30,200,30),
-                      [System.Drawing.Color]::FromArgb(40,80,255), [System.Drawing.Color]::FromArgb(250,230,20),
-                      [System.Drawing.Color]::FromArgb(20,220,220), [System.Drawing.Color]::FromArgb(230,30,200))
-          $stripe = 48
-          for ($x = 0; $x -lt $w; $x += $stripe) {
-              $c = $colors[($x / $stripe) % $colors.Count]
-              $g.FillRectangle((New-Object System.Drawing.SolidBrush $c), $x, 0, $stripe, $h)
-          }
-          $g.FillRectangle([System.Drawing.Brushes]::Black, 0, ($h*0.62), $w, 40)
-          $g.FillRectangle([System.Drawing.Brushes]::White, 0, ($h*0.82), $w, 40)
-          $bmp.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          $g.Dispose(); $bmp.Dispose()
-          Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
-          [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
-
-      - name: Launch ClassIsland with diagnostics, raise its window, screenshots at 15s / 35s
-        shell: pwsh
-        run: |
+          Invoke-WebRequest https://github.com/ClassIsland/ClassIsland/releases/download/2.1.0.1/ClassIsland.zip -OutFile ci.zip
+          Expand-Archive ci.zip ci -Force
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
-          Write-Host "Launching $exe"
-          $env:LG_NO_EXCLUDE = '1'
-          $env:LG_PERF = '1'
-          $env:LG_DIAG = '1'
-          $env:LG_DUMP_TEXT = '1'
-          Start-Process $exe
-          Add-Type -AssemblyName System.Windows.Forms
+          Write-Host "ClassIsland.exe = $exe"
+
+      - name: Launch ClassIsland with diagnostics + striped wallpaper
+        shell: pwsh
+        run: |
           Add-Type -AssemblyName System.Drawing
-          Add-Type -Namespace U32 -Name W -MemberDefinition @'
-          [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
-          [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
-          [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);
-          '@
-          function RaiseCiWindow() {
+          $env:LG_NO_EXCLUDE = '1'   # 测试逃生门：WDA_EXCLUDEFROMCAPTURE 会让 BitBlt 截屏看不到岛屿
+          $env:LG_PERF = '1'
+          $env:LG_DUMP_TEXT = '1'
+          # 条纹壁纸：折射弯折一眼可见；铺满虚拟机 96dpi 屏幕
+          $bmp = New-Object System.Drawing.Bitmap 1920, 1080
+          $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $cols = @([System.Drawing.Color]::FromArgb(255,0,0),
+                    [System.Drawing.Color]::FromArgb(0,200,0),
+                    [System.Drawing.Color]::FromArgb(0,80,255))
+          for ($i = 0; $i -lt 40; $i++) {
+            $b = New-Object System.Drawing.SolidBrush $cols[$i % 3]
+            $g.FillRectangle($b, ($i * 48), 0, 48, 1080)
+          }
+          $bmp.Save("ci/wallpaper.bmp", [System.Drawing.Imaging.ImageFormat]::Bmp)
+          Add-Type '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SystemParametersInfo(int a,int b,string c,int d);' -Name W -Namespace P
+          [P.W]::SystemParametersInfo(20, 0, (Resolve-Path ci/wallpaper.bmp).Path, 3) | Out-Null
+          Copy-Item ci/wallpaper.bmp out/wallpaper.png
+          $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
+          Start-Process $exe -WorkingDirectory (Split-Path $exe)
+          function Shot($name) {
+            Add-Type -AssemblyName System.Windows.Forms
+            Add-Type -AssemblyName System.Drawing
+            $b = New-Object System.Drawing.Bitmap ([System.Windows.Forms.SystemInformation]::VirtualScreen.Width),
+                 ([System.Windows.Forms.SystemInformation]::VirtualScreen.Height)
+            $g = [System.Drawing.Graphics]::FromImage($b)
+            $g.CopyFromScreen(0, 0, 0, 0, $b.Size)
+            $b.Save("out/$name", [System.Drawing.Imaging.ImageFormat]::Png)
+            Write-Host "shot $name"
+          }
+          function RaiseCiWindow {
             Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | ForEach-Object {
-              if ($_.MainWindowHandle -ne 0) {
-                [U32.W]::ShowWindow($_.MainWindowHandle, 9) | Out-Null
-                [U32.W]::SetWindowPos($_.MainWindowHandle, -1, 0, 0, 0, 0, 0x0043) | Out-Null  # HWND_TOPMOST, NOMOVE|NOSIZE|NOACTIVATE|SHOWWINDOW
+              $sig = '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);'
+              Add-Type $sig -Name W -Namespace P -ErrorAction SilentlyContinue
+              [P.W]::SetWindowPos($_.MainWindowHandle, [IntPtr]::(-1), 0, 0, 0, 0, 0x13) | Out-Null
+            }
+            (Get-Process -Name "Runner.Worker*" -ErrorAction SilentlyContinue) | ForEach-Object {
+              $h = $_.MainWindowHandle
+              if ($h -ne 0) {
+                Add-Type '[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool ShowWindowAsync(System.IntPtr h, int c);' -Name S -Namespace P -ErrorAction SilentlyContinue
+                [P.S]::ShowWindowAsync($h, 6) | Out-Null   # 最小化遮挡终端
               }
             }
           }
-          # 把遮挡的 agent 终端窗口最小化，露出整屏
-          Get-Process | Where-Object { $_.MainWindowTitle -match 'GitHub|Host| runner' } | ForEach-Object {
-            [U32.W]::ShowWindow($_.MainWindowHandle, 6) | Out-Null
-          }
-          function Shot($name) {
-            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
-            $g = [System.Drawing.Graphics]::FromImage($bmp)
-            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-            $bmp.Save("out/$name", [System.Drawing.Imaging.ImageFormat]::Png)
-            $g.Dispose(); $bmp.Dispose()
-          }
           Start-Sleep 15;  RaiseCiWindow; Shot "shot-15s.png"
-          # 对准下一个 45 分钟课边界（:00/:45 网格），连拍 4 张抓「行增删瞬移」
-          $now = Get-Date
-          $mins = [math]::Floor(($now.Hour * 60 + $now.Minute) / 45.0) * 45 + 45
-          $boundary = Get-Date -Hour ([math]::Floor($mins / 60) % 24) -Minute ($mins % 60) -Second 0
-          $wait = ($boundary.AddSeconds(-3) - (Get-Date)).TotalSeconds
-          if ($wait -gt 0 -and $wait -lt 240) { Start-Sleep $wait }
-          1..4 | ForEach-Object { RaiseCiWindow; Shot "shot-b$_.png"; Start-Sleep 3 }
-          # 诊断日志与 CI 日志归拢到 out/
-          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
-          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
-          Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
-          Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep 2
+          # 对准动态空窗：满课表 -> 空态坍缩，连拍 4 张
+          $gp = (Get-Content ci/data/gap.txt).Trim()      # "HH:MM"
+          $g = Get-Date -Hour ([int]$gp.Split(':')[0]) -Minute ([int]$gp.Split(':')[1]) -Second 0
+          $w = ($g.AddSeconds(-5) - (Get-Date)).TotalSeconds
+          Write-Host "gap at $gp, waiting $([int]$w)s"
+          if ($w -gt 0) { Start-Sleep $w }
+          RaiseCiWindow; Shot "shot-g0.png"; Start-Sleep 11
+          RaiseCiWindow; Shot "shot-g1.png"; Start-Sleep 14
+          RaiseCiWindow; Shot "shot-g2.png"; Start-Sleep 20
+          RaiseCiWindow; Shot "shot-g3.png"
 
-      - name: Upload artifacts (staged in out/)
+      - name: Collect diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $diag = "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log"
+          if (Test-Path $diag) { Copy-Item $diag out/liquidglass-diag.log -Force }
+          $logs = Get-ChildItem ci/data/Logs -Filter *.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending
+          if ($logs) { Copy-Item $logs[0].FullName out/ -Force }
+          $snap = Get-ChildItem ci/data -Recurse -Filter *.json | Select-Object -ExpandProperty FullName
+          Write-Host ($snap -join "`n")
+
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: e2e-result
+          name: e2e-${{ github.run_number }}
           path: |
-            out/*
+            out/
+            ci/data/Settings.json
+            ci/data/Profiles/Default.json
+            ci/data/Logs/*.log
+            !ci.zip
