@@ -188,7 +188,7 @@
         },
         {
           "StartTime": "23:15:00",
-          "EndTime": "24:00:00",
+          "EndTime": "23:59:59",
           "TimeType": 0
         }
       ]

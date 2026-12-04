@@ -49,7 +49,10 @@ internal sealed class ScreenBackdropSource : IBackdropSource
     public ScreenBackdropSource(Window? window, bool excludeWindow)
     {
         _window = window;
-        _excludeWindow = excludeWindow;
+        // LG_NO_EXCLUDE=1：E2E/截图验证专用逃生门。WDA_EXCLUDEFROMCAPTURE 会让
+        // BitBlt 截屏也看不到主窗口，CI 里永远拍不到岛屿；测试环境下跳过排除，
+        // 代价是背景可能把岛屿自身抓回去（仅影响测试环境）。
+        _excludeWindow = excludeWindow && Environment.GetEnvironmentVariable("LG_NO_EXCLUDE") != "1";
         LogOnce($"背景源已创建，排除自身窗口={(_excludeWindow ? "是" : "否")}");
     }
 

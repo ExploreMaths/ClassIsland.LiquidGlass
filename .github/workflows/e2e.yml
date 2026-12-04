@@ -84,6 +84,7 @@ jobs:
         run: |
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           Write-Host "Launching $exe"
+          $env:LG_NO_EXCLUDE = '1'
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
