@@ -15,8 +15,9 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _enabled = true;
     private string _backdropMode = "auto";
     private string _backdropImagePath = "";
-    private int _captureFrameRate = 30;
+    private int _captureFrameRate = 60;
     private double _maxRenderScale = 1.5;
+    private bool _maxRenderScaleAuto = true;
     private double _refractionHeight = 12;
     private double _refractionAmount = 24;
     private bool _depthEffect = false;
@@ -71,14 +72,23 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 玻璃层的最大渲染倍率（相对于界面 DIP）。实际取值为屏幕缩放（1080p 125% → 1.25，4K 200% → 2.0），
-    /// 超过该值时先以较低分辨率绘制再放大，文字由宿主绘制，不受影响。
-    /// 在 4K 下设为 1.0~1.5 通常可将 CPU 占用降至约三分之一。
+    /// 玻璃层的最大渲染倍率（相对于界面 DIP），仅在 <see cref="MaxRenderScaleAuto"/> 关闭时生效。
+    /// 手动模式下降低该值可减少 CPU 占用，但会以放大为代价损失清晰度。
     /// </summary>
     public double MaxRenderScale
     {
         get => _maxRenderScale;
         set => Set(ref _maxRenderScale, value);
+    }
+
+    /// <summary>
+    /// 渲染倍率自动跟随屏幕物理缩放（封顶 3）：4K/高缩放屏上玻璃按原生分辨率烘焙，不再降采样放大发虚。
+    /// 旧配置缺少该字段时默认为开——等于自动升级（Issue #1 Bug 3）。
+    /// </summary>
+    public bool MaxRenderScaleAuto
+    {
+        get => _maxRenderScaleAuto;
+        set => Set(ref _maxRenderScaleAuto, value);
     }
 
     /// <summary>折射高度（DIP）。必须小于圆角半径，否则圆角处会出现断层。</summary>

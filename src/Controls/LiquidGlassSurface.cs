@@ -118,6 +118,10 @@ public sealed class LiquidGlassSurface : Control
 
     private object? _appSettings;
     private bool _resolvedSettings;
+    private int _memoryLogCounter;
+
+    private static System.Reflection.PropertyInfo? _notificationPlayingProp;
+    private static object? _notificationHost;
 
     private readonly List<IDisposable> _retiredFrames = new();
 
@@ -405,6 +409,24 @@ public sealed class LiquidGlassSurface : Control
 
         SyncTextForeground();
 
+        // 约每 3 分钟记一次内存占用：2026-12-04 实机 MLE（CI 看门狗 1.5GiB 杀进程，KillCount=8）
+        // 需要区分「CI 自身增长」与「插件泄漏」，进程工作集与插件持有的帧/烘焙图分开记。
+        if (++_memoryLogCounter >= 6000)
+        {
+            _memoryLogCounter = 0;
+            try
+            {
+                var ws = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576;
+                var gc = GC.GetTotalMemory(false) / 1048576;
+                Diagnostics.Log($"内存 进程={ws}MB 托管={gc}MB 帧缓存={_retiredFrames.Count + (_frame != null ? 1 : 0)} " +
+                              $"烘焙={(_baked != null ? 1 : 0) + (_bakedRetired != null ? 1 : 0) + (_bakedRetired2 != null ? 1 : 0)}");
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+
         SetTickInterval(wobbling || DemoWobble);
     }
 
@@ -679,11 +701,24 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 玻璃层的实际分辨率：默认跟随屏幕缩放，但不超过 MaxRenderScale。
-        // 4K / 200% 上按 1.5 倍画再放大，像素少了 44%，文字由宿主自己绘制，清晰度不受影响。
+        // 玻璃层的实际分辨率：自动模式跟随屏幕物理缩放（封顶 3），不再降采样后放大导致发虚；
+        // 手动模式按用户指定的上限（Issue #1 Bug 3：4K/359% 机器上旧默认 1.5 会把玻璃放大 2.4 倍）。
         var targetScale = _pixelScale > 0.05f ? _pixelScale : 1f;
-        var renderScale = Math.Min(targetScale,
-            (float)Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0));
+        var cap = _settings.MaxRenderScaleAuto
+            ? 3.0
+            : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
+        var renderScale = Math.Min(targetScale, (float)cap);
+
+        // 尺寸跳变（第二行出现/消失）后旧烘焙图被拉伸进新尺寸，会呈现「玻璃瞬移半高」（Issue #1 Bug 1）。
+        // 尺寸不符直接退役等重烘：宁可少画一两帧，不展示错位的画面。
+        if (_baked != null && _bakedScale > 0.01f &&
+            (Math.Abs(_baked.Width / _bakedScale - Bounds.Width) > 1.5 ||
+             Math.Abs(_baked.Height / _bakedScale - Bounds.Height) > 1.5))
+        {
+            RetireBaked(_baked);
+            _baked = null;
+            _dirty = true;
+        }
 
         if ((_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f) && !_bakeInFlight)
         {
@@ -745,12 +780,86 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _luminanceTarget = sum / 25f;
+            // 提醒播放期间，主界面被提醒特效窗口的主题色覆盖，而抓屏画面里不含该窗口——
+            // 把主题色按不透明度叠进亮度估计，避免「浅色主题色 + 强制黑字」读不清（Issue #1 Bug 2）。
+            if (IsNotificationPlaying() && TryGetAccentColor(out var accent) && accent.Alpha > 0)
+            {
+                var alpha = accent.Alpha / 255.0;
+                var lumAccent = (0.2126 * accent.Red + 0.7152 * accent.Green + 0.0722 * accent.Blue) / 255.0;
+                _luminanceTarget = (float)(lumAccent * alpha + _luminanceTarget * (1.0 - alpha));
+            }
             _luminanceMeasured = true;
         }
         catch
         {
             // 取不到就沿用上一次的值
         }
+    }
+
+    /// <summary>
+    /// 提醒是否正在播放。提醒主机具体类（ClassIsland.Services.NotificationHostService）的
+    /// IsNotificationsPlaying 是 public，接口上却是 internal——反射读取，任何一步失败都视为无提醒。
+    /// </summary>
+    private static bool IsNotificationPlaying()
+    {
+        try
+        {
+            if (_notificationHost == null || _notificationPlayingProp == null)
+            {
+                var host = ClassIsland.Shared.IAppHost.Host;
+                if (host == null)
+                {
+                    return false;
+                }
+
+                var hostType = AppDomain.CurrentDomain.GetAssemblies()
+                    .Select(a =>
+                    {
+                        try
+                        {
+                            return a.GetType("ClassIsland.Services.NotificationHostService");
+                        }
+                        catch
+                        {
+                            return null;
+                        }
+                    })
+                    .FirstOrDefault(t => t != null);
+                if (hostType == null)
+                {
+                    return false;
+                }
+
+                _notificationHost = host.Services.GetService(hostType);
+                _notificationPlayingProp = hostType.GetProperty("IsNotificationsPlaying");
+            }
+
+            return _notificationPlayingProp?.GetValue(_notificationHost) is true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>取宿主应用的主题强调色（波纹特效的默认填充色同款资源 AccentFillColorDefaultBrush）。</summary>
+    private static bool TryGetAccentColor(out SKColor color)
+    {
+        color = default;
+        try
+        {
+            if (Avalonia.Application.Current?.TryFindResource("AccentFillColorDefaultBrush", out var v) == true &&
+                v is SolidColorBrush brush)
+            {
+                color = new SKColor(brush.Color.R, brush.Color.G, brush.Color.B, brush.Color.A);
+                return true;
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+        return false;
     }
 
     /// <summary>把亮度平滑成灰度前景色写回宿主设置（约 1 秒到位，和上游 tween(1000) 接近）。</summary>

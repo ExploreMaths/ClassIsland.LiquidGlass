@@ -100,7 +100,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 v => _settings.BackdropMode = v, _settings.BackdropMode)));
 
         panel.Children.Add(Row("刷新率",
-            "玻璃层的刷新频率（帧/秒），巡检与实时背景抓取均依此执行。默认 30，降低该值可减少 CPU 占用。",
+            "玻璃层的刷新频率（帧/秒），巡检与实时背景抓取均依此执行。默认 60，与桌面同步；降低该值可减少 CPU 占用。",
             "\uE9D9",
             SliderRow(5, 60, 1, v => _settings.CaptureFrameRate = (int)Math.Round(v), _settings.CaptureFrameRate)));
 
@@ -183,7 +183,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             SliderRow(1, 9, 0.1, v => _settings.WobbleFrequency = v, _settings.WobbleFrequency)));
         expander.Items.Add(Item("晃动阻尼", "阻尼比。取值 0.4~0.6 时可保留一次可见的余摆。",
             SliderRow(0.05, 0.9, 0.01, v => _settings.WobbleDamping = v, _settings.WobbleDamping)));
-        expander.Items.Add(Item("渲染倍率上限", "玻璃层渲染分辨率的上限，降低该值可减少 CPU 占用。",
+        expander.Items.Add(Item("渲染倍率", "开启后玻璃按屏幕物理缩放原生分辨率烘焙（上限 3），清晰度最高；关闭后可手动限制上限换取更低 CPU 占用。",
+            Toggle(v => _settings.MaxRenderScaleAuto = v, _settings.MaxRenderScaleAuto)));
+        expander.Items.Add(Item("渲染倍率上限", "仅在上方「渲染倍率」关闭时生效。玻璃层渲染分辨率的上限，降低该值会减少 CPU 占用，但会以放大为代价损失清晰度。",
             SliderRow(0.5, 3, 0.1, v => _settings.MaxRenderScale = v, _settings.MaxRenderScale)));
 
         expander.Items.Add(Item("色散（彩虹边）", "启用 7 次采样色散，四角强度最高，沿坐标轴方向为零。",
@@ -252,6 +254,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         _settings.WobbleFrequency = defaults.WobbleFrequency;
         _settings.WobbleDamping = defaults.WobbleDamping;
         _settings.MaxRenderScale = defaults.MaxRenderScale;
+        _settings.MaxRenderScaleAuto = defaults.MaxRenderScaleAuto;
         _settings.ChromaticAberration = defaults.ChromaticAberration;
         _settings.DepthEffect = defaults.DepthEffect;
         _settings.AdaptiveForeground = defaults.AdaptiveForeground;

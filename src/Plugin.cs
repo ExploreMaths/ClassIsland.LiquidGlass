@@ -33,6 +33,14 @@ public class Plugin : PluginBase
             Settings.Preset = GlassPresets.Adaptive;
         }
 
+        // 1.3.21 一次性迁移：「刷新率 30 + 渲染倍率 1.5」恰好是旧版双默认值，视为从未动过的
+        // 出厂配置，跟着新默认走（60fps / 渲染倍率自动跟随屏幕缩放），老用户无需手动改设置
+        // （Issue #1 Bug 3/4）。渲染倍率有 MaxRenderScaleAuto（旧配置缺该字段默认为开）兜底。
+        if (Settings.CaptureFrameRate == 30 && Settings.MaxRenderScale == 1.5)
+        {
+            Settings.CaptureFrameRate = 60;
+        }
+
         // 仅在设置 LG_OFFLINE_DIR 时触发：把晃动逐帧离屏渲染成 PNG 后退出，用于生成演示动图。
         var offlineDir = Environment.GetEnvironmentVariable("LG_OFFLINE_DIR");
         if (!string.IsNullOrEmpty(offlineDir))

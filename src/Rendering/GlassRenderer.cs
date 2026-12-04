@@ -160,12 +160,21 @@ internal sealed class GlassRenderer : IDisposable
 
 #if LEGACY_SKIA
             using var contentShader = content.ToShader(
-                SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, matrix);
+                SKShaderTileMode.Mirror, SKShaderTileMode.Mirror, matrix);
 #else
+            // 越界采样用镜像而非边缘复制：贴边图标的折射会映出倒影，「周围反射」更自然（Issue #1 Bug 5）
             using var contentShader = content.ToShader(
-                SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
+                SKShaderTileMode.Mirror, SKShaderTileMode.Mirror,
                 new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), matrix);
 #endif
+
+            // 玻璃条很矮时（课表行常只有 40 DIP），固定的 12 DIP 折射带占掉大半行高、
+            // 边缘 24 DIP 折射量超过行高一半，整块玻璃看起来「偏移」（Issue #1 Bug 6：
+            // Transparent/Adaptive 右偏几像素、Surface/AdaptiveFull 左上偏）。按短边等比收缩。
+            var shortSide = Math.Min(rect.Width, rect.Height);
+            var shrink = Math.Min(1.0, shortSide * 0.25 / Math.Max(style.RefractionHeight, 0.01));
+            var refractionHeight = style.RefractionHeight * shrink;
+            var refractionAmount = style.RefractionAmount * Math.Min(1.0, shortSide * 0.35 / Math.Max(style.RefractionAmount, 0.01));
 
             var uniforms = new SKRuntimeEffectUniforms(_refractionEffect);
             uniforms["size"] = new[] { (float)rect.Width, (float)rect.Height };
@@ -173,8 +182,8 @@ internal sealed class GlassRenderer : IDisposable
             {
                 (float)rect.Radius, (float)rect.Radius, (float)rect.Radius, (float)rect.Radius
             };
-            uniforms["refractionHeight"] = new[] { (float)style.RefractionHeight };
-            uniforms["refractionAmount"] = new[] { (float)style.RefractionAmount };
+            uniforms["refractionHeight"] = new[] { (float)refractionHeight };
+            uniforms["refractionAmount"] = new[] { (float)refractionAmount };
             uniforms["depthEffect"] = new[] { style.DepthEffect ? 1f : 0f };
             uniforms["chromaticAberration"] = new[] { style.ChromaticAberration ? 1f : 0f };
             uniforms["rippleAmp"] = new[] { (float)style.RippleAmplitude };
@@ -330,8 +339,9 @@ internal sealed class GlassRenderer : IDisposable
         var sigma = (float)Math.Max(0.1, style.BlurRadius * 0.65 * scale);
         using var colorFilter = SKColorFilter.CreateColorMatrix(
             ColorControlsMatrix((float)style.Brightness, (float)style.Contrast, (float)style.Saturation));
+        // 模糊滤波同样用镜像边缘：贴边处反射而不是拉伸出一条色带
         using var filter = SKImageFilter.CreateBlur(
-            sigma, sigma, SKShaderTileMode.Clamp,
+            sigma, sigma, SKShaderTileMode.Mirror,
             SKImageFilter.CreateColorFilter(colorFilter));
         using var paint = new SKPaint { ImageFilter = filter, IsAntialias = true };
         canvas.DrawImage(frame.Image, 0, 0, paint);
