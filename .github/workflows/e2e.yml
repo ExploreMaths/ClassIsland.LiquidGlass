@@ -21,7 +21,7 @@ jobs:
       - name: Clone ClassIsland SDK (sibling checkout required by csproj)
         shell: pwsh
         run: |
-          git clone --depth 1 https://github.com/ClassIsland/ClassIsland.git ../ClassIsland
+          git clone https://github.com/ClassIsland/ClassIsland.git ../ClassIsland
 
       - name: Build plugin package
         shell: pwsh
