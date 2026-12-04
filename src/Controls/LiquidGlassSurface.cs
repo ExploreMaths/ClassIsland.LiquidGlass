@@ -119,6 +119,7 @@ public sealed class LiquidGlassSurface : Control
     private object? _appSettings;
     private bool _resolvedSettings;
     private int _memoryLogCounter;
+    private bool _movedRetire;
 
     private static System.Reflection.PropertyInfo? _notificationPlayingProp;
     private static object? _notificationHost;
@@ -223,6 +224,8 @@ public sealed class LiquidGlassSurface : Control
         _bakedRetired = null;
         _bakedRetired2?.Dispose();
         _bakedRetired2 = null;
+        _movedRetire = false;
+        _dirty = true;
 
         // 后台烘焙可能正在用渲染器和当前帧，等它回来再释放，避免跨线程释放。
         if (_bakeInFlight)
@@ -405,6 +408,35 @@ public sealed class LiquidGlassSurface : Control
         if (captured || geometryChanged || wobbling)
         {
             MarkDirty();
+        }
+
+        // Issue #1 Bug 1「瞬移半高」（行高不变、纯位置跳变）：增删行/整窗平移后，旧烘焙图带着
+        // 旧原点画进新位置，内容整体偏移，要到下次抓屏+重烘才归位。PointToScreen 现值与烘焙
+        // 原点锚 _surfaceOrigin（要等下一次抓屏才刷新）不一致就退役旧图并暂停重烘，等原点同步再烘。
+        if (VisualRoot != null)
+        {
+            var posNow = this.PointToScreen(new Point(0, 0));
+            var tol = Math.Max(2.0, _pixelScale * 1.5);
+            var moved = Math.Abs(posNow.X - _surfaceOrigin.X) > tol || Math.Abs(posNow.Y - _surfaceOrigin.Y) > tol;
+            var resized = _baked != null && _bakedScale > 0.01f &&
+                (Math.Abs(_baked.Width / _bakedScale - Bounds.Width) > 1.5 ||
+                 Math.Abs(_baked.Height / _bakedScale - Bounds.Height) > 1.5);
+            if (moved || resized)
+            {
+                _movedRetire = true;
+                if (_baked != null)
+                {
+                    RetireBaked(_baked);
+                    _baked = null;
+                    Diagnostics.Log("窗口位置/尺寸跳变，丢弃旧烘焙图");
+                }
+            }
+            else if (_movedRetire)
+            {
+                // 原点已由抓屏刷新，恢复重烘
+                _movedRetire = false;
+                _dirty = true;
+            }
         }
 
         SyncTextForeground();
@@ -709,18 +741,7 @@ public sealed class LiquidGlassSurface : Control
             : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
         var renderScale = Math.Min(targetScale, (float)cap);
 
-        // 尺寸跳变（第二行出现/消失）后旧烘焙图被拉伸进新尺寸，会呈现「玻璃瞬移半高」（Issue #1 Bug 1）。
-        // 尺寸不符直接退役等重烘：宁可少画一两帧，不展示错位的画面。
-        if (_baked != null && _bakedScale > 0.01f &&
-            (Math.Abs(_baked.Width / _bakedScale - Bounds.Width) > 1.5 ||
-             Math.Abs(_baked.Height / _bakedScale - Bounds.Height) > 1.5))
-        {
-            RetireBaked(_baked);
-            _baked = null;
-            _dirty = true;
-        }
-
-        if ((_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f) && !_bakeInFlight)
+        if ((_baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f) && !_bakeInFlight && !_movedRetire)
         {
             RequestBake(renderScale);
         }
@@ -739,6 +760,13 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private void UpdateLuminance()
     {
+        // 提醒播放期间保持 CI 原生颜色、一行不改：波纹特效窗口盖在主界面之上，亮度采样根本采不到它，
+        // 这时改文字色只会添乱（Issue #1 Bug 2：浅色主题色+黑字）。冻结目标值，提醒结束自然回归。
+        if (IsNotificationPlaying())
+        {
+            return;
+        }
+
         if (_frame == null || _rects.Count == 0 || _pixelScale <= 0)
         {
             return;
@@ -780,14 +808,6 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _luminanceTarget = sum / 25f;
-            // 提醒播放期间，主界面被提醒特效窗口的主题色覆盖，而抓屏画面里不含该窗口——
-            // 把主题色按不透明度叠进亮度估计，避免「浅色主题色 + 强制黑字」读不清（Issue #1 Bug 2）。
-            if (IsNotificationPlaying() && TryGetAccentColor(out var accent) && accent.Alpha > 0)
-            {
-                var alpha = accent.Alpha / 255.0;
-                var lumAccent = (0.2126 * accent.Red + 0.7152 * accent.Green + 0.0722 * accent.Blue) / 255.0;
-                _luminanceTarget = (float)(lumAccent * alpha + _luminanceTarget * (1.0 - alpha));
-            }
             _luminanceMeasured = true;
         }
         catch
@@ -840,26 +860,6 @@ public sealed class LiquidGlassSurface : Control
         {
             return false;
         }
-    }
-
-    /// <summary>取宿主应用的主题强调色（波纹特效的默认填充色同款资源 AccentFillColorDefaultBrush）。</summary>
-    private static bool TryGetAccentColor(out SKColor color)
-    {
-        color = default;
-        try
-        {
-            if (Avalonia.Application.Current?.TryFindResource("AccentFillColorDefaultBrush", out var v) == true &&
-                v is SolidColorBrush brush)
-            {
-                color = new SKColor(brush.Color.R, brush.Color.G, brush.Color.B, brush.Color.A);
-                return true;
-            }
-        }
-        catch
-        {
-            // ignored
-        }
-        return false;
     }
 
     /// <summary>把亮度平滑成灰度前景色写回宿主设置（约 1 秒到位，和上游 tween(1000) 接近）。</summary>
