@@ -1256,8 +1256,6 @@ public sealed class LiquidGlassSurface : Control
                 scale = (float)(topLevel.RenderScaling <= 0 ? 1 : topLevel.RenderScaling);
             }
 
-            var pad = (int)Math.Ceiling(PaddingDip * scale);
-
             // 只抓玻璃行并集，不抓整块窗口：全窗口 BitBlt 与 DWM/输入处理抢 CPU 和显存带宽，
             // 会拖慢其它窗口的拖动响应（Issue #1 卡顿）。玻璃外的画面本就不可见——
             // 折射/亮度采样都落在玻璃行内，阴影与边光也不依赖抓屏内容。
@@ -1286,6 +1284,14 @@ public sealed class LiquidGlassSurface : Control
             {
                 return false;
             }
+
+            // 抓取边距必须盖住折射采样可能探出玻璃边缘的最远距离，否则越界像素被 Clamp 拉伸成
+            // 「假反射」色带（Issue #1 Bug 5）。上游 backdrop 由合成器提供、天然无界；我们自行抓屏，
+            // 用边距换同样的无界采样——着色器本身保持上游 Skia 语义（越界即 Clamp，见 GlassRenderer）。
+            // 最大探出 = 折射位移（按短边收缩后）×2（色散角在角点可达 2 倍位移）+ 晃动采样偏移 3 DIP + 余量。
+            var unionShort = Math.Min(uRight - uLeft, uBottom - uTop);
+            var reachDip = Math.Min(_settings.ActiveRefractionAmount, unionShort * 0.35) * 2.0 + 3.0 + 2.0;
+            var pad = (int)Math.Ceiling(Math.Max(PaddingDip, reachDip) * scale);
 
             var leftPx = origin.X + (int)Math.Floor(uLeft * scale) - pad;
             var topPx = origin.Y + (int)Math.Floor(uTop * scale) - pad;

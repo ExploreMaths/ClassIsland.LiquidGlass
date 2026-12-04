@@ -4,5 +4,5 @@ description: 使用 kyant0/AndroidLiquidGlass 的折射与色散逻辑重绘主�
 entranceAssembly: "ClassIsland.LiquidGlass.dll"
 url: https://github.com/Kyant0/AndroidLiquidGlass
 apiVersion: 2.0.0.0
-version: 1.3.22.0
+version: 1.3.23.0
 author: Explore Maths

@@ -160,11 +160,13 @@ internal sealed class GlassRenderer : IDisposable
 
 #if LEGACY_SKIA
             using var contentShader = content.ToShader(
-                SKShaderTileMode.Mirror, SKShaderTileMode.Mirror, matrix);
+                SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, matrix);
 #else
-            // 越界采样用镜像而非边缘复制：贴边图标的折射会映出倒影，「周围反射」更自然（Issue #1 Bug 5）
+            // 越界采样语义严格按上游：Skia RuntimeShader 的 content 输入越界即钳制（Clamp）。
+            // 上游 backdrop 由合成器提供天然无界；我们抓屏时以外边距保证永不越界（见 TryCapture 的
+            // 动态边距），因此这里的钳制只作兜底，不会拉出「假反射」色带。
             using var contentShader = content.ToShader(
-                SKShaderTileMode.Mirror, SKShaderTileMode.Mirror,
+                SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
                 new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), matrix);
 #endif
 
@@ -339,9 +341,10 @@ internal sealed class GlassRenderer : IDisposable
         var sigma = (float)Math.Max(0.1, style.BlurRadius * 0.65 * scale);
         using var colorFilter = SKColorFilter.CreateColorMatrix(
             ColorControlsMatrix((float)style.Brightness, (float)style.Contrast, (float)style.Saturation));
-        // 模糊滤波同样用镜像边缘：贴边处反射而不是拉伸出一条色带
+        // 模糊滤波与上游一致用 Clamp 边缘（上游 BlurEffect 默认 TileMode.Clamp）；
+        // 抓屏边距已保证采样不越界，边缘不会拉伸出色带。
         using var filter = SKImageFilter.CreateBlur(
-            sigma, sigma, SKShaderTileMode.Mirror,
+            sigma, sigma, SKShaderTileMode.Clamp,
             SKImageFilter.CreateColorFilter(colorFilter));
         using var paint = new SKPaint { ImageFilter = filter, IsAntialias = true };
         canvas.DrawImage(frame.Image, 0, 0, paint);
