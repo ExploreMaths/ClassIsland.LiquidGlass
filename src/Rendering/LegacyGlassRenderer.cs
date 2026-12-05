@@ -321,7 +321,18 @@ internal sealed class LegacyGlassRenderer : IDisposable
             return;
         }
 
-        var range = (float)(Math.Abs(style.RefractionAmount) * 2 + 4);
+        // 玻璃条很矮时（课表行常只有 40 DIP），固定的 12 DIP 折射带占掉大半行高、
+        // 边缘 24 DIP 折射量超过行高一半，整块玻璃看起来「偏移」（Issue #1 Bug 6：
+        // Transparent/Adaptive 右偏几像素、Surface/AdaptiveFull 左上偏）。按短边等比收缩。
+        // 与 GlassRenderer.DrawSingle 的 SkSL 路径同一套公式；1.3.24 之前只改了 SkSL 路径，
+        // 而 LEGACY_SKIA 才是运行时真正走的实现，所以用户端一直还能看到偏移。
+        var shortSide = Math.Min(rect.Width, rect.Height);
+        var refractionHeight = style.RefractionHeight *
+            Math.Min(1.0, shortSide * 0.25 / Math.Max(style.RefractionHeight, 0.01));
+        var refractionAmount = style.RefractionAmount *
+            Math.Min(1.0, shortSide * 0.35 / Math.Max(style.RefractionAmount, 0.01));
+
+        var range = (float)(Math.Abs(refractionAmount) * 2 + 4);
         var dispersion = style.ChromaticAberration ? 1f : 0f;
 
         var left = surfaceOrigin.X - frame.ScreenRect.Left + (float)rect.X * scale;
@@ -396,7 +407,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
         foreach (var (factor, kr, kg, kb) in taps)
         {
             var map = GetDisplacement(pw, ph, (int)Math.Round(radius * scale),
-                (float)style.RefractionHeight * scale, (float)(-style.RefractionAmount) * scale,
+                (float)refractionHeight * scale, (float)(-refractionAmount) * scale,
                 style.DepthEffect, range, dispersion, factor);
             if (map == null)
             {
@@ -406,8 +417,12 @@ internal sealed class LegacyGlassRenderer : IDisposable
             using var tapMap = SKImageFilter.CreateImage(map,
                 SKRect.Create(0, 0, pw, ph), SKRect.Create(0, 0, pw, ph), SKFilterQuality.None);
             var source = kr >= 1f && kg >= 1f && kb >= 1f ? crop : MaskChannel(crop, kr, kg, kb, cw, ch);
+            // 目标矩形是 (x, y, 宽, 高)：把带边距的裁剪图贴到 (-pad,-pad)，宽高必须仍是 cw/ch。
+            // 之前误写成宽 cw-pad、高 ch-pad（当成了 right/bottom），模糊背景被整体压缩
+            // (cw-pad)/cw，锚在左上角——玻璃里的背景随模糊量向左上偏（Issue #1 背景偏移），
+            // 且偏移量正比于 sigma：模糊越大偏得越多。
             using var content = SKImageFilter.CreateImage(source,
-                SKRect.Create(0, 0, cw, ch), SKRect.Create(-pad, -pad, cw - pad, ch - pad),
+                SKRect.Create(0, 0, cw, ch), SKRect.Create(-pad, -pad, cw, ch),
                 SKFilterQuality.None);
             using var displaced = SKImageFilter.CreateDisplacementMapEffect(
                 SKColorChannel.R, SKColorChannel.G, 2f * range, tapMap, content);

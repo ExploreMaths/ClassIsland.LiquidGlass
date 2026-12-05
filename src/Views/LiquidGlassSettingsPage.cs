@@ -107,8 +107,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // ── 行为 ────────────────────────────────────────────────
         panel.Children.Add(Group("行为", "\uE713"));
 
-        panel.Children.Add(ToggleRow("截屏时排除本窗口",
-            "截取桌面时将本窗口排除在外，防止窗口自身被纳入背景而产生递归叠加；系统无法确认排除生效时将暂停截取。",
+        panel.Children.Add(ToggleRow("截屏时排除本窗口（已废弃）",
+            "1.3.25 起抓屏改用 Magnification API 的按窗口过滤：玻璃永远抓不到岛自己，且系统截图/截图工具可以正常截到岛。此开关不再起作用，仅保留以兼容旧配置。",
             "\uE8B3",
             v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
 

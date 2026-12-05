@@ -338,7 +338,9 @@ internal sealed class GlassRenderer : IDisposable
         var canvas = _blurSurface.Canvas;
         canvas.Clear(SKColors.Transparent);
 
-        var sigma = (float)Math.Max(0.1, style.BlurRadius * 0.65 * scale);
+        // 上游 blur(radius) 把 radius 原样作为 Skia 模糊的 sigma（BlurEffect → SkImageFilters::Blur），
+        // 不再乘 0.65 的经验系数，与上游及 LegacyGlassRenderer 的口径保持一致。
+        var sigma = (float)Math.Max(0.1, style.BlurRadius * scale);
         using var colorFilter = SKColorFilter.CreateColorMatrix(
             ColorControlsMatrix((float)style.Brightness, (float)style.Contrast, (float)style.Saturation));
         // 模糊滤波与上游一致用 Clamp 边缘（上游 BlurEffect 默认 TileMode.Clamp）；
