@@ -30,14 +30,8 @@ internal sealed class GpuBakeEngine
     }
 
     private readonly BlockingCollection<Request> _queue = new();
-    private readonly GlassRenderer _renderer;
     private Thread? _thread;
     private volatile bool _ready;
-
-    public GpuBakeEngine(GlassRenderer renderer)
-    {
-        _renderer = renderer;
-    }
 
     /// <summary>启动烘焙线程并初始化 GL；失败返回 false（线程退出，不再尝试）。</summary>
     public bool Start()
@@ -112,8 +106,17 @@ internal sealed class GpuBakeEngine
                 return;
             }
 
+            // GPU 线程自己的渲染器：SkSL 只在 GPU 表面安全（CPU 表面 RuntimeEffect 会崩），
+            // 主线程那个实例保持 Legacy。模糊底图等缓存也按线程各自持有，避免跨线程共享。
+            using var renderer = new GlassRenderer { UseSksl = true };
+            if (!renderer.IsAvailable)
+            {
+                Diagnostics.Log($"GPU烘焙：SkSL 编译失败（{renderer.ShaderError}），保持 CPU");
+                return;
+            }
+
             _ready = true;
-            Diagnostics.Log("GPU烘焙：独立 WGL 上下文就绪");
+            Diagnostics.Log("GPU烘焙：独立 WGL 上下文就绪（SkSL 着色器路径）");
 
             foreach (var req in _queue.GetConsumingEnumerable())
             {
@@ -128,7 +131,7 @@ internal sealed class GpuBakeEngine
                         canvas.Clear(SKColors.Transparent);
                         canvas.Save();
                         canvas.Scale(req.RenderScale);
-                        _renderer.Draw(canvas, req.Rects, req.Frame, req.PixelScale, req.Origin, req.Style);
+                        renderer.Draw(canvas, req.Rects, req.Frame, req.PixelScale, req.Origin, req.Style);
                         canvas.Restore();
                         canvas.Flush();
                         gr.Flush();
@@ -147,7 +150,7 @@ internal sealed class GpuBakeEngine
                 }
                 catch (Exception ex)
                 {
-                    LogOnce($"GPU烘焙异常（回落CPU处理该帧）：{ex.GetType().Name} {ex.Message}");
+                    LogOnce($"GPU烘焙异常（回落CPU处理该帧）：{ex.GetType().Name} {ex.Message}\n{ex.StackTrace}");
                 }
 
                 req.Done(image);

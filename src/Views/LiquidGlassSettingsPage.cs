@@ -68,6 +68,18 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE790", presetBox);
         panel.Children.Add(presetRow);
 
+        // 透镜系预设（Transparent / Adaptive）专属：边缘反射开关，开启后再露出「边缘彩色」。
+        var edgeReflectionRow = ToggleRow("开启边缘反射",
+            "玻璃边缘的 Magnifier 式透镜反射（凸起厚度感）。关闭后边缘只做纯折射。仅 Transparent / Adaptive 预设生效。",
+            "\uE7B3",
+            v => _settings.EdgeReflection = v, _settings.EdgeReflection);
+        var edgeChromaticRow = ToggleRow("边缘彩色",
+            "在边缘反射上叠加色散（彩虹纹）。仅在「开启边缘反射」打开时生效。",
+            "\uE7B3",
+            v => _settings.EdgeChromatic = v, _settings.EdgeChromatic);
+        panel.Children.Add(edgeReflectionRow);
+        panel.Children.Add(edgeChromaticRow);
+
         var customSection = BuildCustomSection();
         panel.Children.Add(customSection);
 
@@ -75,6 +87,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
             customSection.IsVisible = _settings.Preset == GlassPresets.Custom;
+            var lens = _settings.IsLensPreset;
+            edgeReflectionRow.IsVisible = lens;
+            edgeChromaticRow.IsVisible = lens && _settings.EdgeReflection;
         }
 
         presetBox.SelectionChanged += (_, _) =>
@@ -87,6 +102,15 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
             _settings.Preset = PresetKeys[index];
             SyncPresetUi();
+        };
+
+        // 「边缘反射」开关变化时联动「边缘彩色」的可见性（预设变化走上面的 SelectionChanged）
+        _settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(GlassSettings.EdgeReflection))
+            {
+                SyncPresetUi();
+            }
         };
 
         // ── 背景 ────────────────────────────────────────────────
@@ -107,8 +131,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // ── 行为 ────────────────────────────────────────────────
         panel.Children.Add(Group("行为", "\uE713"));
 
-        panel.Children.Add(ToggleRow("截屏时排除本窗口（已废弃）",
-            "1.3.25 起抓屏改用 Magnification API 的按窗口过滤：玻璃永远抓不到岛自己，且系统截图/截图工具可以正常截到岛。此开关不再起作用，仅保留以兼容旧配置。",
+        panel.Children.Add(ToggleRow("截屏时排除本窗口",
+            "开启后系统截图/截图工具/PrintScreen 截不到主界面窗口；关闭则正常截到。玻璃自身的实时抓屏走 Magnification 按窗口过滤，永远抓不到岛，与此开关互不影响。",
             "\uE8B3",
             v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
 
@@ -116,11 +140,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "由插件直接清除主界面行的底色，无需依赖主题包即可呈现玻璃效果。",
             "\uE790",
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
-
-        panel.Children.Add(ToggleRow("启动时自动启用「液态玻璃」主题",
-            "启动时自动选中随插件分发的主题包。",
-            "\uE945",
-            v => _settings.AutoEnableTheme = v, _settings.AutoEnableTheme));
 
         panel.Children.Add(Row("诊断日志",
             "记录窗口排除的校验结果、抓取失败原因与背景变化量。实时桌面显示异常时，请附上该文件以便定位。",

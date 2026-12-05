@@ -5,66 +5,44 @@ using ClassIsland.Core;
 namespace ClassIsland.LiquidGlass.Services;
 
 /// <summary>
-/// 把随插件附带的 XAML 主题包安装到用户的主题目录，并在需要时启用它。
-/// 主题包只负责把主界面行背景设为透明并把圆角/间距让给玻璃层，
-/// 真正的材质绘制由插件完成（纯 XAML 无法承载 RuntimeEffect）。
+/// 旧版曾随插件分发 XAML 主题包（把主界面行背景设为透明）。现已不再需要：
+/// 玻璃效果完全由插件自身绘制与设置承载（行背景由插件直接清透明）。
+/// 本类只负责一次性清理历史安装：从启用列表移除旧主题、删除已安装文件，
+/// 不触发 LoadAllThemes，避免和启动期异步数据（如天气）抢时序。
 /// </summary>
 internal static class ThemeInstaller
 {
     public const string ThemeId = "classisland.liquidglass";
 
-    private const string ThemeFolderName = "classisland.liquidglass";
-
-    /// <summary>把插件输出目录里的 Theme 文件夹复制到 AppConfig/Themes。</summary>
-    public static void Install()
-    {
-        try
-        {
-            var source = Path.Combine(AppContext.BaseDirectory, "Theme", ThemeFolderName);
-            if (!Directory.Exists(source))
-            {
-                return;
-            }
-
-            var target = Path.Combine(CommonDirectories.AppConfigPath, "Themes", ThemeFolderName);
-            Directory.CreateDirectory(target);
-
-            foreach (var file in Directory.EnumerateFiles(source))
-            {
-                var dest = Path.Combine(target, Path.GetFileName(file));
-                File.Copy(file, dest, overwrite: true);
-            }
-        }
-        catch (Exception)
-        {
-            // 主题安装失败不影响玻璃绘制（插件自身也会把行背景设为透明）
-        }
-    }
-
-    /// <summary>启用主题并重载主题样式。</summary>
-    public static void Enable()
+    /// <summary>把旧版可能启用过的 LiquidGlass 主题移出启用列表，并删除安装目录。</summary>
+    public static void Uninstall()
     {
         try
         {
             var service = ClassIsland.Shared.IAppHost.TryGetService<ClassIsland.Core.Abstractions.Services.IXamlThemeService>();
-            if (service == null)
+            if (service != null && service.EnabledThemes.Contains(ThemeId))
             {
-                return;
+                service.EnabledThemes.Remove(ThemeId);
+                Diagnostics.Log("已移除旧版 LiquidGlass 主题（玻璃改由插件自身承载，下次启动生效）");
             }
-
-            // 先把刚复制进去的主题目录扫进 Themes，否则 LoadAllThemes 找不到它。
-            service.LoadThemeSource();
-
-            if (!service.EnabledThemes.Contains(ThemeId))
-            {
-                service.EnabledThemes.Add(ThemeId);
-            }
-
-            service.LoadAllThemes();
         }
         catch (Exception)
         {
             // ignored
+        }
+
+        try
+        {
+            var dir = Path.Combine(CommonDirectories.AppConfigPath, "Themes", ThemeId);
+            if (Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+                Diagnostics.Log($"已删除旧主题文件：{dir}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log($"旧主题文件删除失败（不影响使用）：{ex.GetType().Name} {ex.Message}");
         }
     }
 }

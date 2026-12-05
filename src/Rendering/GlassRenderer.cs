@@ -65,6 +65,13 @@ internal sealed class GlassRenderer : IDisposable
     private LegacyGlassRenderer? _legacy;
 #endif
 
+    /// <summary>
+    /// 是否允许走 SkSL（RuntimeEffect）绘制路径。
+    /// SkiaSharp 2.88 的 RuntimeEffect 只在 CPU 表面崩（SkVM 代码生成 bug，二分实锤），
+    /// GPU 表面全部正常——所以只有 GpuBakeEngine 的实例置 true，主线程 CPU 烘焙保持 Legacy。
+    /// </summary>
+    public bool UseSksl { get; set; }
+
     public string? ShaderError { get; private set; }
 
     public bool IsAvailable => _refractionEffect != null && _highlightEffect != null;
@@ -99,11 +106,15 @@ internal sealed class GlassRenderer : IDisposable
         }
 
 #if LEGACY_SKIA
-        // SkiaSharp 2.88 的 RuntimeEffect 在绘制阶段会崩掉进程，走不依赖 SkSL 的实现
-        _legacy ??= new LegacyGlassRenderer();
-        _legacy.Draw(canvas, rects, frame, scale, surfaceOrigin, style);
-        return;
-#else
+        // SkiaSharp 2.88 的 RuntimeEffect 在 CPU 表面绘制阶段会崩掉进程（GPU 表面正常），
+        // 主线程 CPU 烘焙走不依赖 SkSL 的实现；GPU 烘焙线程上的实例 UseSksl=true，走下面的 SkSL 路径。
+        if (!UseSksl)
+        {
+            _legacy ??= new LegacyGlassRenderer();
+            _legacy.Draw(canvas, rects, frame, scale, surfaceOrigin, style);
+            return;
+        }
+#endif
 
         var content = PrepareContent(frame, scale, style);
 
@@ -119,64 +130,55 @@ internal sealed class GlassRenderer : IDisposable
             DrawSingle(canvas, rect, frame, content, scale, surfaceOrigin, style);
             canvas.Restore();
         }
-#endif
     }
 
     private void DrawSingle(SKCanvas canvas, GlassRect rect, BackdropFrame? frame, SKImage? content,
         float scale, SKPointI surfaceOrigin, GlassStyle style)
     {
-        var rrect = new SKRoundRect(
-            new SKRect(0, 0, (float)rect.Width, (float)rect.Height),
-            (float)Math.Min(rect.Radius, Math.Min(rect.Width, rect.Height) / 2));
+        var w = (float)rect.Width;
+        var h = (float)rect.Height;
+        var radius = (float)Math.Min(rect.Radius, Math.Min(w, h) / 2);
+        var rrect = new SKRoundRect(new SKRect(0, 0, w, h), radius);
+
+        // 投影 / 表面 / 边光 / 内阴影与 Legacy 共用同一实现：
+        // 1.0 时代的 SkSL 版这些组件参数（投影 sigma/透明度、描边宽度、内影偏移）从未随
+        // Legacy 的上游对齐更新过，画面不一致——用户验证过的画面以 Legacy 为准，这里直接复用。
+        _legacyFx ??= new LegacyGlassRenderer();
 
         // 1. 投影
-        var shadowSigma = (float)(style.ShadowRadius * 0.5);
-        if (shadowSigma > 0.1)
+        if (style.ShadowRadius > 0.1)
         {
-            using var shadowPaint = new SKPaint
-            {
-                IsAntialias = true,
-                Color = SKColors.Black,
-                ImageFilter = SKImageFilter.CreateDropShadowOnly(
-                    0,
-                    (float)(style.ShadowRadius / 6.0),
-                    shadowSigma,
-                    shadowSigma,
-                    new SKColor(0, 0, 0, 90))
-            };
-            canvas.DrawRoundRect(rrect, shadowPaint);
+            _legacyFx.DrawShadow(canvas, w, h, radius, scale, style);
         }
 
-        // 2. 玻璃本体（折射 + 色散）
-        if (content != null && _refractionEffect != null)
+        // 2. 玻璃本体（折射 + 色散）——GPU 上唯一走 SkSL 的部分
+        if (content != null && frame != null && style.RefractionHeight > 0.5 && _refractionEffect != null)
         {
             // SkSL 里的 SDF 以「面板左上角」为原点（画布已在上面 Translate 过），
             // 而 localMatrix 的作用是把图像坐标映射到目标坐标、采样时走逆矩阵，
             // 所以这里传 1/scale，并把偏移量按像素坐标折算后取负。
-            var cx = (surfaceOrigin.X - (frame?.ScreenRect.Left ?? 0)) + (float)rect.X * scale;
-            var cy = (surfaceOrigin.Y - (frame?.ScreenRect.Top ?? 0)) + (float)rect.Y * scale;
+            var cx = (surfaceOrigin.X - frame.ScreenRect.Left) + (float)rect.X * scale;
+            var cy = (surfaceOrigin.Y - frame.ScreenRect.Top) + (float)rect.Y * scale;
             var matrix = SKMatrix.CreateScaleTranslation(
                 1f / scale, 1f / scale, -cx / scale, -cy / scale);
 
+            // 越界采样语义按上游：越界即钳制（Clamp）；抓屏边距已保证采样不越界（见 TryCapture）。
 #if LEGACY_SKIA
             using var contentShader = content.ToShader(
                 SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, matrix);
 #else
-            // 越界采样语义严格按上游：Skia RuntimeShader 的 content 输入越界即钳制（Clamp）。
-            // 上游 backdrop 由合成器提供天然无界；我们抓屏时以外边距保证永不越界（见 TryCapture 的
-            // 动态边距），因此这里的钳制只作兜底，不会拉出「假反射」色带。
             using var contentShader = content.ToShader(
                 SKShaderTileMode.Clamp, SKShaderTileMode.Clamp,
-                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear), matrix);
+                new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.None), matrix);
 #endif
 
-            // 玻璃条很矮时（课表行常只有 40 DIP），固定的 12 DIP 折射带占掉大半行高、
-            // 边缘 24 DIP 折射量超过行高一半，整块玻璃看起来「偏移」（Issue #1 Bug 6：
-            // Transparent/Adaptive 右偏几像素、Surface/AdaptiveFull 左上偏）。按短边等比收缩。
+            // 上游全部用法里折射量都不超过短边一半（按钮 24/48、底栏 24/64、放大镜 24/96），
+            // 保证边缘采样点不越过玻璃中线；40 DIP 课表行配 24 DIP 折射量会越界（24 > 40/2），
+            // 边缘像素采到玻璃另一侧，内容看起来整体偏移（Issue #1 Bug 6）。按同一上限收缩；
+            // 折射带宽度和上游一致不再收缩。与 LegacyGlassRenderer.DrawRefraction 同一套公式。
             var shortSide = Math.Min(rect.Width, rect.Height);
-            var shrink = Math.Min(1.0, shortSide * 0.25 / Math.Max(style.RefractionHeight, 0.01));
-            var refractionHeight = style.RefractionHeight * shrink;
-            var refractionAmount = style.RefractionAmount * Math.Min(1.0, shortSide * 0.35 / Math.Max(style.RefractionAmount, 0.01));
+            var refractionHeight = style.RefractionHeight;
+            var refractionAmount = Math.Min(style.RefractionAmount, shortSide * 0.5);
 
             var uniforms = new SKRuntimeEffectUniforms(_refractionEffect);
             uniforms["size"] = new[] { (float)rect.Width, (float)rect.Height };
@@ -185,12 +187,16 @@ internal sealed class GlassRenderer : IDisposable
                 (float)rect.Radius, (float)rect.Radius, (float)rect.Radius, (float)rect.Radius
             };
             uniforms["refractionHeight"] = new[] { (float)refractionHeight };
-            uniforms["refractionAmount"] = new[] { (float)refractionAmount };
+            // Legacy 的位移图以 -refractionAmount 采样（向形状内侧取样），用户验证过的画面
+            // 以此为准；SkSL 取负后与 Legacy 逐像素一致。
+            uniforms["refractionAmount"] = new[] { (float)(-refractionAmount) };
             uniforms["depthEffect"] = new[] { style.DepthEffect ? 1f : 0f };
             uniforms["chromaticAberration"] = new[] { style.ChromaticAberration ? 1f : 0f };
-            uniforms["rippleAmp"] = new[] { (float)style.RippleAmplitude };
-            uniforms["ripplePhase"] = new[] { (float)style.RipplePhase };
-            uniforms["rippleDir"] = new[] { (float)style.RippleDirectionX, (float)style.RippleDirectionY };
+            // 晃动在两条路径里都由几何形变承担（ApplyWobble 改 rects），着色器水波是
+            // 1.0 时代的额外效果、Legacy 从未有过——置零保持画面一致。
+            uniforms["rippleAmp"] = new[] { 0f };
+            uniforms["ripplePhase"] = new[] { 0f };
+            uniforms["rippleDir"] = new[] { 1f, 0f };
             uniforms["rippleFreq"] = new[] { (float)style.RippleFrequency };
             uniforms["rippleDecay"] = new[] { (float)style.RippleDecay };
 
@@ -205,15 +211,6 @@ internal sealed class GlassRenderer : IDisposable
             using var paint = new SKPaint { Shader = shader, IsAntialias = true };
             canvas.DrawRoundRect(rrect, paint);
         }
-        else
-        {
-            using var paint = new SKPaint
-            {
-                Color = new SKColor(0x20, 0x20, 0x28, (byte)Math.Clamp(style.SurfaceOpacity * 600, 40, 200)),
-                IsAntialias = true
-            };
-            canvas.DrawRoundRect(rrect, paint);
-        }
 
         // 3. 表面着色（提高可读性）
         if (style.SurfaceOpacity > 0.001)
@@ -226,73 +223,20 @@ internal sealed class GlassRenderer : IDisposable
             canvas.DrawRoundRect(rrect, paint);
         }
 
-        // 4. 边光（0.5dp 描边 + 0.25dp 模糊，按 SDF 法线加权，Plus 叠加）
-        if (style.HighlightOpacity > 0.001 && _highlightEffect != null)
+        // 4. 边光
+        if (style.HighlightOpacity > 0.001)
         {
-            canvas.Save();
-            canvas.ClipRoundRect(rrect, SKClipOperation.Intersect, true);
-
-            var uniforms = new SKRuntimeEffectUniforms(_highlightEffect);
-            uniforms["size"] = new[] { (float)rect.Width, (float)rect.Height };
-            uniforms["cornerRadii"] = new[]
-            {
-                (float)rect.Radius, (float)rect.Radius, (float)rect.Radius, (float)rect.Radius
-            };
-            uniforms["angle"] = new[] { (float)(Math.PI / 4) };
-            uniforms["falloff"] = new[] { 1f };
-            uniforms["glintPhase"] = new[] { (float)style.GlintPhase };
-            uniforms["glintAmount"] = new[] { (float)style.GlintAmount };
-            uniforms["opacity"] = new[] { (float)style.HighlightOpacity };
-
-#if LEGACY_SKIA
-            using var shader = _highlightEffect.ToShader(false, uniforms, null);
-#else
-            using var shader = _highlightEffect.ToShader(uniforms);
-#endif
-            using var paint = new SKPaint
-            {
-                Shader = shader,
-                IsAntialias = true,
-                Style = SKPaintStyle.Stroke,
-                StrokeWidth = 2f,
-                BlendMode = SKBlendMode.Plus,
-                MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 0.25f)
-            };
-            canvas.DrawRoundRect(rrect, paint);
-            canvas.Restore();
+            _legacyFx.DrawHighlight(canvas, w, h, radius, scale, style);
         }
 
         // 5. 内阴影
         if (style.InnerShadowOpacity > 0.001)
         {
-            canvas.Save();
-            canvas.ClipRoundRect(rrect, SKClipOperation.Intersect, true);
-            using var inverted = BuildInvertedPath(rrect, (float)Math.Max(rect.Width, rect.Height));
-            using var paint = new SKPaint
-            {
-                Color = new SKColor(0, 0, 0, (byte)Math.Clamp(style.InnerShadowOpacity * 255, 0, 255)),
-                IsAntialias = true,
-                MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, (float)Math.Max(1, style.ShadowRadius * 0.35))
-            };
-            canvas.Translate(0, (float)Math.Min(style.ShadowRadius, rect.Height / 2));
-            canvas.DrawPath(inverted, paint);
-            canvas.Restore();
+            _legacyFx.DrawInnerShadow(canvas, w, h, radius, scale, style);
         }
     }
 
-    private static SKPath BuildInvertedPath(SKRoundRect rrect, float inflate)
-    {
-        using var outer = new SKPath();
-        var bounds = rrect.Rect;
-        outer.AddRect(new SKRect(bounds.Left - inflate, bounds.Top - inflate,
-            bounds.Right + inflate, bounds.Bottom + inflate));
-
-        using var inner = new SKPath();
-        inner.AddRoundRect(rrect);
-
-        var result = outer.Op(inner, SKPathOp.Difference);
-        return result ?? new SKPath();
-    }
+    private LegacyGlassRenderer? _legacyFx;
 
     /// <summary>
     /// 生成“饱和度提升 + 模糊”后的背景图（对应上游 vibrancy() + blur() 的顺序：先色彩再模糊）。
@@ -400,5 +344,6 @@ internal sealed class GlassRenderer : IDisposable
         _highlightEffect?.Dispose();
         _blurSurface?.Dispose();
         _blurredBackdrop?.Dispose();
+        _legacyFx?.Dispose();
     }
 }

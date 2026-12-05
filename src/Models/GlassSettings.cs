@@ -34,10 +34,11 @@ public class GlassSettings : INotifyPropertyChanged
     private double _wobbleFrequency = 2.5;
     private double _wobbleDamping = 0.6;
     private bool _excludeWindowFromCapture = true;
-    private bool _autoEnableTheme = true;
     private bool _forceTransparentBackground = true;
     private bool _adaptiveForeground = true;
     private string _preset = GlassPresets.Adaptive;
+    private bool _edgeReflection = true;
+    private bool _edgeChromatic = true;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -182,18 +183,12 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _wobbleDamping, value);
     }
 
-    /// <summary>是否在截取屏幕时排除本窗口（避免将窗口自身纳入背景而形成递归）。</summary>
+    /// <summary>是否在系统截图/截图工具中排除本窗口（WDA_EXCLUDEFROMCAPTURE）。
+    /// 仅影响用户截图；玻璃自身的实时抓屏走 Magnification 按窗口过滤，恒排除、不受此开关影响。</summary>
     public bool ExcludeWindowFromCapture
     {
         get => _excludeWindowFromCapture;
         set => Set(ref _excludeWindowFromCapture, value);
-    }
-
-    /// <summary>是否在启动时自动启用随附的「液态玻璃」主题包。</summary>
-    public bool AutoEnableTheme
-    {
-        get => _autoEnableTheme;
-        set => Set(ref _autoEnableTheme, value);
     }
 
     /// <summary>是否由插件直接把主界面行背景设为透明（不依赖主题包）。</summary>
@@ -217,6 +212,32 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public GlassPresetValues? ActivePreset => GlassPresets.Active(_preset);
 
+    /// <summary>是否为透镜系预设（Transparent / Adaptive）——这两个预设的边缘效果由
+    /// 「开启边缘反射」「边缘彩色」两个开关接管，而不是预设内固定值。</summary>
+    [JsonIgnore]
+    public bool IsLensPreset
+    {
+        get
+        {
+            var p = _preset?.Trim().ToLowerInvariant();
+            return p is GlassPresets.Transparent or GlassPresets.Adaptive;
+        }
+    }
+
+    /// <summary>透镜系预设的边缘反射（上游 Magnifier 式透镜边缘）。仅 Transparent / Adaptive 生效。</summary>
+    public bool EdgeReflection
+    {
+        get => _edgeReflection;
+        set => Set(ref _edgeReflection, value);
+    }
+
+    /// <summary>边缘反射开启时的彩色边缘（色散）。仅 Transparent / Adaptive 生效。</summary>
+    public bool EdgeChromatic
+    {
+        get => _edgeChromatic;
+        set => Set(ref _edgeChromatic, value);
+    }
+
     /// <summary>是否使用自定义参数。</summary>
     [JsonIgnore]
     public bool IsCustomPreset => ActivePreset == null;
@@ -239,9 +260,11 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public double ActiveShadowRadius => ActivePreset?.ShadowRadius ?? _shadowRadius;
     [JsonIgnore]
-    public bool ActiveDepthEffect => ActivePreset?.DepthEffect ?? _depthEffect;
+    public bool ActiveDepthEffect =>
+        IsLensPreset ? _edgeReflection : (ActivePreset?.DepthEffect ?? _depthEffect);
     [JsonIgnore]
-    public bool ActiveChromaticAberration => ActivePreset?.ChromaticAberration ?? _chromaticAberration;
+    public bool ActiveChromaticAberration =>
+        IsLensPreset ? (_edgeReflection && _edgeChromatic) : (ActivePreset?.ChromaticAberration ?? _chromaticAberration);
     [JsonIgnore]
     public bool ActiveAdaptiveForeground => ActivePreset?.AdaptiveForeground ?? _adaptiveForeground;
 

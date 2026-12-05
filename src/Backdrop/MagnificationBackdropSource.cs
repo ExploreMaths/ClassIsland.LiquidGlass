@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Avalonia.Controls;
 using ClassIsland.LiquidGlass.Interop;
+using ClassIsland.LiquidGlass.Models;
 using SkiaSharp;
 
 namespace ClassIsland.LiquidGlass.Backdrop;
@@ -12,9 +13,10 @@ namespace ClassIsland.LiquidGlass.Backdrop;
 /// <para>
 /// 与 ScreenBackdropSource（BitBlt）的根本区别：MagSetWindowFilterList 可以把岛窗口
 /// 从捕获里过滤掉，这是 Magnification 引擎在合成前剔除的，对系统截图/截图工具/
-/// PrintScreen 完全没有影响——用户随时能截到岛，插件也永远抓不到自己，
-/// 因此彻底不需要 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)，
+/// PrintScreen 完全没有影响——内部抓屏永远抓不到自己，
 /// 也不再有「排除标志被外部抹掉 → 自捕获」这一类故障（希沃办公机的 0x0 回读问题）。
+/// 用户侧的「截屏时排除本窗口」是另一回事：那是 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)，
+/// 管的是系统截图/截图工具能不能截到岛，与本源的内部过滤互不干扰（见 ApplyDisplayAffinity）。
 /// </para>
 /// <para>
 /// 结构：专用 STA 线程上放一个屏幕外（-32000,-32000）的弹出窗口，里面嵌 Magnifier 控件；
@@ -25,6 +27,17 @@ namespace ClassIsland.LiquidGlass.Backdrop;
 internal sealed class MagnificationBackdropSource : IBackdropSource
 {
     private readonly Window? _window;
+    private readonly GlassSettings _settings;
+
+    // LG_NO_EXCLUDE=1：E2E/截图验证专用逃生门。设置开启时 WDA_EXCLUDEFROMCAPTURE 会让
+    // 自动化截图工具截不到岛窗口本身，验证脚本需要时可以关掉这条路径。
+    private static readonly bool NoExcludeEnv =
+        string.Equals(Environment.GetEnvironmentVariable("LG_NO_EXCLUDE"), "1", StringComparison.Ordinal);
+
+    // 用户侧截屏排除（display affinity）状态，仅 mag 线程访问
+    private IntPtr _affinityHwnd;
+    private bool _affinityApplied;
+    private bool _affinityFailLogged;
 
     private Thread? _thread;
     private uint _threadId;
@@ -57,8 +70,9 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
     private DateTime _lastSampleLog = DateTime.MinValue;
     private const int FrameSampleSize = 16;
 
-    public MagnificationBackdropSource(Window? window)
+    public MagnificationBackdropSource(GlassSettings settings, Window? window)
     {
+        _settings = settings;
         _window = window;
         _thread = new Thread(MagThreadMain) { IsBackground = true, Name = "LiquidGlass.MagCapture" };
         _thread.SetApartmentState(ApartmentState.STA);
@@ -75,7 +89,7 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
             return;
         }
 
-        Diagnostics.Log("背景源已创建：Magnification API（按窗口过滤，无需显示排除，截图可见岛）");
+        Diagnostics.Log("背景源已创建：Magnification API（内部抓屏按窗口过滤；用户截屏排除走 display affinity）");
     }
 
     public string Name => "实时桌面 (Magnification)";
@@ -328,13 +342,15 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
             if (MagNative.MagSetWindowFilterList(_magHwnd, MagNative.MwFiltermodeExclude, 1, new[] { islandHwnd }))
             {
                 _filteredHwnd = islandHwnd;
-                Diagnostics.Log($"Magnification 已排除岛窗口：0x{islandHwnd:X}（系统截图不受影响）");
+                Diagnostics.Log($"Magnification 已排除岛窗口：0x{islandHwnd:X}（内部抓屏过滤，系统截图不受影响）");
             }
             else
             {
                 Diagnostics.Log($"Magnification 过滤列表设置失败 err={Marshal.GetLastWin32Error()}");
             }
         }
+
+        ApplyDisplayAffinity(islandHwnd);
 
         // 控件尺寸要跟输出尺寸一致（缩放因子 1.0 时输出 = 源矩形尺寸）。
         // 宿主固定在 (0,0) 全透明在屏——别移出屏幕，移出去引擎就停摆。
@@ -372,6 +388,51 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
         // 超时也会返回：_frameArrived 未置位，调用方拿到的是超时 null。
         // 但事件本身可能从未置位——这里补一次 Set 释放等待方。
         _frameArrived.Set();
+    }
+
+    /// <summary>
+    /// 用户侧「截屏时排除本窗口」：开启时给岛窗口挂 WDA_EXCLUDEFROMCAPTURE，
+    /// 系统截图/截图工具/PrintScreen 截不到岛；关闭时还原 WDA_NONE，截图正常。
+    /// 与上面的 Magnification 内部过滤是两条独立路径，互不影响。
+    /// 外部软件会以秒级节奏抹除该标志（1.3.16 实锤），所以每帧回读、被抹就重挂。
+    /// 仅 mag 线程调用。
+    /// </summary>
+    private void ApplyDisplayAffinity(IntPtr islandHwnd)
+    {
+        if (islandHwnd == IntPtr.Zero || NoExcludeEnv)
+        {
+            return;
+        }
+
+        if (_settings.ExcludeWindowFromCapture)
+        {
+            Win32.GetWindowDisplayAffinity(islandHwnd, out var current);
+            if (current == Win32.WdaExcludeFromCapture)
+            {
+                _affinityHwnd = islandHwnd;
+                _affinityApplied = true;
+                return;
+            }
+
+            if (Win32.SetWindowDisplayAffinity(islandHwnd, Win32.WdaExcludeFromCapture))
+            {
+                _affinityHwnd = islandHwnd;
+                _affinityApplied = true;
+                _affinityFailLogged = false;
+                Diagnostics.Log($"截屏排除已生效：0x{islandHwnd:X}（系统截图截不到岛；玻璃抓屏走 Magnification 不受影响）");
+            }
+            else if (!_affinityFailLogged)
+            {
+                _affinityFailLogged = true;
+                Diagnostics.Log($"截屏排除设置失败 err={Marshal.GetLastWin32Error()}（远程会话下可能不生效）");
+            }
+        }
+        else if (_affinityApplied)
+        {
+            Win32.SetWindowDisplayAffinity(_affinityHwnd, Win32.WdaNone);
+            _affinityApplied = false;
+            Diagnostics.Log("截屏排除已关闭：系统截图可正常截到岛");
+        }
     }
 
     [DllImport("user32.dll")]
@@ -550,6 +611,13 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
 
     public void Dispose()
     {
+        // 还原用户侧截屏排除标志，别把它留在岛窗口上
+        if (_affinityApplied && _affinityHwnd != IntPtr.Zero && OperatingSystem.IsWindows())
+        {
+            Win32.SetWindowDisplayAffinity(_affinityHwnd, Win32.WdaNone);
+            _affinityApplied = false;
+        }
+
         _initOk = false;
         if (_threadId != 0)
         {

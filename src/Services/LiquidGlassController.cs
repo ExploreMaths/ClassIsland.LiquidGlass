@@ -108,11 +108,10 @@ public sealed class LiquidGlassController : IDisposable
         if (!_themeHandled)
         {
             _themeHandled = true;
-            ThemeInstaller.Install();
-            if (_settings.AutoEnableTheme)
-            {
-                ThemeInstaller.Enable();
-            }
+            // 不再使用主题包：玻璃完全由插件自身绘制与设置承载（用户要求，2026-12-05）。
+            // 这里只做一次性清理——把旧版可能启用过的 LiquidGlass 主题从启用列表移除、
+            // 删除已安装的主题文件；不触发 LoadAllThemes，避免和启动期异步数据抢时序。
+            ThemeInstaller.Uninstall();
         }
 
         PatchLineBackgrounds();
@@ -153,10 +152,12 @@ public sealed class LiquidGlassController : IDisposable
                 break;
             case nameof(GlassSettings.BackdropMode):
             case nameof(GlassSettings.CaptureFrameRate):
-            case nameof(GlassSettings.ExcludeWindowFromCapture):
                 // 需要重建绘制面以切换背景来源
                 Detach();
                 TryAttach();
+                break;
+            case nameof(GlassSettings.ExcludeWindowFromCapture):
+                // 无需重建：Magnification 源每帧按当前设置回读并重挂 display affinity
                 break;
             case nameof(GlassSettings.ForceTransparentBackground):
                 if (_settings.ForceTransparentBackground)

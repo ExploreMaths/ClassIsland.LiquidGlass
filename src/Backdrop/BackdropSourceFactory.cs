@@ -24,14 +24,14 @@ internal static class BackdropSourceFactory
                 return new WallpaperBackdropSource(settings.BackdropImagePath);
             case "live":
                 return OperatingSystem.IsWindows()
-                    ? new MagnificationBackdropSource(window)
+                    ? new MagnificationBackdropSource(settings, window)
                     : new ProceduralBackdropSource();
             default:
                 if (OperatingSystem.IsWindows())
                 {
-                    // Magnification API 按窗口过滤，岛对系统截图可见、对抓屏不可见，
-                    // 不需要 SetWindowDisplayAffinity，也没有 BitBlt 回退（按需求明确移除）。
-                    return new MagnificationBackdropSource(window);
+                    // Magnification API 按窗口过滤：内部抓屏永远抓不到岛自己，没有 BitBlt 回退。
+                    // 用户侧「截屏时排除本窗口」由该源按设置另行管理 display affinity。
+                    return new MagnificationBackdropSource(settings, window);
                 }
                 return new WallpaperBackdropSource();
         }

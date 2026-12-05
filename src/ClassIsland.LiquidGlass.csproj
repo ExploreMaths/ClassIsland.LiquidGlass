@@ -10,7 +10,7 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>ClassIsland.LiquidGlass</RootNamespace>
     <AssemblyName>ClassIsland.LiquidGlass</AssemblyName>
-    <Version>1.3.26.0</Version>
+    <Version>1.3.27.0</Version>
     <Platforms>AnyCPU;x64</Platforms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
@@ -51,15 +51,10 @@
     <EmbeddedResource Include="Shaders\*.sksl" />
   </ItemGroup>
 
-  <!-- 主题包里的 .axaml / .yml 会被 Avalonia 的默认 glob 抢走，交给 MSBuild 显式复制更稳 -->
-  <Target Name="CopyThemeAssets" AfterTargets="Build">
+  <Target Name="CopyDocAssets" AfterTargets="Build">
     <ItemGroup>
-      <ThemeFiles Include="$(MSBuildProjectDirectory)/Theme/**/*" />
       <DocFiles Include="$(MSBuildProjectDirectory)/Docs/**/*" />
     </ItemGroup>
-    <Copy SourceFiles="@(ThemeFiles)"
-          DestinationFolder="$(OutDir)Theme/%(RecursiveDir)"
-          SkipUnchangedFiles="true" />
     <Copy SourceFiles="@(DocFiles)"
           DestinationFolder="$(OutDir)Docs/%(RecursiveDir)"
           SkipUnchangedFiles="true" />

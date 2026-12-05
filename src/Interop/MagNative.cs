@@ -6,8 +6,8 @@ namespace ClassIsland.LiquidGlass.Interop;
 /// <summary>
 /// Windows Magnification API 互操作。
 /// 选它的原因：MagSetWindowFilterList 可以把指定窗口从桌面捕获里过滤掉——
-/// 抓屏看不到岛自己，但系统截图/截图工具走的是另一条路径、完全不受影响，
-/// 因此不再需要 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)。
+/// 内部抓屏看不到岛自己，但系统截图/截图工具走的是另一条路径、完全不受影响。
+/// （用户侧「截屏时排除本窗口」仍用 SetWindowDisplayAffinity，由背景源按设置另行管理。）
 /// </summary>
 internal static class MagNative
 {

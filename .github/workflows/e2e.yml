@@ -34,7 +34,7 @@ jobs:
           $dst = "out/cipx"
           New-Item -ItemType Directory -Force $dst | Out-Null
           Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst
-          Copy-Item "$src/Licenses", "$src/Theme" $dst -Recurse
+          Copy-Item "$src/Licenses" $dst -Recurse
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
 

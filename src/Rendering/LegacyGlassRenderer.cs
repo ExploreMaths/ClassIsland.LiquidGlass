@@ -119,7 +119,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
     /// 输出只取决于几何与材质参数（与背景帧无关），按 key 缓存成最终模糊好的图：
     /// 否则 sigma≈58 的大模糊会在每次烘焙的快照阶段重算，是烘焙的大头之一。
     /// </summary>
-    private void DrawShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
+    internal void DrawShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
     {
         var rp = (float)style.ShadowRadius * scale;
         var oy = rp / 6f;
@@ -218,7 +218,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
     /// blur = width/2，画笔是 pow(|dot(grad, normal(angle))|, falloff) * color 的着色器，
     /// 再整体 clip 到形状、Plus 叠加。这里把着色器在 CPU 上烘成一张 alpha 图，其余照抄。
     /// </summary>
-    private void DrawHighlight(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
+    internal void DrawHighlight(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
     {
         var pw = Math.Max(1, (int)Math.Round(w * scale));
         var ph = Math.Max(1, (int)Math.Round(h * scale));
@@ -248,7 +248,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
     }
 
     /// <summary>上游 InnerShadowModifier 的离屏做法：填形状、按 offset 擦掉、整层模糊、裁回形状。</summary>
-    private void DrawInnerShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
+    internal void DrawInnerShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
     {
         var pw = Math.Max(2, (int)Math.Round(w * scale));
         var ph = Math.Max(2, (int)Math.Round(h * scale));
@@ -396,16 +396,14 @@ internal sealed class LegacyGlassRenderer : IDisposable
             return;
         }
 
-        // 玻璃条很矮时（课表行常只有 40 DIP），固定的 12 DIP 折射带占掉大半行高、
-        // 边缘 24 DIP 折射量超过行高一半，整块玻璃看起来「偏移」（Issue #1 Bug 6：
-        // Transparent/Adaptive 右偏几像素、Surface/AdaptiveFull 左上偏）。按短边等比收缩。
-        // 与 GlassRenderer.DrawSingle 的 SkSL 路径同一套公式；1.3.24 之前只改了 SkSL 路径，
-        // 而 LEGACY_SKIA 才是运行时真正走的实现，所以用户端一直还能看到偏移。
+        // 上游全部用法里折射量都不超过短边一半（按钮 24/48、底栏 24/64、放大镜 24/96），
+        // 保证边缘采样点不越过玻璃中线；40 DIP 课表行配 24 DIP 折射量会越界（24 > 40/2），
+        // 边缘像素采到玻璃另一侧，内容看起来整体偏移（Issue #1 Bug 6：Transparent/Adaptive
+        // 右偏几像素）。按同一上限收缩；折射带宽度和上游一致不再收缩。
+        // 与 GlassRenderer.DrawSingle 的 SkSL 路径同一套公式。
         var shortSide = Math.Min(rect.Width, rect.Height);
-        var refractionHeight = style.RefractionHeight *
-            Math.Min(1.0, shortSide * 0.25 / Math.Max(style.RefractionHeight, 0.01));
-        var refractionAmount = style.RefractionAmount *
-            Math.Min(1.0, shortSide * 0.35 / Math.Max(style.RefractionAmount, 0.01));
+        var refractionHeight = style.RefractionHeight;
+        var refractionAmount = Math.Min(style.RefractionAmount, shortSide * 0.5);
 
         var range = (float)(Math.Abs(refractionAmount) * 2 + 4);
         var dispersion = style.ChromaticAberration ? 1f : 0f;

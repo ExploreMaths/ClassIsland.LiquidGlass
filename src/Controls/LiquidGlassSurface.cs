@@ -116,6 +116,9 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _lastTick;
     private DateTime _lastTickErrorLog;
     private DateTime _lastCapture = DateTime.MinValue;
+    // 异步抓屏：在途标记 + 几何串号（几何变化时递增，让旧几何的在途抓帧落地时作废）
+    private bool _captureInFlight;
+    private int _captureSerial;
     private DateTime _lastGeometryLog = DateTime.MinValue;
     private DateTime _lastRulerLog = DateTime.MinValue;
     private long _lastPaintLog;
@@ -387,6 +390,7 @@ public sealed class LiquidGlassSurface : Control
         {
             _lastCapture = DateTime.MinValue;
             _idleStreak = 0;
+            _captureSerial++;
             LogGeometry(wobbled);
         }
 
@@ -402,18 +406,21 @@ public sealed class LiquidGlassSurface : Control
         var intervalMs = live
             ? (wobbling ? rateMs : Math.Min(rateMs * (1 << Math.Min(_idleStreak, 5)), 150.0))
             : 5000.0;
-        var captured = false;
-        if (_lastCapture == DateTime.MinValue || (now - _lastCapture).TotalMilliseconds >= intervalMs)
+        // 抓屏全异步：UI tick 只算几何并发起请求，阻塞往返（5~12ms）在线程池线程上等，
+        // 结果回 UI 线程换帧。之前同步等待会把 16ms tick 挤成 25~33ms，连续变化时玻璃
+        // 更新率腰斩、跟手卡顿（2026-12-05 滚动条纹实测）。
+        if ((_lastCapture == DateTime.MinValue || (now - _lastCapture).TotalMilliseconds >= intervalMs)
+            && !_captureInFlight)
         {
-            var unchanged = false;
-            captured = TryCapture(out unchanged);
-            // 抓不到（失败）不算空闲，保持全速重试；只有「抓到且相同」才退避。
-            _idleStreak = unchanged ? Math.Min(_idleStreak + 1, 20) : 0;
-            _lastCapture = now;
+            if (TryBeginCapture())
+            {
+                _lastCapture = now;
+            }
         }
 
-        // 帧内容没变时也要把第一次的亮度量出来，否则静态壁纸下会一直沿用初值
-        if (captured || !_luminanceMeasured)
+        // 帧内容没变时也要把第一次的亮度量出来，否则静态壁纸下会一直沿用初值；
+        // 换帧后的亮度刷新移到了 CompleteCapture。
+        if (!_luminanceMeasured)
         {
             UpdateLuminance();
         }
@@ -422,7 +429,7 @@ public sealed class LiquidGlassSurface : Control
         StepAdaptiveForeground(dt);
         StepAdaptiveBackground(dt);
 
-        if (captured || geometryChanged || wobbling)
+        if (geometryChanged || wobbling)
         {
             MarkDirty();
         }
@@ -443,6 +450,10 @@ public sealed class LiquidGlassSurface : Control
             _knownBounds = Bounds.Size;
             if (moved || boundsChanged)
             {
+                // 注意：这里绝不能递增 _captureSerial——移动期间原点一直与 _surfaceOrigin 有差，
+                // 每 tick 递增会把所有在途抓帧打成旧帧（落地即弃），原点永远同步不上、
+                // 移动永远成立，形成作废死锁（2026-12-05 实测）。移动中的抓帧自带一致性
+                // （矩形与原点同一次 tick 算出），落地后下一帧自然追上。
                 _lastCapture = DateTime.MinValue;
                 _idleStreak = 0;
                 _dirty = true;
@@ -745,6 +756,18 @@ public sealed class LiquidGlassSurface : Control
         return result;
     }
 
+    /// <summary>玻璃层的实际分辨率：自动模式跟随屏幕物理缩放（封顶 3），不再降采样后放大
+    /// 导致发虚；手动模式按用户指定的上限（Issue #1 Bug 3：4K/359% 机器上旧默认 1.5 会把
+    /// 玻璃放大 2.4 倍）。Render 与换帧直启烘焙共用，两处必须一致。</summary>
+    private float CurrentRenderScale()
+    {
+        var targetScale = _pixelScale > 0.05f ? _pixelScale : 1f;
+        var cap = _settings.MaxRenderScaleAuto
+            ? 3.0
+            : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
+        return Math.Min(targetScale, (float)cap);
+    }
+
     public override void Render(DrawingContext context)
     {
         base.Render(context);
@@ -754,13 +777,7 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 玻璃层的实际分辨率：自动模式跟随屏幕物理缩放（封顶 3），不再降采样后放大导致发虚；
-        // 手动模式按用户指定的上限（Issue #1 Bug 3：4K/359% 机器上旧默认 1.5 会把玻璃放大 2.4 倍）。
-        var targetScale = _pixelScale > 0.05f ? _pixelScale : 1f;
-        var cap = _settings.MaxRenderScaleAuto
-            ? 3.0
-            : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
-        var renderScale = Math.Min(targetScale, (float)cap);
+        var renderScale = CurrentRenderScale();
 
         // 烘焙合流：_bakeInFlight 本身串行化（同时最多一笔在烘），不再加最小间隔门限——
         // 25ms 门限会让连续变化时玻璃额外滞后一拍（用户要求与桌面画面尽量同步）。
@@ -1287,10 +1304,16 @@ public sealed class LiquidGlassSurface : Control
     private SKImage? BakeWithGpu(SKImageInfo info, float renderScale, GlassRect[] rects,
         BackdropFrame? frame, float pixelScale, SKPointI origin, GlassStyle style)
     {
+        // LG_NO_GPU=1：A/B 对照专用逃生门，强制走 CPU Legacy 烘焙
+        if (string.Equals(Environment.GetEnvironmentVariable("LG_NO_GPU"), "1", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
         if (!_gpuTried)
         {
             _gpuTried = true;
-            var engine = new GpuBakeEngine(_renderer);
+            var engine = new GpuBakeEngine();
             if (engine.Start())
             {
                 _gpuEngine = engine;
@@ -1364,11 +1387,10 @@ public sealed class LiquidGlassSurface : Control
         return _style;
     }
 
-    private bool TryCapture(out bool unchanged)
+    private bool TryBeginCapture()
     {
-        unchanged = false;
         var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel == null || _source == null)
+        if (topLevel == null || _source == null || _captureInFlight)
         {
             return false;
         }
@@ -1457,7 +1479,7 @@ public sealed class LiquidGlassSurface : Control
             // 用边距换同样的无界采样——着色器本身保持上游 Skia 语义（越界即 Clamp，见 GlassRenderer）。
             // 最大探出 = 折射位移（按短边收缩后）×2（色散角在角点可达 2 倍位移）+ 晃动采样偏移 3 DIP + 余量。
             var unionShort = Math.Min(uRight - uLeft, uBottom - uTop);
-            var refractDip = Math.Min(_settings.ActiveRefractionAmount, unionShort * 0.35);
+            var refractDip = Math.Min(_settings.ActiveRefractionAmount, unionShort * 0.5);
             // pad（抓取边距）保持保守：色散角在角点可达 2 倍位移 + 晃动采样偏移 3 + 余量 2，
             // 保证着色器采样永不越界（越界会被 Clamp 拉出「假反射」色带，Issue #1 Bug 5）。
             var reachDip = refractDip * 2.0 + 3.0 + 2.0;
@@ -1496,14 +1518,65 @@ public sealed class LiquidGlassSurface : Control
                 sampleRegions.Add(new SKRectI(l, t, rr, bb));
             }
 
-            var swCap = System.Diagnostics.Stopwatch.StartNew();
-            var frame = _source.Capture(screenRect, scale);
-            swCap.Stop();
-            if (frame == null)
+            // 阻塞往返放到线程池：mag 线程抓帧 + 像素拷贝都在那边完成，UI 线程不等。
+            // 结果由 CompleteCapture 回 UI 线程换帧；串号作废落地晚于几何变化的旧帧。
+            var source = _source;
+            var serial = _captureSerial;
+            var originSnap = new SKPointI(origin.X, origin.Y);
+            _captureInFlight = true;
+            Task.Run(() =>
             {
-                return false;
-            }
+                BackdropFrame? frame = null;
+                long capMs = 0;
+                try
+                {
+                    var swCap = System.Diagnostics.Stopwatch.StartNew();
+                    frame = source.Capture(screenRect, scale);
+                    swCap.Stop();
+                    capMs = swCap.ElapsedMilliseconds;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine("[LG-DIAG] capture failed: " + ex.GetType().Name + " " + ex.Message);
+                }
 
+                Dispatcher.UIThread.Post(() =>
+                    CompleteCapture(frame, capMs, serial, sampleRegions, originSnap, leftPx, topPx, scale));
+            });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("[LG-DIAG] capture failed: " + ex.GetType().Name + " " + ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>抓帧落地（UI 线程）：对比换帧、刷新亮度、触发重烘与续抓。</summary>
+    private void CompleteCapture(BackdropFrame? frame, long capMs, int serial,
+        List<SKRectI> sampleRegions, SKPointI origin, int leftPx, int topPx, float scale)
+    {
+        _captureInFlight = false;
+        if (frame == null)
+        {
+            // 抓不到（失败）不算空闲，保持全速重试
+            return;
+        }
+
+        if (serial != _captureSerial)
+        {
+            // 几何已经变了，这帧是旧原点/旧矩形抓的，换上去必错位——直接丢弃，
+            // 下一次 tick 会立刻按新几何重抓（_lastCapture 已被置 MinValue）。
+            if (Environment.GetEnvironmentVariable("LG_PERF") == "1")
+            {
+                Diagnostics.Log($"[LG-PERF] 抓帧作废：串号 {serial}≠{_captureSerial}");
+            }
+            frame.Dispose();
+            return;
+        }
+
+        try
+        {
             var swDiff = System.Diagnostics.Stopwatch.StartNew();
 
             // 抓屏照旧按刷新率进行，但内容没变就不必换帧、也就不必重烘焙。
@@ -1520,17 +1593,23 @@ public sealed class LiquidGlassSurface : Control
                 if (!moved)
                 {
                     frame.Dispose();
-                    unchanged = true;
-                    return false;
+                    // 抓到且相同才退避
+                    _idleStreak = Math.Min(_idleStreak + 1, 20);
+                    if (Environment.GetEnvironmentVariable("LG_PERF") == "1" && _idleStreak <= 3)
+                    {
+                        Diagnostics.Log($"[LG-PERF] 帧相同（退避 {_idleStreak}）");
+                    }
+                    return;
                 }
             }
 
             swDiff.Stop();
             if (Environment.GetEnvironmentVariable("LG_PERF") == "1")
             {
-                Diagnostics.Log($"[LG-PERF] 抓屏={swCap.ElapsedMilliseconds}ms 对比={swDiff.ElapsedMilliseconds}ms 换帧");
+                Diagnostics.Log($"[LG-PERF] 抓屏={capMs}ms 对比={swDiff.ElapsedMilliseconds}ms 换帧");
             }
-            _surfaceOrigin = new SKPointI(origin.X, origin.Y);
+            _idleStreak = 0;
+            _surfaceOrigin = origin;
             _pixelScale = scale;
             if (_frame != null)
             {
@@ -1545,13 +1624,62 @@ public sealed class LiquidGlassSurface : Control
                 }
             }
             _frame = frame;
-            return true;
+
+            // 换帧立即生效：亮度、脏标记（MarkDirty 内含 InvalidateVisual）。
+            UpdateLuminance();
+            MarkDirty();
+
+            // 直启烘焙：不再等 InvalidateVisual 触发的下一拍 Render 才发现 bakeDue，
+            // 省一整拍合成延迟（最多 ~16ms，用户实测延迟仍肉眼可辨，2026-12-05）。
+            // 烘焙完成回调里已有 InvalidateVisual，会把新图送呈。
+            if (!_bakeInFlight && !_movedRetire && VisualRoot != null)
+            {
+                _lastBakeRequestMs = Environment.TickCount;
+                RequestBake(CurrentRenderScale());
+            }
+
+            // 背景在连续变化：按设定帧率的精确相位续抓，不等 16ms tick 栅格——
+            // tick 对齐会把 60fps 别名到 30~45fps，运动时玻璃帧率肉眼可见地低。
+            ScheduleNextCapture();
         }
         catch (Exception ex)
         {
-            Console.WriteLine("[LG-DIAG] capture failed: " + ex.GetType().Name + " " + ex.Message);
-            return false;
+            Console.WriteLine("[LG-DIAG] capture complete failed: " + ex.GetType().Name + " " + ex.Message);
+            frame.Dispose();
         }
+    }
+
+    private bool _chainCaptureScheduled;
+
+    /// <summary>换帧后按设定帧率的精确相位预约下一次抓屏（仅活跃期自续：帧再次相同就
+    /// 在 CompleteCapture 早退，不再续链，静止退避仍由 tick 负责）。</summary>
+    private void ScheduleNextCapture()
+    {
+        if (_chainCaptureScheduled)
+        {
+            return;
+        }
+
+        var rateMs = 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
+        var delay = rateMs - (DateTime.UtcNow - _lastCapture).TotalMilliseconds;
+        if (delay <= 0)
+        {
+            if (!_captureInFlight && TryBeginCapture())
+            {
+                _lastCapture = DateTime.UtcNow;
+            }
+            return;
+        }
+
+        _chainCaptureScheduled = true;
+        DispatcherTimer.RunOnce(() =>
+        {
+            _chainCaptureScheduled = false;
+            if (!_captureInFlight && TryBeginCapture())
+            {
+                _lastCapture = DateTime.UtcNow;
+            }
+        }, TimeSpan.FromMilliseconds(delay), DispatcherPriority.Render);
     }
 
     /// <summary>
