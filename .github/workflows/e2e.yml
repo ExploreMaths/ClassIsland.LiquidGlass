@@ -32,9 +32,12 @@ jobs:
           dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q
           $src = "src/bin/x64/Release/net8.0"
           $dst = "out/cipx"
+          # 仓库里可能残留上一次打包的 out/cipx，先清干净再复制；
+          # 否则 Copy-Item -Recurse 会因为 Licenses 目录已存在而报错退出（1.3.25 起 CI 就是这么挂的）。
+          Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force $dst | Out-Null
-          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst
-          Copy-Item "$src/Licenses" $dst -Recurse
+          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
+          Copy-Item "$src/Licenses" $dst -Recurse -Force
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
 
