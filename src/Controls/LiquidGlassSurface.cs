@@ -1307,6 +1307,23 @@ public sealed class LiquidGlassSurface : Control
 
             var screenRect = new SKRectI(leftPx, topPx, rightPx, bottomPx);
 
+            // 有效采样区：每行玻璃外扩 reachPx（帧坐标，相对捕获原点）。着色器对背景的采样
+            // 最多探出玻璃行 reachPx 远，只有这些区域的像素会影响玻璃画面；补边带的其余部分是
+            // 行外的桌面（常见被最大化窗口的标题栏/文本），变化影响不到玻璃，不该触发重烘。
+            // Issue（2026-12-05 希沃全天日志）：补边带里的文本每次变化都触发整块玻璃重绘。
+            var reachPx = (int)Math.Ceiling(reachDip * scale);
+            var baseX = (int)Math.Floor(uLeft * scale) - pad;
+            var baseY = (int)Math.Floor(uTop * scale) - pad;
+            var sampleRegions = new List<SKRectI>(_rects.Count);
+            foreach (var r in _rects)
+            {
+                var l = (int)Math.Floor(r.X * scale) - reachPx - baseX;
+                var t = (int)Math.Floor(r.Y * scale) - reachPx - baseY;
+                var rr = (int)Math.Ceiling((r.X + r.Width) * scale) + reachPx - baseX;
+                var bb = (int)Math.Ceiling((r.Y + r.Height) * scale) + reachPx - baseY;
+                sampleRegions.Add(new SKRectI(l, t, rr, bb));
+            }
+
             var frame = _source.Capture(screenRect, scale);
             if (frame == null)
             {
@@ -1317,7 +1334,7 @@ public sealed class LiquidGlassSurface : Control
             // 例外：采样原点或屏幕缩放变了（窗口平移、跨显示器），或抓取矩形变了（玻璃行并集
             // 整体平移）。原点和矩形决定背景贴在玻璃的哪个位置，此时即使像素相同也必须换帧，
             // 否则玻璃里的画面会与窗口错开。
-            if (_frame != null && !FrameDiffers(_frame, frame))
+            if (_frame != null && !FrameDiffers(_frame, frame, sampleRegions))
             {
                 var moved = _surfaceOrigin.X != origin.X
                             || _surfaceOrigin.Y != origin.Y
@@ -1357,14 +1374,23 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 粗略比较两帧是否有可见变化：按 32×32 网格采样，累计三通道差值。
-    /// 桌面完全静止时两次抓屏通常逐像素相同，阈值只用于滤掉轻微的合成抖动。
+    /// 比较两帧在有效采样区（每行玻璃外扩 reach，帧坐标）内是否有任何差异。
+    /// 规则只有一条：逐采样点完全相同才视为没变化；背景动几个像素也必须换帧重烘，
+    /// 让玻璃跟住背景（2026-12-05 修复：旧版 32×32 稀疏网格 + 平均差阈值 0.5，
+    /// 会把小幅背景移动判成「无变化」，玻璃滞留旧画面）。
+    /// 有效区之外的补边带不参与比较——那里可能是最大化窗口的文本，变了也照不进玻璃。
+    /// 采样网格按区域短边约 48 格自适应，静止时全扫一遍也只有几万个点，有差异立即早退。
     /// </summary>
-    private static bool FrameDiffers(BackdropFrame a, BackdropFrame b)
+    private static unsafe bool FrameDiffers(BackdropFrame a, BackdropFrame b, List<SKRectI> regions)
     {
         var ia = a.Image;
         var ib = b.Image;
         if (ia.Width != ib.Width || ia.Height != ib.Height)
+        {
+            return true;
+        }
+
+        if (regions == null || regions.Count == 0)
         {
             return true;
         }
@@ -1376,24 +1402,45 @@ public sealed class LiquidGlassSurface : Control
             return true;
         }
 
-        const int grid = 32;
-        var maxX = ia.Width - 1;
-        var maxY = ia.Height - 1;
-        long diff = 0;
-        for (var y = 0; y < grid; y++)
+        var baseA = (byte*)pa.GetPixels();
+        var baseB = (byte*)pb.GetPixels();
+        if (baseA == null || baseB == null)
         {
-            var py = y * maxY / (grid - 1);
-            for (var x = 0; x < grid; x++)
+            return true;
+        }
+
+        var w = ia.Width;
+        var h = ia.Height;
+        foreach (var region in regions)
+        {
+            var left = Math.Clamp(region.Left, 0, w);
+            var top = Math.Clamp(region.Top, 0, h);
+            var right = Math.Clamp(region.Right, 0, w);
+            var bottom = Math.Clamp(region.Bottom, 0, h);
+            if (right <= left || bottom <= top)
             {
-                var px = x * maxX / (grid - 1);
-                var ca = pa.GetPixelColor(px, py);
-                var cb = pb.GetPixelColor(px, py);
-                diff += Math.Abs(ca.Red - cb.Red) + Math.Abs(ca.Green - cb.Green) + Math.Abs(ca.Blue - cb.Blue);
+                continue;
+            }
+
+            var step = Math.Clamp(Math.Min(right - left, bottom - top) / 48, 2, 16);
+            for (var y = top; y < bottom; y += step)
+            {
+                var rowA = baseA + (long)y * pa.RowBytes;
+                var rowB = baseB + (long)y * pb.RowBytes;
+                for (var x = left; x < right; x += step)
+                {
+                    var pA = rowA + (long)x * 4;
+                    var pB = rowB + (long)x * 4;
+                    // 只比 BGR 三通道：补边带由 GDI 按 BGRX 写入，第 4 字节是填充位，不参与比较
+                    if (pA[0] != pB[0] || pA[1] != pB[1] || pA[2] != pB[2])
+                    {
+                        return true;
+                    }
+                }
             }
         }
 
-        // 共 32×32×3 = 3072 项；每项平均差超过 0.5 才算画面变了。
-        return diff > 1536;
+        return false;
     }
 
     #region 读取宿主设置（通过反射，避免引用 ClassIsland 应用程序集）
