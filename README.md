@@ -1,10 +1,11 @@
 # ClassIsland.LiquidGlass
 
 为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面应用液态玻璃（Liquid Glass）材质：桌面背景原样透过玻璃层，
-仅在边缘发生向内弯折的折射，并随行长度变化呈现类似水面的波动。
+仅在边缘发生折射，并随行长度变化呈现类似水面的波动。
 
 材质算法移植自 [kyant0/AndroidLiquidGlass](https://github.com/kyant0/AndroidLiquidGlass)（SDF 折射 + 色散 + 边光 + 投影），
-按 ClassIsland 2.1.0.x / SkiaSharp 2.88 的能力实现为「CPU 位移图 + Skia 图像滤镜」管线。
+按 ClassIsland 2.1.0.x / SkiaSharp 2.88 的能力实现：几何与着色器在独立的 WGL GPU 线程上烘焙，
+回读成位图贴到 Avalonia 的软件渲染表面上；GPU 不可用时自动回落到 Skia 位移图（CPU）管线。
 
 ![截图](docs/screenshot.png)
 
@@ -22,12 +23,15 @@
 ## 特性
 
 - **真透明**：玻璃内部逐像素等于背后的桌面（不模糊、不着色），仅在 12dp 边缘带发生折射
-- **SDF 折射**：圆角矩形有向距离场配合 `circleMap(1 + sd/H)` 位移曲线，弯折强度与曲率一致
+- **SDF 折射**：圆角矩形有向距离场配合 `circleMap(1 + sd/H)` 位移曲线，弯折强度与曲率一致；取样方向与上游一致（向外）
 - **色散**：7 次采样（red / orange / yellow / green / cyan / blue / purple），带 `(cx·cy)/(halfW·halfH)` 象限项，四角最强、沿轴为零
-- **边光**：以 `pow(|dot(grad, normal)|, falloff)` 作描边画笔，45°、0.5dp、Plus 叠加
+- **边光**：三种样式，对应上游 `HighlightStyle`
+  - **方向**（默认，上游 `Default`）：以 `pow(|dot(grad, normal)|, falloff)` 作描边画笔，45°、0.5dp、Plus 叠加
+  - **环境光**（上游 `Ambient`）：逐行移植上游着色器，只在 `step(0, d)` 的半边生效，SrcOver 混合
+  - **纯色**：不走着色器，整圈 0.38×强度 的描边
 - **投影**：填充 → 反向偏移 Clear → 整层模糊（24dp，黑 10%）
 - **晃动**：二阶弹簧 + 液面波，随行宽变化撑开、过冲、回弹
-- **文字颜色自适应**：按玻璃背后的平均亮度在黑 / 白之间平滑过渡
+- **文字颜色自适应**：按玻璃背后的平均亮度在两档之间切换（黑 / 白），带迟滞防抖
 - **五档预设**：Transparent / Surface / Adaptive / Adaptive Full / 自定义
 
 ## 预设
@@ -59,9 +63,10 @@
 
 ## 安装
 
-1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.20.cipx`
+1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.28.cipx`
 2. 解压到便携包 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」
-3. 在「主题」中启用 `液态玻璃`
+3. 插件加载后自动接管主界面背景，无需额外启用主题（1.3.27 起主题包机制已移除，旧的
+   `data/Config/Themes/classisland.liquidglass/` 会在启动时自动清理）
 
 便携包目录结构：
 
@@ -69,8 +74,8 @@
 ClassIsland.exe
 app-2.1.0.1-0/
 data/
-  Plugins/classisland.liquidglass/         ← 插件
-  Config/Themes/classisland.liquidglass/   ← 主题（插件自动安装）
+  Plugins/classisland.liquidglass/    ← 插件（dll + manifest.yml + icon.png + README.md + Licenses）
+  Config/Plugins/classisland.liquidglass/GlassSettings.json   ← 配置（首次运行生成）
 ```
 
 ## 参数
@@ -84,10 +89,9 @@ data/
 | `Preset` | `adaptive` | 材质预设：`transparent` / `surface` / `adaptive` / `adaptivefull` / `custom` |
 | `BackdropMode` | `auto` | 背景来源：`auto`（Windows 实时抓屏，其余平台用壁纸）/ `wallpaper` / `file` / `live` / `none` |
 | `BackdropImagePath` | 空 | `BackdropMode` 为 `file` 时使用的图片路径 |
-| `CaptureFrameRate` | 30 | 玻璃刷新频率：巡检与实时背景抓取均依此执行，实际帧率与该值一致；`file` 模式固定每 5 秒兜底刷新 |
+| `CaptureFrameRate` | 60 | 玻璃刷新频率：巡检与实时背景抓取均依此执行；旧配置里的 30 会在启动时自动升为 60。`file` 模式固定每 5 秒兜底刷新 |
 | `ExcludeWindowFromCapture` | true | 截取桌面时排除本窗口，避免将窗口自身纳入背景 |
 | `ForceTransparentBackground` | true | 将主界面行背景置为透明 |
-| `AutoEnableTheme` | true | 启动时自动启用插件附带的主题 |
 | `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限 |
 | `WobbleStrength` | 1 | 晃动幅度 |
 | `WobbleFrequency` | 2.5 | 弹簧刚度（Hz） |
@@ -100,11 +104,12 @@ data/
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `RefractionHeight` | 12 | 折射带宽度（dp），应小于行的圆角半径 |
-| `RefractionAmount` | 24 | 边缘横向折射位移（dp） |
+| `RefractionAmount` | 24 | 边缘横向折射位移（dp），原样代入，不做封顶 |
 | `BlurRadius` | 0 | 背景模糊半径（dp），取值为 0 时完全透明 |
 | `Saturation` | 1.0 | 背景饱和度 |
 | `SurfaceOpacity` | 0 | 表面着色，在玻璃层内叠加白色 |
-| `HighlightOpacity` | 0.5 | 45° 边光强度 |
+| `HighlightOpacity` | 1.0 | 边光强度，等同上游 `Highlight.alpha`，1 为上游默认值 |
+| `HighlightStyle` | `default` | 边光样式：`default`（方向）/ `ambient`（环境光）/ `plain`（纯色） |
 | `InnerShadowOpacity` | 0 | 玻璃内侧内阴影强度 |
 | `ShadowRadius` | 24 | 外投影模糊半径（dp），取值为 0 时不绘制 |
 | `DepthEffect` | false | 折射是否叠加向心分量 |
@@ -116,13 +121,18 @@ data/
 ### 亮度采样
 
 将玻璃区域缩至 5×5，按 `0.2126R + 0.7152G + 0.0722B` 取 25 个像素的平均亮度。
-文字颜色由该亮度决定：亮度高于 0.5 时使用黑色文字，低于 0.5 时使用白色文字，
-二者之间以 smoothstep 与 0.3s 时间常数平滑过渡
-（上游采用 `tween(1000)` 直接切换，此处改为连续插值，以消除阈值附近的抖动）。
+亮度先以 0.3s 时间常数平滑（约 1 秒到位 95%，与上游 `tween(1000)` 接近），再只取两档：
 
-- 仅在灰度变化超过 1/16 时写入宿主设置，一次切换最多产生十余次写入
-- 插件卸载时将 `CustomForegroundColor`、`IsCustomForegroundColorEnabled` 还原为原值
+- 暗 → 纯白文字，亮 → 纯黑文字，不经过中间灰阶
+- 阈值带迟滞：已经是白字的要到亮度 ≥ 0.60 才转黑，已经是黑字的要到亮度 ≤ 0.42 才转白，
+  背景亮度恰好卡在边界时不会来回闪
+
+前台文本颜色与宿主前景色设置**同时**就是这一档的结果，档位切换当拍生效（实测 0~1ms），
+不会出现「画面已经变了、文字还停在旧颜色」的滞后。
+
 - 组件或行自行指定的前景色（如倒计时的强调色）不受影响
+- 波纹提醒（上课 / 下课）播放期间不做任何改色，提醒结束后重新测量再交还自适应
+- 插件卸载时将 `CustomForegroundColor`、`IsCustomForegroundColorEnabled` 还原为原值
 
 ### 全自适应的材质映射
 
@@ -146,13 +156,27 @@ data/
 
 ## 性能
 
-玻璃采用纯 CPU 合成，开销主要取决于像素数，可通过以下四项措施控制：
+玻璃的每帧成本分三段：**抓屏 → 烘焙 → 合成**。实测链路上限（2560×1440 / 150% 缩放，
+玻璃烘焙尺寸 2714×361，即布局 1.6 × 系统 1.5 = 2.4 倍）：
 
-- **画面不变不重绘**：每帧抓取结果与上一帧比对，无变化即丢弃，玻璃沿用上一张；时钟跳秒引起的重绘仅贴已烘焙位图，不重新执行折射与高光计算。巡检频率不受影响，始终等于 `CaptureFrameRate`
-- **绘制在后台线程**：折射、模糊与高光在线程池完成，同一时刻只运行一个任务，完成后交回界面线程贴图，不阻塞窗口交互与动画
-- **背景按需抓取**：`BackdropMode` 为 `file` 时仅在几何变化或每 5 秒兜底刷新时抓取；实时桌面按 `CaptureFrameRate` 逐帧抓取
-- **渲染倍率封顶**：`MaxRenderScale`（默认 1.5）限制玻璃层分辨率，超出部分先按 1.5 倍绘制再放大，文字由宿主绘制，不受影响；在 4K 200% 缩放下设为 `1.0` 可再减少约一半开销
-- **帧率可调**：巡检与抓取统一由 `CaptureFrameRate` 驱动（默认 30fps），动画期间提升至 60fps；降低帧率是减少 CPU 占用最直接的方式
+| 段 | 实测 |
+|---|---|
+| 抓屏（Magnification，发起到拿到像素） | 5~6ms（首帧 19ms） |
+| GPU 烘焙（绘制 + 回读） | p50 5~6ms，p90 8ms，峰值 10ms（首帧含着色器编译 50ms+） |
+| 抓屏开始 → 烘焙图可上屏 | p50 16ms |
+
+具体措施：
+
+- **GPU 烘焙**：独立的 WGL 上下文 + `GRContext`，在专用线程上跑折射 / 模糊 / 边光；失败原样回落到 CPU 位移图
+- **渲染目标与回读位图复用**：尺寸不变时复用同一张 3.9MB 纹理与回读缓冲，不再每帧分配/回收 ——
+  回读中位数 10ms → 6ms，峰值 43ms → 17ms（抖动主要来自驱动反复分配 VRAM）
+- **重绘对齐帧边界**：烘焙完成后的重绘排进下一帧的渲染回调，`InvalidateVisual` 必然赶在该帧合成前，
+  不再有 50% 概率被甩到再下一帧
+- **画面不变不重绘**：每帧抓取结果与上一帧比对，无变化即丢弃，玻璃沿用上一张；尚未烘出任何图时不走这条捷径，
+  启动首帧 1 秒内出图
+- **绘制在后台线程**：折射、模糊与高光不在界面线程执行，完成后交回界面线程贴图
+- **渲染倍率封顶**：`MaxRenderScale`（默认 1.5）限制玻璃层分辨率；在 4K 200% 缩放下设为 `1.0` 可再减少约一半开销
+- **帧率可调**：巡检与抓取统一由 `CaptureFrameRate` 驱动（默认 60fps）；降低帧率是减少 CPU 占用最直接的方式
 
 进一步降低开销的配置示例：
 
@@ -164,6 +188,33 @@ data/
   "ShadowRadius": 8
 }
 ```
+
+### 延迟的构成
+
+端到端（桌面那一刻的画面 → 眼睛在玻璃里看到）约 **2 帧**：
+
+- 抓屏拿到的必然是「已经显示过的桌面」，本身晚 1 帧，这是 DWM 的物理下限
+- 抓屏 5~6ms + 烘焙 5~6ms 是串行链路，无法互相隐藏
+- 最后还要等一次合成才会贴到屏幕上
+
+把抓屏、烘焙、合成对齐到同一拍可以把两段节拍等待省掉；
+再往下压只能换 DXGI Desktop Duplication（拿最新呈现帧，1~2ms），属于抓屏层重写。
+
+## 诊断日志
+
+位置：`%LOCALAPPDATA%\ClassIsland\liquidglass-diag.log`（单文件 2MB 轮转，历史留一份 `.1`）。
+
+格式统一为「`[时:分:秒.毫秒]` + 中文说明」，例如：
+
+```
+[21:38:17.618] GPU烘焙计时：绘制=0ms 回读=5ms 2714×361
+[21:38:42.845] GPU烘焙统计（60次）：p50=6ms p90=9ms max=55ms
+[22:10:42.399] 文本跟色（档位切换）灰度=0.000
+[22:11:26.411] 端到端 抓屏开始→可上屏 15ms
+[22:09:12.153] 抓屏成功 屏幕=(575,-109) 1411×314，画面变化量 6.3，抓屏耗时 5ms，渲染比例=2.400
+```
+
+反馈问题时附上该文件即可。
 
 ## 构建
 
@@ -188,23 +239,26 @@ dotnet build -c Release
 SDK 位于其他位置时，使用 `-p:ClassIslandSdkPath=<路径>` 指向 `ClassIsland.PluginSdk.csproj`；
 路径不存在时，构建将直接给出该提示，而不再抛出大量找不到 `ClassIsland.Core` 的错误。
 
-产物为 `bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，与其同目录的 `manifest.yml`、`icon.png`、`Theme/`
+产物为 `bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，与其同目录的 `manifest.yml`、`icon.png`、`Licenses/`
 一并放入 `data/Plugins/classisland.liquidglass/`。
 
 ### 关于 `LEGACY_SKIA`
 
-ClassIsland 2.1.0.x 使用 SkiaSharp 2.88，其 SkSL 运行时不支持 `step()` / `shader.eval()`，
-且 `RuntimeEffect` 参与绘制会导致进程 SIGILL。默认构建因此把上游着色器展开为 CPU 位移图，
-交由 `SKImageFilter.CreateDisplacementMapEffect` 采样背景，不依赖 `RuntimeEffect`；
-`LEGACY_SKIA` 之外的代码路径仅在支持完整 SkSL 的运行时下可用。
+ClassIsland 2.1.0.x 使用 SkiaSharp 2.88，其 SkSL 运行时在 CPU 表面上不支持 `step()` / `shader.eval()`，
+且 `RuntimeEffect` 参与 CPU 绘制会导致进程 SIGILL。因此 CPU 回退路径把上游着色器展开为 Skia 位移图，
+交由 `SKImageFilter.CreateDisplacementMapEffect` 采样背景；GPU 烘焙路径使用完整的 SkSL 着色器实现。
+
+> 实测注意：把边光改成在 GPU 侧直接跑 `RuntimeEffect`（Stroke + MaskFilter + 空 children）会导致
+> 进程原生崩溃且无托管堆栈，边光目前在两条路径上都是 CPU 烘 mask 描边。
 
 ## 已知限制
 
 - 仅处理统一圆角的圆角矩形（`radiusAt` 已按四角结构实现，ClassIsland 侧提供统一半径）
 - 主界面为空行时不绘制玻璃
 - 窗口贴屏幕边缘时，折射采样按 clamp 外延
+- 内阴影强度仍为固定 0.15，偏移取外投影半径（上游 `InnerShadow(color, radius, offset)` 可配）
+- `offset` uniform 未实现，用裁剪对齐代替
 - 实时桌面模式下，若系统无法确认「排除本窗口」已生效（回读校验不符、远程会话、句柄尚不可用），本轮抓取暂停，玻璃保持上一帧画面，待条件恢复后自动继续
-- 反馈抓屏相关问题时，请附上 `%LOCALAPPDATA%\ClassIsland\liquidglass-diag.log`，其中记录了排除校验结果与抓取区域的变化量
 
 ## 致谢
 
