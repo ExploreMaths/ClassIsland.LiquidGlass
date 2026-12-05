@@ -7,6 +7,21 @@ using SkiaSharp;
 namespace ClassIsland.LiquidGlass.Rendering;
 
 /// <summary>
+/// 边光样式，与上游 HighlightStyle 一一对应。
+/// </summary>
+internal enum GlassHighlightStyle
+{
+    /// <summary>上游 HighlightStyle.Default：沿 45° 方向、正负两侧对称发亮。</summary>
+    Directional = 0,
+
+    /// <summary>上游 HighlightStyle.Ambient：只取正半边，整圈边缘均匀。</summary>
+    Ambient = 1,
+
+    /// <summary>上游 HighlightStyle.Plain：不带着色器，纯色描边。</summary>
+    Plain = 2
+}
+
+/// <summary>
 /// 一块玻璃面板的几何参数（坐标相对于绘制表面，单位为 DIP）。
 /// </summary>
 internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius);
@@ -28,7 +43,10 @@ internal sealed class GlassStyle
     /// <summary>对应上游 colorControls 的 contrast（1 为不调整，0 会把画面压成中灰）。</summary>
     public double Contrast { get; set; } = 1;
     public double SurfaceOpacity { get; set; } = 0.06;
-    public double HighlightOpacity { get; set; } = 0.5;
+    public double HighlightOpacity { get; set; } = 1.0;
+
+    /// <summary>边光样式，对应上游 HighlightStyle 的三种实现。</summary>
+    public GlassHighlightStyle HighlightStyle { get; set; } = GlassHighlightStyle.Directional;
     public double InnerShadowOpacity { get; set; } = 0.15;
     public double ShadowRadius { get; set; } = 24;
     public bool DepthEffect { get; set; } = true;
@@ -173,12 +191,12 @@ internal sealed class GlassRenderer : IDisposable
 #endif
 
             // 上游全部用法里折射量都不超过短边一半（按钮 24/48、底栏 24/64、放大镜 24/96），
-            // 保证边缘采样点不越过玻璃中线；40 DIP 课表行配 24 DIP 折射量会越界（24 > 40/2），
-            // 边缘像素采到玻璃另一侧，内容看起来整体偏移（Issue #1 Bug 6）。按同一上限收缩；
-            // 折射带宽度和上游一致不再收缩。与 LegacyGlassRenderer.DrawRefraction 同一套公式。
-            var shortSide = Math.Min(rect.Width, rect.Height);
+            // 严格对齐上游：折射量不设上限，原样代入着色器。此前把折射量夹到短边一半，
+            // 是在折射方向取成负号的前提下用来压 Bug6「内容右偏」的；方向既已按上游恢复
+            // 正向，夹取就失去依据，保留只会让矮行（40 DIP 行配 24 DIP 折射量）的圆角
+            // 鼓起幅度小于上游。与 LegacyGlassRenderer.DrawRefraction 同一套取值。
             var refractionHeight = style.RefractionHeight;
-            var refractionAmount = Math.Min(style.RefractionAmount, shortSide * 0.5);
+            var refractionAmount = style.RefractionAmount;
 
             var uniforms = new SKRuntimeEffectUniforms(_refractionEffect);
             uniforms["size"] = new[] { (float)rect.Width, (float)rect.Height };
@@ -187,9 +205,10 @@ internal sealed class GlassRenderer : IDisposable
                 (float)rect.Radius, (float)rect.Radius, (float)rect.Radius, (float)rect.Radius
             };
             uniforms["refractionHeight"] = new[] { (float)refractionHeight };
-            // Legacy 的位移图以 -refractionAmount 采样（向形状内侧取样），用户验证过的画面
-            // 以此为准；SkSL 取负后与 Legacy 逐像素一致。
-            uniforms["refractionAmount"] = new[] { (float)(-refractionAmount) };
+            // 上游 refractionAmount 直接代入 coord + d*grad：位移把玻璃边缘之外的画面拉进来，
+            // 边角因此呈现「向外鼓起」。此前为了掩盖 Bug6 的内容偏移改成取负（向内取样），
+            // 结果边角出现一道反向凹弧（用户反馈「角不对」），现按上游恢复正向。
+            uniforms["refractionAmount"] = new[] { (float)refractionAmount };
             uniforms["depthEffect"] = new[] { style.DepthEffect ? 1f : 0f };
             uniforms["chromaticAberration"] = new[] { style.ChromaticAberration ? 1f : 0f };
             // 晃动在两条路径里都由几何形变承担（ApplyWobble 改 rects），着色器水波是
@@ -223,7 +242,8 @@ internal sealed class GlassRenderer : IDisposable
             canvas.DrawRoundRect(rrect, paint);
         }
 
-        // 4. 边光
+        // 4. 边光 / 环境光：与上游同一套公式，由 CPU 烘成 alpha mask 再描边
+        //    （GPU 侧直接跑运行时着色器在 SkiaSharp 2.88 + WGL 上会触发原生崩溃，已回退）。
         if (style.HighlightOpacity > 0.001)
         {
             _legacyFx.DrawHighlight(canvas, w, h, radius, scale, style);

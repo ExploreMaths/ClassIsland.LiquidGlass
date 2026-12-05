@@ -6,15 +6,15 @@
 材质算法移植自 [kyant0/AndroidLiquidGlass](https://github.com/kyant0/AndroidLiquidGlass)（SDF 折射 + 色散 + 边光 + 投影），
 按 ClassIsland 2.1.0.x / SkiaSharp 2.88 的能力实现为「CPU 位移图 + Skia 图像滤镜」管线。
 
-![截图](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/screenshot.png)
+![截图](docs/screenshot.png)
 
-![细节](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/detail.png)
+![细节](docs/detail.png)
 
-![文字颜色自适应](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/adaptive-foreground.png)
+![文字颜色自适应](docs/adaptive-foreground.png)
 
 > 同一玻璃层置于不同桌面背景：浅色背景下文字转为黑色，深色背景下转为白色。
 
-![晃动](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/wobble.gif)
+![晃动](docs/wobble.gif)
 
 > 行内新增组件时（布局宽度 647 → 723 DIP），玻璃以 `spring(0.6, 250)` 跟随新宽度：先滞后，随后轻微过冲并回正。
 > 动图由同一渲染器与弹簧逐帧离屏输出，按 0.5× 速度播放。
@@ -45,13 +45,13 @@
 设置页沿用 ClassIsland 自身的排版：`IconText` 分组标题 + FluentAvalonia `SettingsExpander` 卡片，
 每项为「图标 · 标题 · 说明 · 右侧控件」。
 
-![设置页](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/settings.png)
+![设置页](docs/settings.png)
 
 选择「自定义」时展开完整参数：
 
-![自定义材质](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/settings-custom.png)
+![自定义材质](docs/settings-custom.png)
 
-![预设对比](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/presets.png)
+![预设对比](docs/presets.png)
 
 > 上：Transparent（墙面光影细节原样透过）；下：Surface（同一区域被磨平并整体提亮）。
 
@@ -59,10 +59,9 @@
 
 ## 安装
 
-1. 下载 Release 中最新版本的 `ClassIsland.LiquidGlass-x.y.z.cipx`
+1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.20.cipx`
 2. 解压到便携包 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」
-
-安装即生效：玻璃完全由插件自身绘制与设置承载，无需也不依赖主题包（旧版的主题包机制已于 1.3.27 移除，升级时会自动清理）。
+3. 在「主题」中启用 `液态玻璃`
 
 便携包目录结构：
 
@@ -71,6 +70,7 @@ ClassIsland.exe
 app-2.1.0.1-0/
 data/
   Plugins/classisland.liquidglass/         ← 插件
+  Config/Themes/classisland.liquidglass/   ← 主题（插件自动安装）
 ```
 
 ## 参数
@@ -84,11 +84,10 @@ data/
 | `Preset` | `adaptive` | 材质预设：`transparent` / `surface` / `adaptive` / `adaptivefull` / `custom` |
 | `BackdropMode` | `auto` | 背景来源：`auto`（Windows 实时抓屏，其余平台用壁纸）/ `wallpaper` / `file` / `live` / `none` |
 | `BackdropImagePath` | 空 | `BackdropMode` 为 `file` 时使用的图片路径 |
-| `CaptureFrameRate` | 60 | 玻璃刷新频率：巡检与实时背景抓取均依此执行，实际帧率与该值一致；`file` 模式固定每 5 秒兜底刷新 |
-| `ExcludeWindowFromCapture` | true | 系统截图/截图工具中排除本窗口；玻璃自身的实时抓屏恒排除岛，不受此开关影响 |
+| `CaptureFrameRate` | 30 | 玻璃刷新频率：巡检与实时背景抓取均依此执行，实际帧率与该值一致；`file` 模式固定每 5 秒兜底刷新 |
+| `ExcludeWindowFromCapture` | true | 截取桌面时排除本窗口，避免将窗口自身纳入背景 |
 | `ForceTransparentBackground` | true | 将主界面行背景置为透明 |
-| `EdgeReflection` | true | 边缘反射（Magnifier 式透镜边缘），仅 Transparent / Adaptive 预设生效 |
-| `EdgeChromatic` | true | 边缘彩色（色散彩虹纹），仅在边缘反射开启时生效 |
+| `AutoEnableTheme` | true | 启动时自动启用插件附带的主题 |
 | `MaxRenderScale` | 1.5 | 玻璃层渲染倍率上限 |
 | `WobbleStrength` | 1 | 晃动幅度 |
 | `WobbleFrequency` | 2.5 | 弹簧刚度（Hz） |
@@ -137,7 +136,7 @@ data/
 | blur | 8dp → 16dp | 8dp → 2dp |
 | saturation | 1.5 | 1.5 |
 
-![全自适应](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/adaptive-full.png)
+![全自适应](docs/adaptive-full.png)
 
 > 上：深色桌面，玻璃压暗、边缘变清晰、文字转为白色；下：浅色桌面，玻璃提亮、整体变模糊、文字转为黑色。
 
@@ -153,7 +152,7 @@ data/
 - **绘制在后台线程**：折射、模糊与高光在线程池完成，同一时刻只运行一个任务，完成后交回界面线程贴图，不阻塞窗口交互与动画
 - **背景按需抓取**：`BackdropMode` 为 `file` 时仅在几何变化或每 5 秒兜底刷新时抓取；实时桌面按 `CaptureFrameRate` 逐帧抓取
 - **渲染倍率封顶**：`MaxRenderScale`（默认 1.5）限制玻璃层分辨率，超出部分先按 1.5 倍绘制再放大，文字由宿主绘制，不受影响；在 4K 200% 缩放下设为 `1.0` 可再减少约一半开销
-- **帧率可调**：巡检与抓取统一由 `CaptureFrameRate` 驱动（默认 60fps），动画期间提升至 60fps；降低帧率是减少 CPU 占用最直接的方式
+- **帧率可调**：巡检与抓取统一由 `CaptureFrameRate` 驱动（默认 30fps），动画期间提升至 60fps；降低帧率是减少 CPU 占用最直接的方式
 
 进一步降低开销的配置示例：
 
@@ -189,7 +188,7 @@ dotnet build -c Release
 SDK 位于其他位置时，使用 `-p:ClassIslandSdkPath=<路径>` 指向 `ClassIsland.PluginSdk.csproj`；
 路径不存在时，构建将直接给出该提示，而不再抛出大量找不到 `ClassIsland.Core` 的错误。
 
-产物为 `bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，与其同目录的 `manifest.yml`、`icon.png`
+产物为 `bin/Release/net8.0/ClassIsland.LiquidGlass.dll`，与其同目录的 `manifest.yml`、`icon.png`、`Theme/`
 一并放入 `data/Plugins/classisland.liquidglass/`。
 
 ### 关于 `LEGACY_SKIA`
@@ -204,7 +203,7 @@ ClassIsland 2.1.0.x 使用 SkiaSharp 2.88，其 SkSL 运行时不支持 `step()`
 - 仅处理统一圆角的圆角矩形（`radiusAt` 已按四角结构实现，ClassIsland 侧提供统一半径）
 - 主界面为空行时不绘制玻璃
 - 窗口贴屏幕边缘时，折射采样按 clamp 外延
-- 「截屏时排除本窗口」在远程桌面会话下可能不生效（WDA_EXCLUDEFROMCAPTURE 被系统忽略），玻璃抓屏的按窗口过滤不受此限制
+- 实时桌面模式下，若系统无法确认「排除本窗口」已生效（回读校验不符、远程会话、句柄尚不可用），本轮抓取暂停，玻璃保持上一帧画面，待条件恢复后自动继续
 - 反馈抓屏相关问题时，请附上 `%LOCALAPPDATA%\ClassIsland\liquidglass-diag.log`，其中记录了排除校验结果与抓取区域的变化量
 
 ## 致谢

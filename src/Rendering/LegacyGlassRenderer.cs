@@ -18,7 +18,7 @@ namespace ClassIsland.LiquidGlass.Rendering;
 internal sealed class LegacyGlassRenderer : IDisposable
 {
     private readonly Dictionary<(int W, int H, int R, int Ht, int A, int Dp, int Rg, int D, int F), SKImage> _maps = new();
-    private readonly Dictionary<(int W, int H, int R, int A, int F, int O), SKImage> _rims = new();
+    private readonly Dictionary<(int W, int H, int R, int A, int F, int O, bool Ambient), SKImage> _rims = new();
     private readonly Dictionary<(int W, int H, int R, int Sr), ShadowImage> _shadowCache = new();
 
     public string? ShaderError => null;
@@ -217,13 +217,38 @@ internal sealed class LegacyGlassRenderer : IDisposable
     /// 上游 HighlightModifier：paint 是 Stroke，strokeWidth = ceil(width*dpi)*2，
     /// blur = width/2，画笔是 pow(|dot(grad, normal(angle))|, falloff) * color 的着色器，
     /// 再整体 clip 到形状、Plus 叠加。这里把着色器在 CPU 上烘成一张 alpha 图，其余照抄。
+    /// 强度口径也照上游：着色器内部的 color 不透明度在上游被 copy(alpha = 1f) 顶掉，
+    /// 真正生效的是图层整体 alpha（Highlight.alpha），所以 mask 按满强度烘、由画笔 alpha 调制。
     /// </summary>
     internal void DrawHighlight(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
     {
         var pw = Math.Max(1, (int)Math.Round(w * scale));
         var ph = Math.Max(1, (int)Math.Round(h * scale));
         var rp = radius * scale;
-        var rim = GetRimMask(pw, ph, rp, MathF.PI / 4f, 1f, (float)style.HighlightOpacity);
+
+        // 上游 HighlightStyle.Plain：不带运行时着色器，直接拿纯色（白色 0.38）描边再 Plus 叠加。
+        if (style.HighlightStyle == GlassHighlightStyle.Plain)
+        {
+            canvas.Save();
+            canvas.Scale(1f / scale);
+            canvas.ClipRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), SKClipOperation.Intersect, true);
+            using var plain = new SKPaint
+            {
+                Color = new SKColor(255, 255, 255,
+                    (byte)Math.Clamp(Math.Round(0.38 * style.HighlightOpacity * 255), 0, 255)),
+                IsAntialias = true,
+                Style = SKPaintStyle.Stroke,
+                StrokeWidth = MathF.Ceiling(0.5f * scale) * 2f,
+                BlendMode = SKBlendMode.Plus,
+                MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 0.25f * scale)
+            };
+            canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), plain);
+            canvas.Restore();
+            return;
+        }
+
+        var ambient = style.HighlightStyle == GlassHighlightStyle.Ambient;
+        var rim = GetRimMask(pw, ph, rp, MathF.PI / 4f, 1f, 1f, ambient);
         if (rim == null)
         {
             return;
@@ -237,10 +262,14 @@ internal sealed class LegacyGlassRenderer : IDisposable
         using var paint = new SKPaint
         {
             Shader = shader,
+            // 对应上游 highlightLayer.alpha：整层强度，默认 1（与上游 Highlight.alpha 同义）
+            Color = new SKColor(255, 255, 255,
+                (byte)Math.Clamp(Math.Round(style.HighlightOpacity * 255), 0, 255)),
             IsAntialias = true,
             Style = SKPaintStyle.Stroke,
             StrokeWidth = MathF.Ceiling(0.5f * scale) * 2f,
-            BlendMode = SKBlendMode.Plus,
+            // 上游 Default 是 Plus 叠加，Ambient 用默认的 SrcOver
+            BlendMode = ambient ? SKBlendMode.SrcOver : SKBlendMode.Plus,
             MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 0.25f * scale)
         };
         canvas.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rp), paint);
@@ -300,13 +329,15 @@ internal sealed class LegacyGlassRenderer : IDisposable
     }
 
     /// <summary>
-    /// DefaultHighlightShader 的 CPU 版：alpha = alpha0 * pow(|dot(grad, normal(angle))|, falloff)。
+    /// 上游边光着色器的 CPU 版，两种样式共用：
+    /// Default 为 alpha = alpha0 * pow(|dot(grad, normal(angle))|, falloff)；
+    /// Ambient 在此基础上只保留 dot 为正的半边（对应上游的 step(0, d)）。
     /// gradRadius = min(radius*1.5, min(halfSize))，与上游一致。
     /// </summary>
-    private SKImage? GetRimMask(int w, int h, float radius, float angle, float falloff, float alpha0)
+    private SKImage? GetRimMask(int w, int h, float radius, float angle, float falloff, float alpha0, bool ambient)
     {
         var key = (w, h, (int)MathF.Round(radius * 10f), (int)MathF.Round(angle * 100f),
-            (int)MathF.Round(falloff * 100f), (int)MathF.Round(alpha0 * 100f));
+            (int)MathF.Round(falloff * 100f), (int)MathF.Round(alpha0 * 100f), ambient);
         if (_rims.TryGetValue(key, out var cached))
         {
             return cached;
@@ -364,8 +395,13 @@ internal sealed class LegacyGlassRenderer : IDisposable
                         gy = MathF.Sign(cy) * (1f - pick);
                     }
 
-                    var d = MathF.Abs(gx * nx + gy * ny);
+                    var dSigned = gx * nx + gy * ny;
+                    var d = MathF.Abs(dSigned);
                     var intensity = falloff == 1f ? d : MathF.Pow(d, falloff);
+                    if (ambient && dSigned < 0f)
+                    {
+                        intensity = 0f;
+                    }
                     var a = (byte)Math.Clamp(intensity * maxA, 0, 255);
                     var o = x * 4;
                     row[o] = a;
@@ -396,14 +432,11 @@ internal sealed class LegacyGlassRenderer : IDisposable
             return;
         }
 
-        // 上游全部用法里折射量都不超过短边一半（按钮 24/48、底栏 24/64、放大镜 24/96），
-        // 保证边缘采样点不越过玻璃中线；40 DIP 课表行配 24 DIP 折射量会越界（24 > 40/2），
-        // 边缘像素采到玻璃另一侧，内容看起来整体偏移（Issue #1 Bug 6：Transparent/Adaptive
-        // 右偏几像素）。按同一上限收缩；折射带宽度和上游一致不再收缩。
-        // 与 GlassRenderer.DrawSingle 的 SkSL 路径同一套公式。
-        var shortSide = Math.Min(rect.Width, rect.Height);
+        // 严格对齐上游：折射量不设上限，原样代入。夹到短边一半是折射方向取负时用来
+        // 压 Bug6「内容右偏」的补丁，方向既已按上游恢复正向，夹取不再需要。
+        // 与 GlassRenderer.DrawSingle 的 SkSL 路径同一套取值。
         var refractionHeight = style.RefractionHeight;
-        var refractionAmount = Math.Min(style.RefractionAmount, shortSide * 0.5);
+        var refractionAmount = style.RefractionAmount;
 
         var range = (float)(Math.Abs(refractionAmount) * 2 + 4);
         var dispersion = style.ChromaticAberration ? 1f : 0f;
@@ -479,8 +512,11 @@ internal sealed class LegacyGlassRenderer : IDisposable
 
         foreach (var (factor, kr, kg, kb) in taps)
         {
+            // 位移图偏移量即采样点偏移（Skia DisplacementMap 约定：dst = src(x+dx, y+dy)），
+            // 直接传正的 refractionAmount 才与上游 coord + d*grad 一致——把边缘之外的画面
+            // 拉进玻璃，边角向外鼓起。取负会变成向内取样，边角出现反向凹弧。
             var map = GetDisplacement(pw, ph, (int)Math.Round(radius * scale),
-                (float)refractionHeight * scale, (float)(-refractionAmount) * scale,
+                (float)refractionHeight * scale, (float)refractionAmount * scale,
                 style.DepthEffect, range, dispersion, factor);
             if (map == null)
             {

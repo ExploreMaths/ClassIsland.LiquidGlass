@@ -134,6 +134,7 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
 
         try
         {
+            var swCapture = System.Diagnostics.Stopwatch.StartNew();
             // 钳制到虚拟屏幕内；越界带沿用旧做法，用边缘像素复制填充。
             var vsLeft = Win32.GetSystemMetrics(Win32.SmXVirtualScreen);
             var vsTop = Win32.GetSystemMetrics(Win32.SmYVirtualScreen);
@@ -173,7 +174,7 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
                 {
                     var info0 = new SKImageInfo(_width, _height, SKColorType.Bgra8888, SKAlphaType.Premul);
                     var img0 = SKImage.FromPixelCopy(info0, _bits, info0.RowBytes);
-                    LogFrameSample(screenRect, renderScaling);
+                    LogFrameSample(screenRect, renderScaling, swCapture.ElapsedMilliseconds);
                     return img0 == null ? null : new BackdropFrame(img0, screenRect, renderScaling);
                 }
 
@@ -198,7 +199,7 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
                         left - screenRect.Left, top - screenRect.Top, _width, _height);
                     var info1 = new SKImageInfo(fullW, fullH, SKColorType.Bgra8888, SKAlphaType.Premul);
                     var img1 = SKImage.FromPixelCopy(info1, full, info1.RowBytes);
-                    LogFrameSample(screenRect, renderScaling);
+                    LogFrameSample(screenRect, renderScaling, swCapture.ElapsedMilliseconds);
                     return img1 == null ? null : new BackdropFrame(img1, screenRect, renderScaling);
                 }
                 finally
@@ -553,7 +554,7 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
     }
 
     /// <summary>记录抓取区域的帧间变化（与旧源相同：2 秒节流、16×16 网格平均绝对差）。</summary>
-    private void LogFrameSample(SKRectI screenRect, float renderScaling)
+    private void LogFrameSample(SKRectI screenRect, float renderScaling, long captureMs)
     {
         if (_bits == IntPtr.Zero || _width <= 0 || _height <= 0)
         {
@@ -594,7 +595,7 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
 
             var mean = diff / (double)(FrameSampleSize * FrameSampleSize * 3);
             Array.Copy(_curSample, _prevSample, _curSample.Length);
-            Diagnostics.Log($"抓屏成功 屏幕=({screenRect.Left},{screenRect.Top}) {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}，渲染比例={renderScaling:F3}");
+            Diagnostics.Log($"抓屏成功 屏幕=({screenRect.Left},{screenRect.Top}) {screenRect.Width}×{screenRect.Height}，画面变化量 {mean:F1}，抓屏耗时 {captureMs}ms，渲染比例={renderScaling:F3}");
         }
         catch (Exception ex)
         {

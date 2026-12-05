@@ -27,7 +27,8 @@ public class GlassSettings : INotifyPropertyChanged
     private double _blurRadius = 0;
     private double _saturation = 1.0;
     private double _surfaceOpacity = 0.0;
-    private double _highlightOpacity = 0.5;
+    private double _highlightOpacity = 1.0;
+    private string _highlightStyle = "default";
     private double _innerShadowOpacity = 0.0;
     private double _shadowRadius = 24;
     private double _wobbleStrength = 1;
@@ -39,6 +40,7 @@ public class GlassSettings : INotifyPropertyChanged
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
     private bool _edgeChromatic = true;
+    private bool _edgeRefraction = true;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -141,12 +143,36 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _surfaceOpacity, value);
     }
 
-    /// <summary>边光不透明度。</summary>
+    /// <summary>
+    /// 边光强度，语义等同上游 Highlight.alpha：1 为上游默认值。
+    /// 上游高光着色器里的 color 不透明度会被 copy(alpha = 1f) 覆盖，真正起作用的是
+    /// 图层整体 alpha，因此这里不再重复乘一次 0.5。
+    /// </summary>
     public double HighlightOpacity
     {
         get => _highlightOpacity;
         set => Set(ref _highlightOpacity, value);
     }
+
+    /// <summary>
+    /// 边光样式，对应上游 HighlightStyle：default = Default（45° 方向边光），
+    /// ambient = Ambient（沿边缘均匀的环境光），plain = Plain（纯色描边）。
+    /// </summary>
+    public string HighlightStyle
+    {
+        get => _highlightStyle;
+        set => Set(ref _highlightStyle, NormalizeHighlightStyle(value));
+    }
+
+    /// <summary>当前生效的边光样式（预设不区分样式，直接取用户选择）。</summary>
+    public string ActiveHighlightStyle => _highlightStyle;
+
+    private static string NormalizeHighlightStyle(string? value) => value switch
+    {
+        "ambient" => "ambient",
+        "plain" => "plain",
+        _ => "default"
+    };
 
     /// <summary>内阴影不透明度。</summary>
     public double InnerShadowOpacity
@@ -224,18 +250,25 @@ public class GlassSettings : INotifyPropertyChanged
         }
     }
 
-    /// <summary>透镜系预设的边缘反射（上游 Magnifier 式透镜边缘）。仅 Transparent / Adaptive 生效。</summary>
+    /// <summary>透镜系预设的边缘反射（向心深度分量）。仅 Transparent / Adaptive 生效。</summary>
     public bool EdgeReflection
     {
         get => _edgeReflection;
         set => Set(ref _edgeReflection, value);
     }
 
-    /// <summary>边缘反射开启时的彩色边缘（色散）。仅 Transparent / Adaptive 生效。</summary>
+    /// <summary>边缘的彩色色散。仅在边缘折射或反射任一开启时生效。</summary>
     public bool EdgeChromatic
     {
         get => _edgeChromatic;
         set => Set(ref _edgeChromatic, value);
+    }
+
+    /// <summary>透镜系预设的边缘折射（光线弯折）。仅 Transparent / Adaptive 生效。</summary>
+    public bool EdgeRefraction
+    {
+        get => _edgeRefraction;
+        set => Set(ref _edgeRefraction, value);
     }
 
     /// <summary>是否使用自定义参数。</summary>
@@ -243,10 +276,14 @@ public class GlassSettings : INotifyPropertyChanged
     public bool IsCustomPreset => ActivePreset == null;
 
     // 下列 Active* 属性为渲染实际读取的值：优先取预设，否则回落到用户自定义字段。
+    // 透镜系预设（Transparent / Adaptive）下「边缘折射」「边缘反射」分别独立控制
+    // 基础折射与向心反射分量（用户要求分开，2026-12-05）。
     [JsonIgnore]
-    public double ActiveRefractionHeight => ActivePreset?.RefractionHeight ?? _refractionHeight;
+    public double ActiveRefractionHeight =>
+        IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionHeight ?? _refractionHeight);
     [JsonIgnore]
-    public double ActiveRefractionAmount => ActivePreset?.RefractionAmount ?? _refractionAmount;
+    public double ActiveRefractionAmount =>
+        IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionAmount ?? _refractionAmount);
     [JsonIgnore]
     public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
     [JsonIgnore]
@@ -261,10 +298,12 @@ public class GlassSettings : INotifyPropertyChanged
     public double ActiveShadowRadius => ActivePreset?.ShadowRadius ?? _shadowRadius;
     [JsonIgnore]
     public bool ActiveDepthEffect =>
-        IsLensPreset ? _edgeReflection : (ActivePreset?.DepthEffect ?? _depthEffect);
+        IsLensPreset ? (_edgeRefraction && _edgeReflection) : (ActivePreset?.DepthEffect ?? _depthEffect);
     [JsonIgnore]
     public bool ActiveChromaticAberration =>
-        IsLensPreset ? (_edgeReflection && _edgeChromatic) : (ActivePreset?.ChromaticAberration ?? _chromaticAberration);
+        IsLensPreset
+            ? (_edgeRefraction && _edgeChromatic)
+            : (ActivePreset?.ChromaticAberration ?? _chromaticAberration);
     [JsonIgnore]
     public bool ActiveAdaptiveForeground => ActivePreset?.AdaptiveForeground ?? _adaptiveForeground;
 

@@ -65,18 +65,24 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE790", presetBox);
+        var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE81E", presetBox);
         panel.Children.Add(presetRow);
 
-        // 透镜系预设（Transparent / Adaptive）专属：边缘反射开关，开启后再露出「边缘彩色」。
-        var edgeReflectionRow = ToggleRow("开启边缘反射",
-            "玻璃边缘的 Magnifier 式透镜反射（凸起厚度感）。关闭后边缘只做纯折射。仅 Transparent / Adaptive 预设生效。",
-            "\uE7B3",
+        // 透镜系预设（Transparent / Adaptive）专属：折射为总开关；折射开启后出现
+        // 「边缘反射」（深度分量依附于折射位移）与「边缘彩色」（色散采样折射位移）。
+        var edgeRefractionRow = ToggleRow("边缘折射",
+            "玻璃边缘的光线弯折（背景在边缘向内偏移）。关闭后边缘完全直通。仅 Transparent / Adaptive 预设生效。",
+            "\uE9D9",
+            v => _settings.EdgeRefraction = v, _settings.EdgeRefraction);
+        var edgeReflectionRow = ToggleRow("边缘反射",
+            "在折射上叠加向心深度分量（凸起厚度感、高光聚集）。仅在「边缘折射」开启时生效。",
+            "\uE793",
             v => _settings.EdgeReflection = v, _settings.EdgeReflection);
         var edgeChromaticRow = ToggleRow("边缘彩色",
-            "在边缘反射上叠加色散（彩虹纹）。仅在「开启边缘反射」打开时生效。",
-            "\uE7B3",
+            "在边缘折射上叠加色散彩虹纹。仅在「边缘折射」开启时生效。",
+            "\uF4A5",
             v => _settings.EdgeChromatic = v, _settings.EdgeChromatic);
+        panel.Children.Add(edgeRefractionRow);
         panel.Children.Add(edgeReflectionRow);
         panel.Children.Add(edgeChromaticRow);
 
@@ -88,8 +94,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
             customSection.IsVisible = _settings.Preset == GlassPresets.Custom;
             var lens = _settings.IsLensPreset;
-            edgeReflectionRow.IsVisible = lens;
-            edgeChromaticRow.IsVisible = lens && _settings.EdgeReflection;
+            edgeRefractionRow.IsVisible = lens;
+            edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;
+            edgeChromaticRow.IsVisible = lens && _settings.EdgeRefraction;
         }
 
         presetBox.SelectionChanged += (_, _) =>
@@ -104,10 +111,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             SyncPresetUi();
         };
 
-        // 「边缘反射」开关变化时联动「边缘彩色」的可见性（预设变化走上面的 SelectionChanged）
+        // 「边缘折射/反射」开关变化时联动「边缘彩色」的可见性（预设变化走上面的 SelectionChanged）
         _settings.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(GlassSettings.EdgeReflection))
+            if (e.PropertyName is nameof(GlassSettings.EdgeReflection) or nameof(GlassSettings.EdgeRefraction))
             {
                 SyncPresetUi();
             }
@@ -118,14 +125,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         panel.Children.Add(Row("背景来源",
             "指定玻璃层下方的背景内容。选择「自动」时优先截取桌面画面，截取不可用时回退至当前壁纸。",
-            "\uE771",
+            "\uE93C",
             Choice(new[] { "auto", "live", "wallpaper", "none" },
                 new[] { "自动", "实时桌面", "壁纸", "程序化色场" },
                 v => _settings.BackdropMode = v, _settings.BackdropMode)));
 
         panel.Children.Add(Row("刷新率",
             "玻璃层的刷新频率（帧/秒），巡检与实时背景抓取均依此执行。默认 60，与桌面同步；降低该值可减少 CPU 占用。",
-            "\uE9D9",
+            "\uE895",
             SliderRow(5, 60, 1, v => _settings.CaptureFrameRate = (int)Math.Round(v), _settings.CaptureFrameRate)));
 
         // ── 行为 ────────────────────────────────────────────────
@@ -133,17 +140,17 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         panel.Children.Add(ToggleRow("截屏时排除本窗口",
             "开启后系统截图/截图工具/PrintScreen 截不到主界面窗口；关闭则正常截到。玻璃自身的实时抓屏走 Magnification 按窗口过滤，永远抓不到岛，与此开关互不影响。",
-            "\uE8B3",
+            "\uE722",
             v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
 
         panel.Children.Add(ToggleRow("透明化主界面行背景",
             "由插件直接清除主界面行的底色，无需依赖主题包即可呈现玻璃效果。",
-            "\uE790",
+            "\uE7B8",
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
         panel.Children.Add(Row("诊断日志",
             "记录窗口排除的校验结果、抓取失败原因与背景变化量。实时桌面显示异常时，请附上该文件以便定位。",
-            "\uE7BA",
+            "\uEA37",
             LogButton()));
 
         Content = new ScrollViewer
@@ -190,7 +197,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             SliderRow(0.8, 2.5, 0.05, v => _settings.Saturation = v, _settings.Saturation)));
         expander.Items.Add(Item("表面着色", "在玻璃层内叠加一层白色，用于提升文字可读性。",
             SliderRow(0, 1, 0.01, v => _settings.SurfaceOpacity = v, _settings.SurfaceOpacity)));
-        expander.Items.Add(Item("边光不透明度", "沿 45° 方向的高光强度。",
+        expander.Items.Add(Item("边光样式", "对应上游 HighlightStyle：方向边光为 45° 对称高光，环境光沿边缘均匀发亮，纯色边光不带光照。",
+            Choice(new[] { "default", "ambient", "plain" }, new[] { "方向边光", "环境光", "纯色边光" },
+                v => _settings.HighlightStyle = v, _settings.HighlightStyle)));
+        expander.Items.Add(Item("边光强度", "沿 45° 方向的高光强度，等同上游 Highlight.alpha，1 为上游默认值。",
             SliderRow(0, 1, 0.01, v => _settings.HighlightOpacity = v, _settings.HighlightOpacity)));
         expander.Items.Add(Item("内阴影不透明度", "玻璃内侧暗边的强度，用于强化磨砂质感。",
             SliderRow(0, 0.6, 0.01, v => _settings.InnerShadowOpacity = v, _settings.InnerShadowOpacity)));

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading;
 using ClassIsland.LiquidGlass.Backdrop;
@@ -53,6 +54,13 @@ internal sealed class GpuBakeEngine
     {
         IntPtr hwnd = IntPtr.Zero, hdc = IntPtr.Zero, hglrc = IntPtr.Zero;
         GRContext? gr = null;
+        // 复用同一张 GPU 渲染目标与回读位图：每帧新建 3.9MB 纹理与位图会让驱动反复
+        // 分配/回收，是烘焙耗时抖动（峰值 40ms 以上）的主要来源。尺寸变化才重建。
+        SKSurface? rtSurface = null;
+        SKImageInfo rtInfo = default;
+        SKBitmap? rtBitmap = null;
+        // 逐帧耗时汇总：单次日志会淹没在噪声里，累计 60 次打一条分位数便于横向比较。
+        var bakeTimings = new List<long>(64);
         try
         {
             var wc = new WNDCLASS { lpszClassName = "LiquidGlassGpuBake", lpfnWndProc = DefWndProc };
@@ -124,8 +132,21 @@ internal sealed class GpuBakeEngine
                 var swDraw = System.Diagnostics.Stopwatch.StartNew();
                 try
                 {
-                    using var surface = SKSurface.Create(gr, false, req.Info);
-                    if (surface != null)
+                    if (rtSurface == null || rtInfo.Width != req.Info.Width || rtInfo.Height != req.Info.Height)
+                    {
+                        rtSurface?.Dispose();
+                        rtSurface = SKSurface.Create(gr, false, req.Info);
+                        rtInfo = req.Info;
+                    }
+
+                    if (rtBitmap == null || rtBitmap.Width != req.Info.Width || rtBitmap.Height != req.Info.Height)
+                    {
+                        rtBitmap?.Dispose();
+                        rtBitmap = new SKBitmap(req.Info);
+                    }
+
+                    var surface = rtSurface;
+                    if (surface != null && rtBitmap != null)
                     {
                         var canvas = surface.Canvas;
                         canvas.Clear(SKColors.Transparent);
@@ -137,15 +158,25 @@ internal sealed class GpuBakeEngine
                         gr.Flush();
                         var drawMs = swDraw.ElapsedMilliseconds;
                         swDraw.Restart();
-                        // 回读成 CPU 位图：主窗口是软件渲染，GPU 纹理贴不上屏，
-                        // 回读 4MB 约 2~3ms，仍比纯 CPU 烘焙快一倍以上。
-                        var raster = new SKBitmap(req.Info);
+                        // 回读成 CPU 位图：主窗口是软件渲染，GPU 纹理贴不上屏。
+                        // 复用同一块位图，避免每帧再分配 3.9MB。
+                        var raster = rtBitmap!;
                         if (surface.ReadPixels(req.Info, raster.GetPixels(), req.Info.RowBytes, 0, 0))
                         {
                             image = SKImage.FromBitmap(raster);
                         }
                         LogOnce($"GPU烘焙计时：绘制={drawMs}ms 回读={swDraw.ElapsedMilliseconds}ms " +
                                 $"{req.Info.Width}×{req.Info.Height}");
+
+                        bakeTimings.Add(drawMs + swDraw.ElapsedMilliseconds);
+                        if (bakeTimings.Count >= 60)
+                        {
+                            var arr = bakeTimings.ToArray();
+                            Array.Sort(arr);
+                            Diagnostics.Log($"GPU烘焙统计（{arr.Length}次）：p50={arr[arr.Length / 2]}ms " +
+                                            $"p90={arr[arr.Length * 9 / 10]}ms max={arr[arr.Length - 1]}ms");
+                            bakeTimings.Clear();
+                        }
                     }
                 }
                 catch (Exception ex)
@@ -162,6 +193,9 @@ internal sealed class GpuBakeEngine
         }
         finally
         {
+            rtSurface?.Dispose();
+            rtBitmap?.Dispose();
+
             if (hglrc != IntPtr.Zero)
             {
                 wglMakeCurrent(IntPtr.Zero, IntPtr.Zero);

@@ -1,0 +1,23 @@
+uniform float2 size;
+uniform float4 cornerRadii;
+uniform float angle;
+uniform float falloff;
+uniform float opacity;
+
+//{{SDF}}
+
+// 上游 AmbientHighlightShaderString 的逐行移植：沿 45° 方向只取正半边
+// （step(0, d)），整圈边缘均匀发亮，用于替代方向感很强的默认边光。
+half4 main(float2 coord) {
+    float2 halfSize = size * 0.5;
+    float2 centeredCoord = coord - halfSize;
+    float radius = radiusAt(centeredCoord, cornerRadii);
+
+    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+    float2 grad = gradSdRoundedRect(centeredCoord, halfSize, gradRadius);
+    float2 normal = float2(cos(angle), sin(angle));
+    float d = dot(grad, normal);
+    float intensity = pow(abs(d), falloff);
+    float t = step(0.0, d);
+    return half4(t, t, t, 1.0) * (intensity * opacity);
+}

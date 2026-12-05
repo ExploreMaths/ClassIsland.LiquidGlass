@@ -23,6 +23,9 @@ internal static class GlassShaders
     /// <summary>边光（含晃动高光扫过）。</summary>
     public static string Highlight { get; } = Compose("highlight.sksl");
 
+    /// <summary>环境光（上游 HighlightStyle.Ambient 的逐行移植）。</summary>
+    public static string Ambient { get; } = Compose("ambient.sksl");
+
     private static string Compose(string fileName)
     {
         var sdf = ReadShader("rounded-rect-sdf.sksl").TrimEnd();

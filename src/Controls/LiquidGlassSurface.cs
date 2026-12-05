@@ -75,6 +75,8 @@ public sealed class LiquidGlassSurface : Control
     // 宿主切换前景色时不会带着它们走，这里单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
     private DateTime _lastTextSync;
+    // 上一次文本跟色时用的档位：档位一变就立刻重刷，不再等 2 秒节流（用户实测文字变色明显慢于画面）。
+    private double _lastTextSyncGray = -1;
     private double _appliedGray = -1;
     private object? _originalForeground;
     private object? _originalForegroundEnabled;
@@ -116,6 +118,10 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _lastTick;
     private DateTime _lastTickErrorLog;
     private DateTime _lastCapture = DateTime.MinValue;
+    // 端到端计时：最近一次抓屏发起时刻（TickCount64）、该帧对应的发起时刻，以及日志节流点。
+    private long _captureStartMs;
+    private long _frameStartMs;
+    private long _lastE2eLogMs;
     // 异步抓屏：在途标记 + 几何串号（几何变化时递增，让旧几何的在途抓帧落地时作废）
     private bool _captureInFlight;
     private int _captureSerial;
@@ -134,6 +140,7 @@ public sealed class LiquidGlassSurface : Control
 
     private static System.Reflection.PropertyInfo? _notificationPlayingProp;
     private static object? _notificationHost;
+    private static bool _notifProbeLogged;
 
     private readonly List<IDisposable> _retiredFrames = new();
 
@@ -871,7 +878,7 @@ public sealed class LiquidGlassSurface : Control
     {
         try
         {
-            if (_notificationHost == null || _notificationPlayingProp == null)
+            if (_notificationHost == null)
             {
                 var host = ClassIsland.Shared.IAppHost.Host;
                 if (host == null)
@@ -879,12 +886,17 @@ public sealed class LiquidGlassSurface : Control
                     return false;
                 }
 
-                var hostType = AppDomain.CurrentDomain.GetAssemblies()
+                // 关键：提醒服务在 DI 里是按接口注册的
+                // （AddSingleton<INotificationHostService, NotificationHostService>），
+                // 拿实现类型去 GetService 永远是 null。之前就是这样：_notificationHost 一直为空、
+                // 属性缓存却被填上，之后每次 GetValue(null) 抛 TargetException 被吞掉，
+                // IsNotificationsPlaying 恒为 false —— 提醒期间文本照样被自适应刷色。
+                var serviceType = AppDomain.CurrentDomain.GetAssemblies()
                     .Select(a =>
                     {
                         try
                         {
-                            return a.GetType("ClassIsland.Services.NotificationHostService");
+                            return a.GetType("ClassIsland.Core.Abstractions.Services.INotificationHostService");
                         }
                         catch
                         {
@@ -892,13 +904,52 @@ public sealed class LiquidGlassSurface : Control
                         }
                     })
                     .FirstOrDefault(t => t != null);
-                if (hostType == null)
+
+                var services = host.Services;
+                object? svc = null;
+                if (serviceType != null && services != null)
+                {
+                    svc = services.GetService(serviceType);
+                }
+
+                if (!_notifProbeLogged)
+                {
+                    _notifProbeLogged = true;
+                    var registered = "无法枚举";
+                    try
+                    {
+                        var f = services?.GetType().GetField("_realizedServices",
+                                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                                ?? services?.GetType().GetField("_services",
+                                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        if (f?.GetValue(services) is System.Collections.IDictionary dict)
+                        {
+                            var names = new List<string>();
+                            foreach (var k in dict.Keys)
+                            {
+                                names.Add(k is Type ty ? ty.FullName ?? ty.Name : k?.ToString() ?? "?");
+                            }
+
+                            registered = string.Join(" | ", names.Take(60));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        registered = "枚举异常 " + ex.GetType().Name;
+                    }
+
+                    Diagnostics.Log($"提醒探测：svcType={serviceType?.FullName ?? "未找到"} svc={(svc != null)} " +
+                                    $"services={services?.GetType().FullName ?? "null"} 已注册=[{registered}]");
+                }
+
+                if (svc == null)
                 {
                     return false;
                 }
 
-                _notificationHost = host.Services.GetService(hostType);
-                _notificationPlayingProp = hostType.GetProperty("IsNotificationsPlaying");
+                _notificationHost = svc;
+                _notificationPlayingProp = serviceType?.GetProperty("IsNotificationsPlaying")
+                                           ?? svc.GetType().GetProperty("IsNotificationsPlaying");
             }
 
             return _notificationPlayingProp?.GetValue(_notificationHost) is true;
@@ -1038,12 +1089,22 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var now = DateTime.UtcNow;
-        if ((now - _lastTextSync).TotalSeconds < 2)
+        // 档位切换（黑↔白）必须立刻跟：之前统一 2 秒节流，背景明暗一跳，
+        // 玻璃画面当帧就换了，文字却要等到下一次节流点，最多滞后 2 秒。
+        // 现在只在档位没变时走低频兜底（覆盖新出现的文本块、样式重建）。
+        var grayChanged = Math.Abs(_appliedGray - _lastTextSyncGray) > 0.001;
+        if (!grayChanged && (now - _lastTextSync).TotalSeconds < 1)
         {
             return;
         }
 
         _lastTextSync = now;
+        _lastTextSyncGray = _appliedGray;
+
+        if (grayChanged)
+        {
+            Diagnostics.Log($"文本跟色（档位切换）灰度={_appliedGray:0.000}");
+        }
 
         var top = TopLevel.GetTopLevel(this);
         if (top == null)
@@ -1215,6 +1276,7 @@ public sealed class LiquidGlassSurface : Control
         var origin = _surfaceOrigin;
         var style = BuildStyle();
         var version = _dirtyVersion;
+        var frameStartMs = _frameStartMs;
 
         _bakeInFlight = true;
         Task.Run(() =>
@@ -1293,7 +1355,23 @@ public sealed class LiquidGlassSurface : Control
                     RequestBake(renderScale);
                 }
 
-                InvalidateVisual();
+                // 烘焙完成到「本帧能画上新图」之间不再干等半拍：把重绘排进下一帧的
+                // 渲染回调，InvalidateVisual 必然赶在该帧合成之前，不会被随机相位甩到再下一帧。
+                var top = TopLevel.GetTopLevel(this);
+                if (top != null)
+                {
+                    top.RequestAnimationFrame(_ => InvalidateVisual());
+                }
+                else
+                {
+                    InvalidateVisual();
+                }
+
+                if (frameStartMs > 0 && Environment.TickCount64 - _lastE2eLogMs > 1000)
+                {
+                    _lastE2eLogMs = Environment.TickCount64;
+                    Diagnostics.Log($"端到端 抓屏开始→可上屏 {Environment.TickCount64 - frameStartMs}ms");
+                }
             });
         });
     }
@@ -1372,6 +1450,12 @@ public sealed class LiquidGlassSurface : Control
         }
         _style.SurfaceOpacity = _settings.ActiveSurfaceOpacity;
         _style.HighlightOpacity = _settings.ActiveHighlightOpacity;
+        _style.HighlightStyle = _settings.ActiveHighlightStyle switch
+        {
+            "ambient" => GlassHighlightStyle.Ambient,
+            "plain" => GlassHighlightStyle.Plain,
+            _ => GlassHighlightStyle.Directional
+        };
         _style.InnerShadowOpacity = _settings.ActiveInnerShadowOpacity;
         _style.DepthEffect = _settings.ActiveDepthEffect;
         _style.ChromaticAberration = _settings.ActiveChromaticAberration;
@@ -1524,6 +1608,7 @@ public sealed class LiquidGlassSurface : Control
             var serial = _captureSerial;
             var originSnap = new SKPointI(origin.X, origin.Y);
             _captureInFlight = true;
+            _captureStartMs = Environment.TickCount64;
             Task.Run(() =>
             {
                 BackdropFrame? frame = null;
@@ -1583,7 +1668,11 @@ public sealed class LiquidGlassSurface : Control
             // 例外：采样原点或屏幕缩放变了（窗口平移、跨显示器），或抓取矩形变了（玻璃行并集
             // 整体平移）。原点和矩形决定背景贴在玻璃的哪个位置，此时即使像素相同也必须换帧，
             // 否则玻璃里的画面会与窗口错开。
-            if (_frame != null && !FrameDiffers(_frame, frame, sampleRegions))
+            // 另一个例外：还没有任何烘焙结果（_baked == null）。启动首帧常常正赶上「窗口位置
+            // 跳变、保持旧图」，直启烘焙被 _movedRetire 拦下；此后桌面静止，帧内容一直相同，
+            // 若继续走下面的「相同就返回」，就永远烘不出第一张图，玻璃整层空白，直到桌面上
+            // 恰有任何一个像素变化才突然出现（用户实测启动后要等很久才显示）。
+            if (_baked != null && _frame != null && !FrameDiffers(_frame, frame, sampleRegions))
             {
                 var moved = _surfaceOrigin.X != origin.X
                             || _surfaceOrigin.Y != origin.Y
@@ -1624,6 +1713,7 @@ public sealed class LiquidGlassSurface : Control
                 }
             }
             _frame = frame;
+            _frameStartMs = _captureStartMs;
 
             // 换帧立即生效：亮度、脏标记（MarkDirty 内含 InvalidateVisual）。
             UpdateLuminance();
