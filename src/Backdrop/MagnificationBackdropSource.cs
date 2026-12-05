@@ -265,9 +265,10 @@ internal sealed class MagnificationBackdropSource : IBackdropSource
             var identity = MagNative.MagTransform.Identity;
             MagNative.MagSetWindowTransform(_magHwnd, ref identity);
 
-            // 抓帧内容不含鼠标：玻璃是「穿透看桌面」，光标出现在玻璃里会随烘焙滞留，
-            // 视觉上像玻璃里卡了一个指针残影。
-            MagNative.MagShowSystemCursor(false);
+            // 注意：绝不能调 MagShowSystemCursor(false)——它会把整个系统的光标隐藏，
+            // 而且状态有粘性（1.3.25 实测事故）。这里显式调 true 兜底，
+            // 把任何遗留的隐藏状态掰回显示；缩放回调的位图本身就不含光标。
+            MagNative.MagShowSystemCursor(true);
             if (MagNative.MagSetImageScalingCallback(_magHwnd, _callback) == null)
             {
                 _initError = "MagSetImageScalingCallback 不可用（需要 Win10 1607+）";

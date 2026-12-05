@@ -19,6 +19,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
 {
     private readonly Dictionary<(int W, int H, int R, int Ht, int A, int Dp, int Rg, int D, int F), SKImage> _maps = new();
     private readonly Dictionary<(int W, int H, int R, int A, int F, int O), SKImage> _rims = new();
+    private readonly Dictionary<(int W, int H, int R, int Sr), ShadowImage> _shadowCache = new();
 
     public string? ShaderError => null;
 
@@ -48,18 +49,24 @@ internal sealed class LegacyGlassRenderer : IDisposable
         var h = (float)rect.Height;
         var radius = (float)Math.Min(rect.Radius, Math.Min(w, h) / 2);
         var rrect = new SKRoundRect(new SKRect(0, 0, w, h), radius);
+        var prof = Environment.GetEnvironmentVariable("LG_PERF") == "1"
+            ? System.Diagnostics.Stopwatch.StartNew()
+            : null;
+        long tShadow = 0, tRefract = 0, tSurface = 0, tHighlight = 0, tInner = 0;
 
         // 1. 投影：上游 ShadowModifier —— 填充形状 → 反向偏移处 Clear → 整层 BlurEffect(radius)
         if (style.ShadowRadius > 0.1)
         {
             DrawShadow(canvas, w, h, radius, scale, style);
         }
+        if (prof != null) { tShadow = prof.ElapsedMilliseconds; prof.Restart(); }
 
         // 2. 折射 + 色散
         if (frame != null && style.RefractionHeight > 0.5)
         {
             DrawRefraction(canvas, rect, frame, scale, surfaceOrigin, style, radius);
         }
+        if (prof != null) { tRefract = prof.ElapsedMilliseconds; prof.Restart(); }
 
         // 3. 表面着色（透明模式下不画）
         if (style.SurfaceOpacity > 0.001)
@@ -71,23 +78,46 @@ internal sealed class LegacyGlassRenderer : IDisposable
             };
             canvas.DrawRoundRect(rrect, paint);
         }
+        if (prof != null) { tSurface = prof.ElapsedMilliseconds; prof.Restart(); }
 
         // 4. 边光：上游 DefaultHighlightShader（SDF 方向项）当作 Stroke 画笔
         if (style.HighlightOpacity > 0.001)
         {
             DrawHighlight(canvas, w, h, radius, scale, style);
         }
+        if (prof != null) { tHighlight = prof.ElapsedMilliseconds; prof.Restart(); }
 
         // 5. 内阴影：上游 InnerShadowModifier（填充 → 偏移 Clear → 整层模糊 → 裁回形状）
         if (style.InnerShadowOpacity > 0.001)
         {
             DrawInnerShadow(canvas, w, h, radius, scale, style);
         }
+        if (prof != null)
+        {
+            tInner = prof.ElapsedMilliseconds;
+            ProfLog($"[分段] {w:F0}×{h:F0} 影={tShadow} 折射={tRefract} 面={tSurface} 光={tHighlight} 内影={tInner}");
+        }
+    }
+
+    private static long _profLast;
+
+    private static void ProfLog(string message)
+    {
+        var now = Environment.TickCount64;
+        if (now - _profLast < 3000)
+        {
+            return;
+        }
+
+        _profLast = now;
+        Diagnostics.Log(message);
     }
 
     /// <summary>
     /// 上游 ShadowModifier：离屏画形状（黑 10%）→ 反向偏移 Clear → 整层按 radius 模糊。
     /// Shadow.radius 默认 24dp，offset = (0, radius/6)，color = black 0.1。
+    /// 输出只取决于几何与材质参数（与背景帧无关），按 key 缓存成最终模糊好的图：
+    /// 否则 sigma≈58 的大模糊会在每次烘焙的快照阶段重算，是烘焙的大头之一。
     /// </summary>
     private void DrawShadow(SKCanvas canvas, float w, float h, float radius, float scale, GlassStyle style)
     {
@@ -95,24 +125,59 @@ internal sealed class LegacyGlassRenderer : IDisposable
         var oy = rp / 6f;
         var pw = w * scale;
         var ph = h * scale;
-        var iw = (int)Math.Ceiling(pw + rp * 4f);
-        var ih = (int)Math.Ceiling(ph + rp * 4f + Math.Abs(oy));
+        var key = ((int)Math.Round(pw), (int)Math.Round(ph), (int)Math.Round(radius * scale),
+            (int)Math.Round(rp * 10f));
+        if (!_shadowCache.TryGetValue(key, out var cached))
+        {
+            cached = BakeShadow(pw, ph, radius * scale, rp, oy);
+            if (cached != null)
+            {
+                _shadowCache[key] = cached;
+            }
+        }
 
-        using var surface = SKSurface.Create(new SKImageInfo(iw, ih, SKColorType.Rgba8888, SKAlphaType.Premul));
-        if (surface == null)
+        if (cached == null)
         {
             return;
         }
 
+        canvas.Save();
+        canvas.Scale(1f / scale);
+        canvas.DrawImage(cached, -rp * 2f - cached.Margin, -rp * 2f - cached.Margin);
+        canvas.Restore();
+    }
+
+    private sealed class ShadowImage : IDisposable
+    {
+        public required SKImage Img;
+        public int Margin;
+        public void Dispose() => Img.Dispose();
+        public static implicit operator SKImage(ShadowImage s) => s.Img;
+    }
+
+    /// <summary>把投影（含 3σ 模糊外延）一次性烘成位图。</summary>
+    private static ShadowImage? BakeShadow(float pw, float ph, float rps, float rp, float oy)
+    {
+        var iw = (int)Math.Ceiling(pw + rp * 4f);
+        var ih = (int)Math.Ceiling(ph + rp * 4f + Math.Abs(oy));
+        var margin = (int)Math.Ceiling(rp * 3f) + 2;
+
+        using var surface = SKSurface.Create(new SKImageInfo(iw + margin * 2, ih + margin * 2,
+            SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (surface == null)
+        {
+            return null;
+        }
+
         var c = surface.Canvas;
-        c.Translate(rp * 2f, rp * 2f + oy);
+        c.Translate(margin + rp * 2f, margin + rp * 2f + oy);
         using (var fill = new SKPaint
                {
                    IsAntialias = true,
                    Color = new SKColor(0, 0, 0, (byte)Math.Clamp(0.1 * 255, 0, 255))
                })
         {
-            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), radius * scale), fill);
+            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rps), fill);
         }
 
         c.Translate(0, -oy);
@@ -123,19 +188,29 @@ internal sealed class LegacyGlassRenderer : IDisposable
                    BlendMode = SKBlendMode.Clear
                })
         {
-            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), radius * scale), clear);
+            c.DrawRoundRect(new SKRoundRect(new SKRect(0, 0, pw, ph), rps), clear);
         }
 
-        using var layer = surface.Snapshot();
-        canvas.Save();
-        canvas.Scale(1f / scale);
-        using var paint = new SKPaint
+        // 同一块离屏面上直接做模糊（等价于原来的 DrawImage+ImageFilter，只是挪进缓存烘焙里）
+        using var blurred = SKSurface.Create(new SKImageInfo(iw + margin * 2, ih + margin * 2,
+            SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (blurred == null)
         {
-            IsAntialias = true,
-            ImageFilter = SKImageFilter.CreateBlur(Math.Max(0.5f, rp), Math.Max(0.5f, rp))
-        };
-        canvas.DrawImage(layer, -rp * 2f, -rp * 2f, paint);
-        canvas.Restore();
+            return null;
+        }
+
+        using (var layer = surface.Snapshot())
+        using (var paint = new SKPaint
+               {
+                   IsAntialias = true,
+                   ImageFilter = SKImageFilter.CreateBlur(Math.Max(0.5f, rp), Math.Max(0.5f, rp))
+               })
+        {
+            blurred.Canvas.DrawImage(layer, 0, 0, paint);
+        }
+
+        var img = blurred.Snapshot();
+        return img == null ? null : new ShadowImage { Img = img, Margin = margin };
     }
 
     /// <summary>
@@ -416,16 +491,33 @@ internal sealed class LegacyGlassRenderer : IDisposable
 
             using var tapMap = SKImageFilter.CreateImage(map,
                 SKRect.Create(0, 0, pw, ph), SKRect.Create(0, 0, pw, ph), SKFilterQuality.None);
-            var source = kr >= 1f && kg >= 1f && kb >= 1f ? crop : MaskChannel(crop, kr, kg, kb, cw, ch);
             // 目标矩形是 (x, y, 宽, 高)：把带边距的裁剪图贴到 (-pad,-pad)，宽高必须仍是 cw/ch。
-            // 之前误写成宽 cw-pad、高 ch-pad（当成了 right/bottom），模糊背景被整体压缩
+            // 之前误写成宽 cw-pad、高 ch-pd（right/bottom 误用），模糊背景被整体压缩
             // (cw-pad)/cw，锚在左上角——玻璃里的背景随模糊量向左上偏（Issue #1 背景偏移），
             // 且偏移量正比于 sigma：模糊越大偏得越多。
-            using var content = SKImageFilter.CreateImage(source,
+            using var content = SKImageFilter.CreateImage(crop,
                 SKRect.Create(0, 0, cw, ch), SKRect.Create(-pad, -pad, cw, ch),
                 SKFilterQuality.None);
+            // 通道遮罩不再每 tap 预渲染一张离屏图（6 张/行/帧），改成滤镜链里挂等价
+            // 对角颜色矩阵（与 MaskChannel 同一矩阵），由 Skia 在位移采样时一次算完。
+            SKImageFilter masked = content;
+            SKImageFilter? maskFilter = null;
+            if (!(kr >= 1f && kg >= 1f && kb >= 1f))
+            {
+                using var colorFilter = SKColorFilter.CreateColorMatrix(new[]
+                {
+                    kr, 0, 0, 0, 0,
+                    0, kg, 0, 0, 0,
+                    0, 0, kb, 0, 0,
+                    0, 0, 0, 1, 0
+                });
+                maskFilter = SKImageFilter.CreateColorFilter(colorFilter);
+                masked = SKImageFilter.CreateCompose(maskFilter, content);
+            }
+
+            using var composedMask = ReferenceEquals(masked, content) ? null : masked;
             using var displaced = SKImageFilter.CreateDisplacementMapEffect(
-                SKColorChannel.R, SKColorChannel.G, 2f * range, tapMap, content);
+                SKColorChannel.R, SKColorChannel.G, 2f * range, tapMap, masked);
             using var paint = new SKPaint
             {
                 ImageFilter = displaced,
@@ -433,10 +525,6 @@ internal sealed class LegacyGlassRenderer : IDisposable
                 BlendMode = SKBlendMode.Plus
             };
             layer.Canvas.DrawRect(new SKRect(0, 0, pw, ph), paint);
-            if (!ReferenceEquals(source, crop))
-            {
-                source.Dispose();
-            }
         }
 
         using var composed = layer.Snapshot();
@@ -654,5 +742,11 @@ internal sealed class LegacyGlassRenderer : IDisposable
         }
 
         _rims.Clear();
+        foreach (var item in _shadowCache.Values)
+        {
+            item.Dispose();
+        }
+
+        _shadowCache.Clear();
     }
 }

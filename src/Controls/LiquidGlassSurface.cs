@@ -7,6 +7,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Rendering.Composition;
+using Avalonia.Skia;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.LiquidGlass.Animation;
@@ -1205,16 +1207,22 @@ public sealed class LiquidGlassSurface : Control
             try
             {
                 var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
-                using var surface = SKSurface.Create(info);
-                if (surface != null)
+                // GPU 烘焙优先：独立 WGL 上下文 + GRContext（宿主的拿不到——
+                // 虚拟显示器上 ANGLE 失败、Avalonia 软件渲染）。失败原样回落 CPU。
+                image = BakeWithGpu(info, renderScale, rects, frame, pixelScale, origin, style);
+                if (image == null)
                 {
-                    var canvas = surface.Canvas;
-                    canvas.Clear(SKColors.Transparent);
-                    canvas.Save();
-                    canvas.Scale(renderScale);
-                    _renderer.Draw(canvas, rects, frame, pixelScale, origin, style);
-                    canvas.Restore();
-                    image = surface.Snapshot();
+                    using var surface = SKSurface.Create(info);
+                    if (surface != null)
+                    {
+                        var canvas = surface.Canvas;
+                        canvas.Clear(SKColors.Transparent);
+                        canvas.Save();
+                        canvas.Scale(renderScale);
+                        _renderer.Draw(canvas, rects, frame, pixelScale, origin, style);
+                        canvas.Restore();
+                        image = surface.Snapshot();
+                    }
                 }
             }
             catch (Exception ex)
@@ -1272,6 +1280,51 @@ public sealed class LiquidGlassSurface : Control
             });
         });
     }
+
+    /// <summary>
+    /// 把烘焙请求丢给独立 WGL GPU 线程并同步等待结果。超时或失败返回 null，调用方回落 CPU。
+    /// </summary>
+    private SKImage? BakeWithGpu(SKImageInfo info, float renderScale, GlassRect[] rects,
+        BackdropFrame? frame, float pixelScale, SKPointI origin, GlassStyle style)
+    {
+        if (!_gpuTried)
+        {
+            _gpuTried = true;
+            var engine = new GpuBakeEngine(_renderer);
+            if (engine.Start())
+            {
+                _gpuEngine = engine;
+            }
+        }
+
+        var eng = _gpuEngine;
+        if (eng == null)
+        {
+            return null;
+        }
+
+        using var done = new ManualResetEventSlim();
+        SKImage? result = null;
+        eng.Enqueue(new GpuBakeEngine.Request
+        {
+            Info = info,
+            RenderScale = renderScale,
+            Rects = rects,
+            Frame = frame,
+            PixelScale = pixelScale,
+            Origin = origin,
+            Style = style,
+            Done = img =>
+            {
+                result = img;
+                done.Set();
+            }
+        });
+        return done.Wait(TimeSpan.FromMilliseconds(150)) ? result : null;
+    }
+
+    private GpuBakeEngine? _gpuEngine;
+    private bool _gpuTried;
 
     private GlassStyle BuildStyle()
     {

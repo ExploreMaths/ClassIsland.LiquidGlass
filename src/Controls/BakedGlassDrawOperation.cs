@@ -31,12 +31,17 @@ internal sealed class BakedGlassDrawOperation : ICustomDrawOperation
     {
     }
 
+    /// <summary>渲染线程每帧都能拿到的租约工厂，存一份给后台烘焙线程用（GPU 烘焙）。</summary>
+    public static ISkiaSharpApiLeaseFeature? SharedLeaseFeature { get; private set; }
+
     public void Render(ImmediateDrawingContext context)
     {
         if (context.TryGetFeature(typeof(ISkiaSharpApiLeaseFeature)) is not ISkiaSharpApiLeaseFeature feature)
         {
             return;
         }
+
+        SharedLeaseFeature ??= feature;
 
         using var lease = feature.Lease();
         var canvas = lease.SkCanvas;
