@@ -399,6 +399,15 @@ public sealed class LiquidGlassSurface : Control
 
         if (_dcomp != null)
         {
+            // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
+            // 必须自己把亮度送进 StepAdaptive*，否则 _dynBlur 永远是初值。
+            _dcomp.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+            if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
+            {
+                StepAdaptiveForeground(dt);
+                StepAdaptiveBackground(dt);
+            }
+
             ForwardToDcomp(rects);
             SetTickInterval(false, idle: true);
             return;

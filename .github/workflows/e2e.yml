@@ -12,6 +12,11 @@ on:
         type: choice
         options: [legacy, dcomp, dcomp-exclude]
         default: legacy
+      preset:
+        description: '材质预设'
+        type: choice
+        options: [adaptiveall, adaptivefull, surface, transparent, adaptive]
+        default: adaptiveall
       flicker:
         description: '运动背景'
         type: choice
@@ -101,6 +106,16 @@ jobs:
           $g.Dispose(); $bmp.Dispose()
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
+
+      - name: Apply preset override
+        if: github.event.inputs.preset != '' && github.event.inputs.preset != 'adaptiveall'
+        shell: pwsh
+        run: |
+          $path = "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json"
+          $json = Get-Content $path -Raw | ConvertFrom-Json
+          $json.Preset = '${{ github.event.inputs.preset }}'
+          $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
+          Write-Host "预设改为 $($json.Preset)"
 
       - name: Launch ClassIsland with motion backdrop, screenshots at 15s/35s + gap collapse sequence
         shell: pwsh

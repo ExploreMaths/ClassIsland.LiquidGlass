@@ -143,6 +143,9 @@ internal sealed class DcompGlassWindow : IDisposable
     private ID3D11RenderTargetView? _halfBRtv;
     private ID3D11ShaderResourceView? _halfBSrv;
     private ID3D11ShaderResourceView? _screenSrv;
+    private ID3D11Texture2D? _lumTex;
+    private ID3D11RenderTargetView? _lumRtv;
+    private ID3D11Texture2D? _lumStaging;
     private IntPtr _lastScreenTexture;
 
     private Rectangle _rect;
@@ -299,6 +302,9 @@ internal sealed class DcompGlassWindow : IDisposable
             return false;
         }
     }
+
+    /// <summary>玻璃区域平均亮度（0~1），自适应预设需要它算模糊与饱和度。</summary>
+    public event Action<double>? Luminance;
 
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
     public void Update(Rectangle rectPx, DcompGlassParams parameters)
@@ -486,6 +492,92 @@ internal sealed class DcompGlassWindow : IDisposable
         {
             Diagnostics.Log("[DComp] 导出失败：" + ex.GetType().Name + " " + ex.Message);
             _dumped = 3;
+        }
+    }
+
+    /// <summary>由宿主设置：当前预设是否走亮度自适应。</summary>
+    public bool SettingsAdaptive
+    {
+        get => _settingsAdaptive;
+        set => _settingsAdaptive = value;
+    }
+
+    private bool _settingsAdaptive;
+    private long _lastLumAt;
+
+    private unsafe void SampleLuminance(Rectangle rect, DcompGlassParams p)
+    {
+        try
+        {
+            if (_lumTex == null)
+            {
+                var desc = new Texture2DDescription
+                {
+                    Width = 8,
+                    Height = 8,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Default,
+                    BindFlags = BindFlags.RenderTarget,
+                    CPUAccessFlags = CpuAccessFlags.None,
+                    MiscFlags = ResourceOptionFlags.None
+                };
+                _lumTex = _device.CreateTexture2D(desc);
+                _lumRtv = _device.CreateRenderTargetView(_lumTex);
+                _lumStaging = _device.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = 8,
+                    Height = 8,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Staging,
+                    CPUAccessFlags = CpuAccessFlags.Read,
+                    BindFlags = BindFlags.None,
+                    MiscFlags = ResourceOptionFlags.None
+                });
+            }
+
+            var screen = _capture.OutputRect;
+            var whole = new Rectangle(0, 0, screen.Width, screen.Height);
+            SetConstants(whole, p, Vector2.Zero);
+            _context.OMSetRenderTargets(_lumRtv!);
+            _context.RSSetViewport(new Viewport(0, 0, 8, 8));
+            _context.PSSetShader(_psDown);
+            _context.PSSetShaderResource(0, _screenSrv);
+            _context.Draw(3, 0);
+
+            _context.CopyResource(_lumStaging!, _lumTex);
+            var mapped = _context.Map(_lumStaging!, 0, MapMode.Read);
+            try
+            {
+                double sum = 0;
+                for (var y = 0; y < 8; y++)
+                {
+                    var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                    for (var x = 0; x < 8; x++)
+                    {
+                        var b = row[x * 4 + 0] / 255.0;
+                        var g = row[x * 4 + 1] / 255.0;
+                        var r = row[x * 4 + 2] / 255.0;
+                        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    }
+                }
+
+                Luminance?.Invoke(sum / 64.0);
+            }
+            finally
+            {
+                _context.Unmap(_lumStaging!, 0);
+            }
+        }
+        catch (Exception ex)
+        {
+            _settingsAdaptive = false;
+            Diagnostics.Log("[DComp] 亮度采样失败，关闭自适应：" + ex.Message);
         }
     }
 
@@ -678,6 +770,14 @@ internal sealed class DcompGlassWindow : IDisposable
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
+        // 自适应预设需要「玻璃下面是亮还是暗」：这里在 GPU 上把条带缩到 8×8 再读回 64 个像素，
+        // 每 250ms 一次、256 字节，代价可以忽略，但足够驱动亮度→模糊/饱和度的映射。
+        if (_settingsAdaptive && Environment.TickCount64 - _lastLumAt > 250)
+        {
+            SampleLuminance(rect, p);
+            _lastLumAt = Environment.TickCount64;
+        }
+
         // 解绑，避免下一帧同一资源既当 RT 又当 SRV
         _context.PSSetShaderResource(0, null);
         _context.OMSetRenderTargets((ID3D11RenderTargetView?)null);
@@ -713,6 +813,9 @@ internal sealed class DcompGlassWindow : IDisposable
         _halfB?.Dispose(); _halfB = null;
         _halfBRtv?.Dispose(); _halfBRtv = null;
         _halfBSrv?.Dispose(); _halfBSrv = null;
+        _lumTex?.Dispose(); _lumTex = null;
+        _lumRtv?.Dispose(); _lumRtv = null;
+        _lumStaging?.Dispose(); _lumStaging = null;
         _backBufferRtv?.Dispose(); _backBufferRtv = null;
         _swapChain2?.Dispose(); _swapChain2 = null;
         _swapChain?.Dispose(); _swapChain = null;
