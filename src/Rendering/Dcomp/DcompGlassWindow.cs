@@ -260,9 +260,11 @@ internal sealed class DcompGlassWindow : IDisposable
             });
 
             Diagnostics.Log("[DComp] 步骤：常量缓冲");
+            // 常量缓冲必须是 Dynamic + Write：每帧用 Map(WriteDiscard) 更新，
+            // Default 用途的缓冲不可 Map，会直接 E_INVALIDARG。
             var cbuffer = device.CreateBuffer(new BufferDescription(
-                (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Default,
-                CpuAccessFlags.None, ResourceOptionFlags.None, 0));
+                (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Dynamic,
+                CpuAccessFlags.Write, ResourceOptionFlags.None, 0));
 
             Diagnostics.Log("[DComp] 步骤：光栅化状态");
             var raster = device.CreateRasterizerState(new RasterizerDescription
