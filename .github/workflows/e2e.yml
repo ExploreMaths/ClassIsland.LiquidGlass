@@ -10,7 +10,7 @@ on:
       render:
         description: '渲染路径'
         type: choice
-        options: [legacy, dcomp, dcomp-exclude]
+        options: [legacy, dcomp, dcomp-exclude, both]
         default: legacy
       preset:
         description: '材质预设'
@@ -216,10 +216,39 @@ jobs:
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-legacy*.png" out/ -ErrorAction SilentlyContinue
+          Copy-Item out/ab-*.png out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
+
+      - name: A/B 同机位对照（同一桌面先旧路径、后 DComp，各导出一张图层）
+        if: ${{ github.event.inputs.render == 'both' }}
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
+          $dir = "$env:LOCALAPPDATA\ClassIsland"
+          Get-Process -Name ClassIsland, notepad -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+
+          $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_LEGACY_DUMP = '1'; $env:LG_DUMP_DIR = $dir
+          Remove-Item "$dir\liquidglass-legacy.png", "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue
+
+          # 旧路径
+          Remove-Item Env:LG_RENDER -ErrorAction SilentlyContinue
+          Start-Process $exe; Start-Sleep 10
+          Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          Copy-Item "$dir\liquidglass-legacy.png" out/ab-legacy.png -ErrorAction SilentlyContinue
+
+          # DComp 路径（捕获排除关掉，导出的是它自己画的图层）
+          $env:LG_RENDER = 'dcomp'; $env:LG_DCOMP_DUMP = '1'; $env:LG_DCOMP_NO_EXCLUDE = '1'
+          Start-Process $exe; Start-Sleep 10
+          Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
+          Start-Sleep 2
+          Copy-Item "$dir\liquidglass-dcomp-0.png" out/ab-dcomp.png -ErrorAction SilentlyContinue
+          Copy-Item "$dir\liquidglass-dcomp-raw.png" out/ab-raw.png -ErrorAction SilentlyContinue
+          Get-ChildItem out | Format-Table Name, Length
 
       - name: Check DComp path (only when render=dcomp)
         if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
