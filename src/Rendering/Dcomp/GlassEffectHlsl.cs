@@ -10,7 +10,7 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 /// </summary>
 internal static class GlassEffectHlsl
 {
-    /// <summary>常量缓冲：20 个 float（80 字节），字段顺序必须与 C# 侧一致。</summary>
+    /// <summary>常量缓冲：20 个 float（80 字节，必须 16 的倍数，否则 CreateBuffer 会 E_INVALIDARG），字段顺序必须与 C# 侧一致。</summary>
     public const string Common = """
         cbuffer Params : register(b0)
         {
@@ -29,7 +29,6 @@ internal static class GlassEffectHlsl
             float  InnerShadowOpacity;
             float  Chromatic;         // 0/1 是否色散
             float2 BlurDir;           // 本趟模糊方向（uv 步长）
-            float2 _pad;
         };
 
         Texture2D<float4> Src : register(t0);

@@ -106,7 +106,6 @@ internal sealed class DcompGlassWindow : IDisposable
         public float InnerShadowOpacity;
         public float Chromatic;
         public Vector2 BlurDir;
-        public Vector2 Pad;
     }
 
     private readonly IntPtr _hwnd;
