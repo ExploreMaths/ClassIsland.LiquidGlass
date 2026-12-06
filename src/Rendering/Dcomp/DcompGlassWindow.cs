@@ -748,20 +748,17 @@ internal sealed class DcompGlassWindow : IDisposable
         if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
         _lastExcludeCheck = Environment.TickCount64;
 
-        var reapplied = 0;
-        if (_below != IntPtr.Zero && !IsExcluded(_below))
-        {
-            if (SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE)) reapplied++;
-        }
+        // 只认启动时那一个句柄不够：ClassIsland 换布局/应用设置时会重建岛窗口，
+        // 新 HWND 没有排除，DD 就会把岛的文字一起抓进来。这里每 0.5s 重新扫一遍本进程。
+        var reapplied = ExcludeProcessWindowsFromCapture();
 
-        // 子窗口也要排：Avalonia 的渲染面可能挂在子 HWND 上，父窗口的排除不一定覆盖。
         EnumChildWindows(_below, (hwnd, _) =>
         {
             if (!IsExcluded(hwnd) && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) reapplied++;
             return true;
         }, IntPtr.Zero);
 
-        if (reapplied > 0 && _excludeRelogged++ < 3)
+        if (reapplied > 0 && _excludeRelogged++ < 5)
         {
             Diagnostics.Log($"[DComp] 重新应用捕获排除：{reapplied} 个窗口");
         }
