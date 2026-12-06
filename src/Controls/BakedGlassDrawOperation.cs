@@ -13,12 +13,19 @@ namespace ClassIsland.LiquidGlass.Controls;
 /// </summary>
 internal sealed class BakedGlassDrawOperation : ICustomDrawOperation
 {
-    private readonly SKImage _image;
+    // 持有的是引用计数外壳，不是裸图：绘制操作可能比烘焙结果晚好几帧才被释放，
+    // 裸图在替换瞬间就可能被 Dispose（见 SharedBakedImage 注释）。
+    // 租约在构造时取、Dispose 时还：合成器可能根本不调 Render 就直接 Dispose，
+    // 若在 Render 里取租约就会出现「没取却还」的错账。
+    private readonly SharedBakedImage _image;
+    private readonly SKImage? _leased;
+    private bool _released;
 
-    public BakedGlassDrawOperation(Rect bounds, SKImage image)
+    public BakedGlassDrawOperation(Rect bounds, SharedBakedImage image)
     {
         Bounds = bounds;
         _image = image;
+        _image.TryAcquire(out _leased);
     }
 
     public Rect Bounds { get; }
@@ -29,6 +36,13 @@ internal sealed class BakedGlassDrawOperation : ICustomDrawOperation
 
     public void Dispose()
     {
+        if (_released)
+        {
+            return;
+        }
+
+        _released = true;
+        _image.Release();
     }
 
     /// <summary>渲染线程每帧都能拿到的租约工厂，存一份给后台烘焙线程用（GPU 烘焙）。</summary>
@@ -50,11 +64,17 @@ internal sealed class BakedGlassDrawOperation : ICustomDrawOperation
             return;
         }
 
+        var image = _leased;
+        if (image == null)
+        {
+            return;
+        }
+
         using var paint = new SKPaint
         {
             IsAntialias = true,
             FilterQuality = SKFilterQuality.Medium
         };
-        canvas.DrawImage(_image, new SKRect(0, 0, (float)Bounds.Width, (float)Bounds.Height), paint);
+        canvas.DrawImage(image, new SKRect(0, 0, (float)Bounds.Width, (float)Bounds.Height), paint);
     }
 }
