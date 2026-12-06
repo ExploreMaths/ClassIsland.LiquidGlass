@@ -375,6 +375,7 @@ internal sealed class DcompGlassWindow : IDisposable
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
                     if (!gotFrame && _screenSrv != null) Draw(rect, p);
                     if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
+                    DumpBackBuffer(rect);
                     _swapChain!.Present(0, PresentFlags.None);
                     sincePresent.Restart();
                 }
@@ -406,6 +407,86 @@ internal sealed class DcompGlassWindow : IDisposable
             }
         }
     }
+
+    /// <summary>
+    /// 调试用：把合成结果（交换链后缓冲）直接落成 PNG。
+    /// 玻璃窗口被排除在系统捕获之外，普通截图根本拍不到它，只能自己取。
+    /// 叠到中灰底上，免得透明区在查看器里看不出形状。
+    /// </summary>
+    private unsafe void DumpBackBuffer(Rectangle rect)
+    {
+        if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") != "1") return;
+        if (_dumped >= 3) return;
+        if (Environment.TickCount64 - _startedAt < 2500) return;
+        if (Environment.TickCount64 - _lastDumpAt < 2000) return;
+
+        try
+        {
+            using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
+            using var staging = _device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = (uint)rect.Width,
+                Height = (uint)rect.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read,
+                BindFlags = BindFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+            _context.CopyResource(staging, backBuffer);
+            var mapped = _context.Map(staging, 0, MapMode.Read);
+            try
+            {
+                using var bmp = new SkiaSharp.SKBitmap(rect.Width, rect.Height, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                var dst = (byte*)bmp.GetPixels().ToPointer();
+                for (var y = 0; y < rect.Height; y++)
+                {
+                    var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                    var row = dst + y * bmp.RowBytes;
+                    for (var x = 0; x < rect.Width; x++)
+                    {
+                        var b = src[x * 4 + 0];
+                        var g = src[x * 4 + 1];
+                        var r = src[x * 4 + 2];
+                        var a = src[x * 4 + 3];
+                        // 预乘 alpha 叠到中灰，方便直接看形状与色散
+                        row[x * 4 + 0] = (byte)Math.Min(255, b + (255 - a) * 0.5);
+                        row[x * 4 + 1] = (byte)Math.Min(255, g + (255 - a) * 0.5);
+                        row[x * 4 + 2] = (byte)Math.Min(255, r + (255 - a) * 0.5);
+                        row[x * 4 + 3] = 255;
+                    }
+                }
+
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClassIsland");
+                Directory.CreateDirectory(dir);
+                var file = Path.Combine(dir, $"liquidglass-dcomp-{_dumped}.png");
+                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                using var fs = File.Create(file);
+                data.SaveTo(fs);
+                Diagnostics.Log($"[DComp] 已导出合成结果 {file}");
+            }
+            finally
+            {
+                _context.Unmap(staging, 0);
+            }
+
+            _dumped++;
+            _lastDumpAt = Environment.TickCount64;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DComp] 导出失败：" + ex.GetType().Name + " " + ex.Message);
+            _dumped = 3;
+        }
+    }
+
+    private readonly long _startedAt = Environment.TickCount64;
+    private long _lastDumpAt;
+    private int _dumped;
 
     private void SyncTopmost()
     {

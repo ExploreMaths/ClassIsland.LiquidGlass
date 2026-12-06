@@ -12,6 +12,11 @@ on:
         type: choice
         options: [legacy, dcomp, dcomp-exclude]
         default: legacy
+      flicker:
+        description: '运动背景'
+        type: choice
+        options: ['on', 'off']
+        default: 'on'
   push:
     tags:
       - 'v*'
@@ -112,6 +117,7 @@ jobs:
             $env:LG_DCOMP_NO_EXCLUDE = '1'
           } elseif ('${{ github.event.inputs.render }}' -eq 'dcomp-exclude') {
             $env:LG_RENDER = 'dcomp'
+            $env:LG_DCOMP_DUMP = '1'
           }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
@@ -123,8 +129,13 @@ jobs:
           # 要靠消息循环才会走，同一脚本里 Show() 之后没有泵，颜色会卡在第一帧。
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
-          $flickProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/flicker.ps1").Path) -PassThru -WindowStyle Hidden
-          Write-Host "运动背景进程 pid=$($flickProc.Id)"
+          if ('${{ github.event.inputs.flicker }}' -ne 'off') {
+            $flickProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/flicker.ps1").Path) -PassThru -WindowStyle Hidden
+            Write-Host "运动背景进程 pid=$($flickProc.Id)"
+          } else {
+            Write-Host "运动背景已关闭：让条纹壁纸透过来，折射/色散才看得出来"
+            $flickProc = $null
+          }
           Start-Sleep -Milliseconds 800
 
           Start-Process $exe
@@ -176,10 +187,11 @@ jobs:
           [U32.W]::ShowWindow($np.MainWindowHandle, 9) | Out-Null
           Start-Sleep 1; RaiseCiWindow; Shot "shot-m4-restore-fast.png"
           Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
-          Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue
+          if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
 
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
