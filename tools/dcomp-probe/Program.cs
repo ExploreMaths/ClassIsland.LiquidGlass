@@ -18,6 +18,7 @@ internal static class Probe
 
     private const uint WM_DESTROY = 0x0002;
     private const uint WM_PAINT = 0x000F;
+    private const uint WM_QUIT = 0x0012;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WNDCLASSEX
@@ -47,10 +48,11 @@ internal static class Probe
     [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
     [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hwnd);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG msg);
     [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG msg);
-    [DllImport("user32.dll")] private static extern void PostQuitMessage(int code);
+    [DllImport("user32.dll")] private static extern bool PostThreadMessage(uint threadId, uint msg, IntPtr wParam, IntPtr lParam);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MSG
@@ -102,7 +104,10 @@ internal static class Probe
         UpdateWindow(backWnd);
         UpdateWindow(glassWnd);
 
-        var worker = new Thread(() => RunProbe(rect, glassWnd, backWnd)) { IsBackground = true };
+        // PostQuitMessage 只投给调用线程自己的队列，工作线程投不到主线程的消息循环，
+        // 主线程会一直挂在 GetMessage 上（第一次跑就是这样卡住直到超时）。
+        var mainThreadId = GetCurrentThreadId();
+        var worker = new Thread(() => RunProbe(rect, glassWnd, backWnd, mainThreadId)) { IsBackground = true };
         worker.Start();
 
         // GDI 窗口必须有消息循环才会响应 WM_PAINT，否则窗口是空的
@@ -113,7 +118,7 @@ internal static class Probe
         }
     }
 
-    private static void RunProbe(Rectangle rect, IntPtr glassWnd, IntPtr backWnd)
+    private static void RunProbe(Rectangle rect, IntPtr glassWnd, IntPtr backWnd, uint mainThreadId)
     {
         try
         {
@@ -179,7 +184,8 @@ internal static class Probe
         {
             try { DestroyWindow(glassWnd); DestroyWindow(backWnd); } catch { }
             Console.WriteLine("完成，截图见 probe.png");
-            PostQuitMessage(0);
+            Console.Out.Flush();
+            PostThreadMessage(mainThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         }
     }
 
