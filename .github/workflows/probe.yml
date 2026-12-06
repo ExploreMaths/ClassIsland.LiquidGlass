@@ -37,6 +37,7 @@ jobs:
         with:
           name: dcomp-probe-result
           path: |
+            gdi.png
             probe-excl.png
             probe-noexcl.png
             probe.log
