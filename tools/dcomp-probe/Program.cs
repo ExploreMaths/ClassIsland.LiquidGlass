@@ -1,0 +1,312 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
+
+internal static class Probe
+{
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+    private const int WS_POPUP = unchecked((int)0x80000000);
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+
+    private const uint WM_DESTROY = 0x0002;
+    private const uint WM_PAINT = 0x000F;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEX
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowEx(int exStyle, string className, string windowName,
+        int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG msg);
+    [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG msg);
+    [DllImport("user32.dll")] private static extern void PostQuitMessage(int code);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSG
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+    }
+    [DllImport("gdi32.dll")] private static extern IntPtr CreateSolidBrush(uint color);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
+
+    private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+    private static readonly HashSet<IntPtr> Painted = new();
+    private static GCHandle _brushHandle;
+
+    private static IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        switch (msg)
+        {
+            case WM_PAINT:
+                break;
+            case WM_DESTROY:
+                break;
+        }
+        return DefWindowProc(hwnd, msg, wParam, lParam);
+    }
+
+    [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    private static void Main()
+    {
+        Console.WriteLine("=== 玻璃架构前置验证 ===");
+        Console.WriteLine("问题：自窗口用 WDA_EXCLUDEFROMCAPTURE 之后，Desktop Duplication 抓到的是");
+        Console.WriteLine("      「玻璃窗口本身」，还是「玻璃背后的桌面」。后者成立，DirectComposition 方案才可行。\n");
+
+        var rect = new Rectangle(200, 150, 640, 200);
+
+        // 背景窗口：青色，普通 z 序
+        var backWnd = CreateSolidWindow("ProbeBack", 0x00C8C800, rect, topmost: false, clickThrough: false);
+
+        // 玻璃窗口：品红，置顶 + 鼠标穿透，并从屏幕捕获中排除
+        var glassWnd = CreateSolidWindow("ProbeGlass", 0x00FF00FF, rect, topmost: true, clickThrough: true);
+        var affinityOk = SetWindowDisplayAffinity(glassWnd, WDA_EXCLUDEFROMCAPTURE);
+        Console.WriteLine($"SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) = {affinityOk}, err={Marshal.GetLastWin32Error()}");
+        UpdateWindow(backWnd);
+        UpdateWindow(glassWnd);
+
+        var worker = new Thread(() => RunProbe(rect, glassWnd, backWnd)) { IsBackground = true };
+        worker.Start();
+
+        // GDI 窗口必须有消息循环才会响应 WM_PAINT，否则窗口是空的
+        while (GetMessage(out var msg, IntPtr.Zero, 0, 0) > 0)
+        {
+            TranslateMessage(ref msg);
+            DispatchMessage(ref msg);
+        }
+    }
+
+    private static void RunProbe(Rectangle rect, IntPtr glassWnd, IntPtr backWnd)
+    {
+        try
+        {
+            Thread.Sleep(1200);
+
+            using var factory = CreateFactory();
+            using var device = CreateDevice(factory, out var context);
+            using var duplication = DuplicateOutput(device, factory);
+
+            var sw = Stopwatch.StartNew();
+            var frame = Grab(duplication, device, context, rect);
+            sw.Stop();
+            Console.WriteLine($"首帧抓取 {sw.ElapsedMilliseconds}ms");
+
+            frame.Save("probe.png", ImageFormat.Png);
+            var center = SampleAverage(frame, frame.Width / 2, frame.Height / 2, 20);
+            var corner = SampleAverage(frame, 12, 12, 10);
+            Console.WriteLine($"中心区域平均色 = R{center.R} G{center.G} B{center.B}");
+            Console.WriteLine($"左上角平均色   = R{corner.R} G{corner.G} B{corner.B}");
+
+            var looksMagenta = center.R > 180 && center.G < 90 && center.B > 180;
+            var looksCyan = center.G > 150 && center.B > 150 && center.R < 110;
+            Console.WriteLine();
+            Console.WriteLine(looksMagenta
+                ? "结论：失败 —— 抓到的是玻璃自己（品红），DD 没有排除自窗口。"
+                : looksCyan
+                    ? "结论：通过 —— 抓到的是玻璃背后的青色窗口，DD 拿到了真实背景。"
+                    : "结论：不确定 —— 两个颜色都对不上，看 probe.png。");
+
+            var times = new List<long>();
+            var total = Stopwatch.StartNew();
+            var frames = 0;
+            while (total.ElapsedMilliseconds < 1500)
+            {
+                var t = Stopwatch.StartNew();
+                using var tex = Acquire(duplication, device, out var res);
+                if (tex == null) { res?.Dispose(); Thread.Sleep(1); continue; }
+                res?.Dispose();
+                t.Stop();
+                times.Add(t.ElapsedMilliseconds);
+                frames++;
+            }
+            Console.WriteLine($"\n1.5s 内抓到 {frames} 帧，acquire 耗时 p50={P50(times)}ms max={times.DefaultIfEmpty().Max()}ms");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("异常：" + ex.GetType().Name + " " + ex.Message);
+            Console.WriteLine(ex.StackTrace);
+        }
+        finally
+        {
+            try { DestroyWindow(glassWnd); DestroyWindow(backWnd); } catch { }
+            Console.WriteLine("完成，截图见 probe.png");
+            PostQuitMessage(0);
+        }
+    }
+
+    private static long P50(List<long> v)
+    {
+        if (v.Count == 0) return -1;
+        var s = v.OrderBy(x => x).ToList();
+        return s[s.Count / 2];
+    }
+
+    private static IntPtr CreateSolidWindow(string cls, uint bgr, Rectangle rect, bool topmost, bool clickThrough)
+    {
+        var wndProc = new WndProcDelegate(WndProc);
+        _brushHandle = GCHandle.Alloc(wndProc);
+        var wc = new WNDCLASSEX
+        {
+            cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
+            lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc),
+            hInstance = GetModuleHandle(null),
+            hbrBackground = CreateSolidBrush(bgr),
+            lpszClassName = cls
+        };
+        RegisterClassEx(ref wc);
+
+        var ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        if (topmost) ex |= WS_EX_TOPMOST;
+        if (clickThrough) ex |= WS_EX_TRANSPARENT;
+
+        var hwnd = CreateWindowEx(ex, cls, cls, WS_POPUP, rect.X, rect.Y, rect.Width, rect.Height,
+            IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+        ShowWindow(hwnd, 5); // SW_SHOW
+        Painted.Add(hwnd);
+        return hwnd;
+    }
+
+    private static IDXGIFactory2 CreateFactory()
+    {
+        CreateDXGIFactory2(0, out IDXGIFactory2 factory);
+        return factory;
+    }
+
+    [DllImport("dxgi.dll")] private static extern int CreateDXGIFactory2(uint flags, out IDXGIFactory2 factory);
+
+    private static ID3D11Device CreateDevice(IDXGIFactory2 factory, out ID3D11DeviceContext context)
+    {
+        var result = D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport,
+            new[] { FeatureLevel.Level_11_0 }, out var device, out context);
+        if (result.Failure) throw new InvalidOperationException("D3D11CreateDevice 失败: " + result);
+        return device;
+    }
+
+    private static IDXGIOutputDuplication DuplicateOutput(ID3D11Device device, IDXGIFactory2 factory)
+    {
+        factory.EnumAdapters1(0, out IDXGIAdapter1 adapter);
+        using (adapter)
+        {
+            adapter.EnumOutputs(0, out IDXGIOutput output);
+            using (output)
+            {
+                using var output1 = output.QueryInterface<IDXGIOutput1>();
+                return output1.DuplicateOutput(device);
+            }
+        }
+    }
+
+    private static ID3D11Texture2D? Acquire(IDXGIOutputDuplication duplication, ID3D11Device device, out IDXGIResource? resource)
+    {
+        resource = null;
+        try
+        {
+            duplication.AcquireNextFrame(16, out _, out resource);
+        }
+        catch
+        {
+            // 超时（没有新帧）是常态
+            resource?.Dispose();
+            resource = null;
+            return null;
+        }
+
+        if (resource == null)
+        {
+            return null;
+        }
+
+        var tex = resource.QueryInterface<ID3D11Texture2D>();
+        duplication.ReleaseFrame();
+        return tex;
+    }
+
+    private static Bitmap Grab(IDXGIOutputDuplication duplication, ID3D11Device device, ID3D11DeviceContext context, Rectangle rect)
+    {
+        for (var attempt = 0; attempt < 30; attempt++)
+        {
+            using var tex = Acquire(duplication, device, out var res);
+            if (tex == null) { Thread.Sleep(30); continue; }
+            res?.Dispose();
+            var desc = tex.Description;
+            using var staging = device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = desc.Width,
+                Height = desc.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read,
+                BindFlags = BindFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+            context.CopyResource(staging, tex);
+            var mapped = context.Map(staging, 0, MapMode.Read);
+            var bmp = new Bitmap(rect.Width, rect.Height, PixelFormat.Format32bppArgb);
+            var data = bmp.LockBits(new Rectangle(0, 0, rect.Width, rect.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppArgb);
+            for (var y = 0; y < rect.Height; y++)
+            {
+                var src = IntPtr.Add(mapped.DataPointer, (int)((rect.Y + y) * mapped.RowPitch + rect.X * 4));
+                var dst = IntPtr.Add(data.Scan0, y * data.Stride);
+                CopyMemory(dst, src, (uint)(rect.Width * 4));
+            }
+            bmp.UnlockBits(data);
+            context.Unmap(staging, 0);
+            return bmp;
+        }
+        throw new InvalidOperationException("没抓到帧");
+    }
+
+    [DllImport("kernel32.dll")] private static extern void CopyMemory(IntPtr dest, IntPtr src, uint length);
+
+    private static Color SampleAverage(Bitmap bmp, int cx, int cy, int half)
+    {
+        long r = 0, g = 0, b = 0, n = 0;
+        for (var y = Math.Max(0, cy - half); y < Math.Min(bmp.Height, cy + half); y++)
+        for (var x = Math.Max(0, cx - half); x < Math.Min(bmp.Width, cx + half); x++)
+        {
+            var c = bmp.GetPixel(x, y);
+            r += c.R; g += c.G; b += c.B; n++;
+        }
+        return n == 0 ? Color.Empty : Color.FromArgb((int)(r / n), (int)(g / n), (int)(b / n));
+    }
+}

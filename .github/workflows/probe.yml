@@ -1,0 +1,34 @@
+name: DComp Probe
+
+# 探针：玻璃做成独立 DirectComposition 窗口之前，先确认
+# 「SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 之后，Desktop Duplication 抓到的是不是背后的桌面」。
+# 只回答问题，不参与插件构建。
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Run probe on an interactive desktop
+        shell: pwsh
+        run: |
+          Write-Host "显示适配器："
+          Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
+          dotnet run --project tools/dcomp-probe -c Release 2>&1 | Tee-Object -FilePath probe.log
+
+      - name: Upload probe result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dcomp-probe-result
+          path: |
+            probe.png
+            probe.log
