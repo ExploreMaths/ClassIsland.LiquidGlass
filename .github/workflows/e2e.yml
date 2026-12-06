@@ -236,17 +236,17 @@ jobs:
 
           # 旧路径
           Remove-Item Env:LG_RENDER -ErrorAction SilentlyContinue
-          Start-Process $exe; Start-Sleep 10
+          Start-Process $exe; Start-Sleep 20
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
-          Copy-Item "$dir\liquidglass-legacy.png" out/ab-legacy.png -ErrorAction SilentlyContinue
+          if (Test-Path "$dir\liquidglass-legacy.png") { Copy-Item "$dir\liquidglass-legacy.png" out/ab-legacy.png } else { Write-Host "缺少 liquidglass-legacy.png" }
 
           # DComp 路径（捕获排除关掉，导出的是它自己画的图层）
           $env:LG_RENDER = 'dcomp'; $env:LG_DCOMP_DUMP = '1'; $env:LG_DCOMP_NO_EXCLUDE = '1'
-          Start-Process $exe; Start-Sleep 10
+          Start-Process $exe; Start-Sleep 20
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
-          Copy-Item "$dir\liquidglass-dcomp-0.png" out/ab-dcomp.png -ErrorAction SilentlyContinue
+          if (Test-Path "$dir\liquidglass-dcomp-0.png") { Copy-Item "$dir\liquidglass-dcomp-0.png" out/ab-dcomp.png } else { Write-Host "缺少 liquidglass-dcomp-0.png"; Get-ChildItem $dir -Filter *.png | Format-Table Name }
           Copy-Item "$dir\liquidglass-dcomp-raw.png" out/ab-raw.png -ErrorAction SilentlyContinue
           Get-ChildItem out | Format-Table Name, Length
 
