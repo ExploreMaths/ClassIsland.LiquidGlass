@@ -102,10 +102,10 @@ internal sealed class DcompGlassWindow : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct CbParams
     {
-        public Vector2 BandSize;
-        public Vector2 ScreenSize;
-        public Vector2 BandOrigin;
-        public Vector2 Radius;
+        public float BX, BY;
+        public float SX, SY;
+        public float OX, OY;
+        public float R0, R1;
         public float RefractionHeight;
         public float RefractionAmount;
         public float BlurRadius;
@@ -119,10 +119,8 @@ internal sealed class DcompGlassWindow : IDisposable
         public float DepthEffect;
         public float StrokeWidth;
         public float InnerShadowPx;
-        public float BlurDirX;
-        public float BlurDirY;
-        public float PadX;
-        public float PadY;
+        public float BDX, BDY;
+        public float Pad0;
     }
 
     private readonly IntPtr _hwnd;
@@ -796,10 +794,14 @@ internal sealed class DcompGlassWindow : IDisposable
         var screen = _capture.OutputRect;
         var cb = new CbParams
         {
-            BandSize = new Vector2(rect.Width, rect.Height),
-            ScreenSize = new Vector2(screen.Width, screen.Height),
-            BandOrigin = new Vector2(rect.X - screen.X, rect.Y - screen.Y),
-            Radius = new Vector2((float)Math.Max(1, p.RadiusPx), 0),
+            BX = rect.Width,
+            BY = rect.Height,
+            SX = screen.Width,
+            SY = screen.Height,
+            OX = rect.X - screen.X,
+            OY = rect.Y - screen.Y,
+            R0 = (float)Math.Max(1, p.RadiusPx),
+            R1 = 0,
             RefractionHeight = (float)Math.Max(1, p.RefractionHeightPx),
             RefractionAmount = (float)p.RefractionAmountPx,
             BlurRadius = (float)p.BlurRadiusPx,
@@ -815,8 +817,8 @@ internal sealed class DcompGlassWindow : IDisposable
             StrokeWidth = (float)Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0),
             // legacy 内阴影：偏移与模糊都用 ShadowRadius，视觉上约 2.5 个半径的渐变
             InnerShadowPx = (float)Math.Max(2.0, p.ShadowRadiusPx * 2.5),
-            BlurDirX = blurDir.X,
-            BlurDirY = blurDir.Y
+            BDX = blurDir.X,
+            BDY = blurDir.Y
         };
 
         if (Marshal.SizeOf<CbParams>() % 16 != 0)

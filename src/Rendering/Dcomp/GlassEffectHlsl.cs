@@ -14,25 +14,26 @@ internal static class GlassEffectHlsl
     public const string Common = """
         cbuffer Params : register(b0)
         {
-            float2 BandSize;          // 玻璃条带像素尺寸
-            float2 ScreenSize;        // 屏幕像素尺寸（DD 纹理尺寸）
-            float2 BandOrigin;        // 条带左上角在屏幕上的像素位置
-            float2 Radius;            // 圆角半径（像素）
-            float  RefractionHeight;  // 折射影响带宽度（像素）
-            float  RefractionAmount;  // 折射位移强度（像素）
-            float  BlurRadius;        // 模糊半径（像素）
-            float  Saturation;
-            float  Brightness;
-            float  Contrast;
-            float  Opacity;           // surface 白色叠加
-            float  HighlightOpacity;
-            float  InnerShadowOpacity;
-            float  Chromatic;         // 0/1 是否色散
-            float  DepthEffect;       // 0/1 是否混入深度法线
-            float  StrokeWidth;       // 边光描边宽度（像素）
-            float  InnerShadowPx;     // 内阴影扩散（像素，≈ ShadowRadius*2.5）
-            float2 BlurDir;           // 本趟模糊方向（uv 步长）
-            float2 _pad;
+            // 全部用标量声明，避免 float2 跨 16 字节边界被打包到不同偏移（C# 侧同样是标量顺序布局）
+            float BX, BY;              // BandSize
+            float SX, SY;              // ScreenSize
+            float OX, OY;              // BandOrigin
+            float R0, R1;              // Radius
+            float RefractionHeight;
+            float RefractionAmount;
+            float BlurRadius;
+            float Saturation;
+            float Brightness;
+            float Contrast;
+            float Opacity;
+            float HighlightOpacity;
+            float InnerShadowOpacity;
+            float Chromatic;
+            float DepthEffect;
+            float StrokeWidth;
+            float InnerShadowPx;
+            float BDX, BDY;            // BlurDir
+            float Pad0;
         };
 
         Texture2D<float4> Src : register(t0);
@@ -54,10 +55,16 @@ internal static class GlassEffectHlsl
             return o;
         }
 
+        float2 BandSizeV() { return float2(BX, BY); }
+        float2 ScreenSizeV() { return float2(SX, SY); }
+        float2 BandOriginV() { return float2(OX, OY); }
+        float2 RadiusV() { return float2(R0, R1); }
+        float2 BlurDirV() { return float2(BDX, BDY); }
+
         // 条带内的 uv → 屏幕 uv
         float2 SrcUV(float2 bandUV)
         {
-            return (BandOrigin + bandUV * BandSize) / ScreenSize;
+            return (BandOriginV() + bandUV * BandSizeV()) / ScreenSizeV();
         }
 
         // —— 以下三个函数与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）
@@ -92,7 +99,7 @@ internal static class GlassEffectHlsl
         float4 PSDown(VSOut i) : SV_TARGET
         {
             float2 uv = i.uv;
-            float2 texel = 1.0 / BandSize;
+            float2 texel = 1.0 / BandSizeV();
             float4 c = Src.Sample(Samp, SrcUV(uv));
             c += Src.Sample(Samp, SrcUV(uv + float2(texel.x, texel.y) * 0.5));
             c += Src.Sample(Samp, SrcUV(uv + float2(-texel.x, texel.y) * 0.5));
@@ -116,8 +123,8 @@ internal static class GlassEffectHlsl
             [unroll]
             for (int k = 1; k < 5; k++)
             {
-                c += Src.Sample(Samp, i.uv + BlurDir * k) * w[k];
-                c += Src.Sample(Samp, i.uv - BlurDir * k) * w[k];
+                c += Src.Sample(Samp, i.uv + BlurDirV() * k) * w[k];
+                c += Src.Sample(Samp, i.uv - BlurDirV() * k) * w[k];
             }
             return c;
         }
@@ -125,11 +132,12 @@ internal static class GlassEffectHlsl
         // refraction.sksl 逐行移植 + 表面/边光/内阴影
         float4 PSComposite(VSOut i) : SV_TARGET
         {
-            float2 coord = i.uv * BandSize;             // 面板内像素坐标，原点左上
-            float2 halfSize = BandSize * 0.5;
+            float2 bandSize = BandSizeV();
+            float2 coord = i.uv * bandSize;             // 面板内像素坐标，原点左上
+            float2 halfSize = bandSize * 0.5;
             float2 c = coord - halfSize;
 
-            float radius = min(Radius.x, min(halfSize.x, halfSize.y));
+            float radius = min(RadiusV().x, min(halfSize.x, halfSize.y));
             float sd = sdRoundedRect(c, halfSize, radius);
             float alpha = saturate(0.5 - sd);           // 1px 抗锯齿
 
@@ -147,13 +155,13 @@ internal static class GlassEffectHlsl
             {
                 float sdc = min(sd, 0.0);
                 float d = circleMap(1.0 + sdc / max(RefractionHeight, 0.001)) * RefractionAmount;
-                float2 ruv = (coord + d * grad) / BandSize;
+                float2 ruv = (coord + d * grad) / bandSize;
 
                 if (Chromatic > 0.5)
                 {
                     // 色散强度：与上游同一表达式，越靠角越强
                     float dispersionIntensity = (c.x * c.y) / (halfSize.x * halfSize.y);
-                    float2 disp = (d * grad * dispersionIntensity) / BandSize;
+                    float2 disp = (d * grad * dispersionIntensity) / bandSize;
 
                     float3 acc = 0;
                     float4 s;
