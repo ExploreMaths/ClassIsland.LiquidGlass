@@ -333,6 +333,7 @@ internal sealed class DcompGlassWindow : IDisposable
 
                 if (_swapChain == null || rect.Width != _swapWidth || rect.Height != _swapHeight)
                 {
+                    Diagnostics.Log($"[DComp] Resize 到 {rect.Width}×{rect.Height}");
                     Resize(rect);
                 }
 
@@ -355,6 +356,7 @@ internal sealed class DcompGlassWindow : IDisposable
                     }
                 }
 
+                if (_loopErrors < 3) Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
                 if (gotFrame || (dirty && sincePresent.ElapsedMilliseconds > 16))
                 {
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
@@ -374,7 +376,18 @@ internal sealed class DcompGlassWindow : IDisposable
             }
             catch (Exception ex)
             {
-                Diagnostics.Log("[DComp] 帧循环异常：" + ex.GetType().Name + " " + ex.Message);
+                _loopErrors++;
+                if (_loopErrors <= 3)
+                {
+                    Diagnostics.Log("[DComp] 帧循环异常：" + ex.GetType().Name + " " + ex.Message);
+                    Diagnostics.Log("[DComp] 异常位置：" + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
+                }
+                if (_loopErrors == 3)
+                {
+                    Diagnostics.Log("[DComp] 连续失败，停止 DComp 帧循环并回落");
+                    _stop = true;
+                }
+
                 Thread.Sleep(50);
             }
         }
@@ -382,6 +395,7 @@ internal sealed class DcompGlassWindow : IDisposable
 
     private int _swapWidth;
     private int _swapHeight;
+    private int _loopErrors;
 
     private void Resize(Rectangle rect)
     {
@@ -402,8 +416,11 @@ internal sealed class DcompGlassWindow : IDisposable
         };
 
         _swapChain = _factory.CreateSwapChainForComposition(_device, desc, null);
+        if (_swapChain == null) throw new InvalidOperationException("CreateSwapChainForComposition 返回 null");
+        Diagnostics.Log("[DComp] 交换链已创建");
         _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
         _swapChain2.MaximumFrameLatency = 1;
+        Diagnostics.Log("[DComp] 帧延迟=1 已设置");
 
         using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
         {
@@ -415,6 +432,7 @@ internal sealed class DcompGlassWindow : IDisposable
         CreateHalfTextures(rect);
         _visual.SetContent(_swapChain);
         _dcomp.Commit();
+        Diagnostics.Log("[DComp] 视觉已绑定并 Commit");
     }
 
     private void CreateHalfTextures(Rectangle rect)
