@@ -26,7 +26,9 @@ internal readonly record struct DcompGlassParams(
     double SurfaceOpacity,
     double HighlightOpacity,
     double InnerShadowOpacity,
-    bool Chromatic);
+    bool Chromatic,
+    bool DepthEffect,
+    double Scale);
 
 /// <summary>
 /// DirectComposition 版液态玻璃：独立的分层窗口，内容由 D3D11 直接交给合成器。
@@ -113,7 +115,13 @@ internal sealed class DcompGlassWindow : IDisposable
         public float HighlightOpacity;
         public float InnerShadowOpacity;
         public float Chromatic;
-        public Vector2 BlurDir;
+        public float DepthEffect;
+        public float StrokeWidth;
+        public float InnerShadowPx;
+        public float BlurDirX;
+        public float BlurDirY;
+        public float PadX;
+        public float PadY;
     }
 
     private readonly IntPtr _hwnd;
@@ -801,8 +809,18 @@ internal sealed class DcompGlassWindow : IDisposable
             HighlightOpacity = (float)p.HighlightOpacity,
             InnerShadowOpacity = (float)p.InnerShadowOpacity,
             Chromatic = p.Chromatic ? 1 : 0,
-            BlurDir = blurDir
+            DepthEffect = p.DepthEffect ? 1 : 0,
+            // legacy：StrokeWidth = ceil(0.5*scale)*2，外加 0.25*scale 的模糊，这里并入描边宽度
+            StrokeWidth = (float)Math.Max(2.0, (Math.Ceiling(0.5 * p.Scale) * 2.0 + 0.5 * p.Scale)),
+            InnerShadowPx = (float)Math.Max(2.0, p.RadiusPx * 1.2),
+            BlurDirX = blurDir.X,
+            BlurDirY = blurDir.Y
         };
+
+        if (Marshal.SizeOf<CbParams>() % 16 != 0)
+        {
+            throw new InvalidOperationException($"常量缓冲大小 {Marshal.SizeOf<CbParams>()} 不是 16 的倍数");
+        }
 
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
         try
@@ -841,7 +859,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.Draw(3, 0);
 
         // 2) 横向模糊
-        SetConstants(rect, p, new Vector2((float)(p.BlurRadiusPx / 3.0 / halfW), 0));
+        SetConstants(rect, p, new Vector2((float)(p.BlurRadiusPx / 1.75 / rect.Width), 0));
         _context.OMSetRenderTargets(_halfBRtv);
         _context.PSSetShader(_psBlur);
         _context.PSSetShaderResource(0, _halfASrv);
@@ -849,7 +867,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.Draw(3, 0);
 
         // 3) 纵向模糊
-        SetConstants(rect, p, new Vector2(0, (float)(p.BlurRadiusPx / 3.0 / halfH)));
+        SetConstants(rect, p, new Vector2(0, (float)(p.BlurRadiusPx / 1.75 / rect.Height)));
         _context.OMSetRenderTargets(_halfARtv);
         _context.PSSetShaderResource(0, _halfBSrv);
         if (dbg) Diagnostics.Log("[DComp] Draw：纵向模糊");
