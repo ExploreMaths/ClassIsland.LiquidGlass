@@ -303,6 +303,11 @@ internal sealed class DcompGlassWindow : IDisposable
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
     public void Update(Rectangle rectPx, DcompGlassParams parameters)
     {
+        if (_paramsLogged++ == 0)
+        {
+            Diagnostics.Log($"[DComp] 参数 r={parameters.RadiusPx:F1} 折射高={parameters.RefractionHeightPx:F1} 折射量={parameters.RefractionAmountPx:F1} 模糊={parameters.BlurRadiusPx:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.Chromatic}");
+        }
+
         lock (_gate)
         {
             if (rectPx != _rect || parameters != _params)
@@ -503,6 +508,7 @@ internal sealed class DcompGlassWindow : IDisposable
     }
 
     private int _topmostLogged;
+    private int _paramsLogged;
     private int _swapWidth;
     private int _swapHeight;
     private int _loopErrors;
