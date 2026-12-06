@@ -6,6 +6,12 @@ name: E2E Windows
 # 「今天没有课程」空态，行数剧变，截图对准坍缩瞬间，专测 Bug① 行增删瞬移半高）
 on:
   workflow_dispatch:
+    inputs:
+      render:
+        description: '渲染路径'
+        type: choice
+        options: [legacy, dcomp]
+        default: legacy
   push:
     tags:
       - 'v*'
@@ -93,6 +99,12 @@ jobs:
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           Write-Host "Launching $exe"
           $env:LG_NO_EXCLUDE = '1'
+          # render=dcomp 时跑 DirectComposition 路径；截图要能看见玻璃，
+          # 所以同时关掉捕获排除（正式使用不能关，会自抓形成回授）。
+          if ('${{ github.event.inputs.render }}' -eq 'dcomp') {
+            $env:LG_RENDER = 'dcomp'
+            $env:LG_DCOMP_NO_EXCLUDE = '1'
+          }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
@@ -164,6 +176,19 @@ jobs:
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
+
+      - name: Check DComp path (only when render=dcomp)
+        if: github.event.inputs.render == 'dcomp'
+        shell: pwsh
+        run: |
+          $log = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
+          if (Test-Path $log) {
+            $dcomp = Select-String -Path $log -Pattern '\[DComp\]'
+            if ($dcomp) { $dcomp | ForEach-Object { Write-Host $_.Line } } else { Write-Host '没有 [DComp] 日志' }
+            if ($dcomp | Where-Object { $_.Line -match '启动失败|帧循环异常' }) {
+              throw "DComp 路径报错，见上面的 [DComp] 行"
+            }
+          } else { Write-Host "找不到 $log" }
 
       - name: Summarize latency (motion backdrop)
         if: always()

@@ -1,3 +1,4 @@
+using ClassIsland.LiquidGlass.Rendering.Dcomp;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -195,6 +196,11 @@ public sealed class LiquidGlassSurface : Control
         _itemsControl ??= FindItemsControl();
         _source ??= BackdropSourceFactory.Create(_settings, _window);
 
+        if (Environment.GetEnvironmentVariable("LG_RENDER") == "dcomp")
+        {
+            StartDcomp();
+        }
+
         _lastTick = DateTime.UtcNow;
         // 优先级必须是 Input 而不是 Render：挂在 Render 上的定时器会被宿主每帧重绘
         // （时钟/进度条/文本）饿住，实测设定 17ms 实际 70~90ms 才跑一拍，抓屏只剩 11~17 次/秒，
@@ -253,6 +259,9 @@ public sealed class LiquidGlassSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _settings.PropertyChanged -= OnSettingsChanged;
+        _dcomp?.Dispose();
+        _dcomp = null;
+        _dcompTried = false;
         _timer?.Stop();
         _timer = null;
         _source?.Dispose();
@@ -384,6 +393,13 @@ public sealed class LiquidGlassSurface : Control
                 _baked = null;
             }
 
+            SetTickInterval(false, idle: true);
+            return;
+        }
+
+        if (_dcomp != null)
+        {
+            ForwardToDcomp(rects);
             SetTickInterval(false, idle: true);
             return;
         }
@@ -869,6 +885,12 @@ public sealed class LiquidGlassSurface : Control
 
         if (!_settings.Enabled || _rects.Count == 0 || !IsEffectivelyVisible)
         {
+            return;
+        }
+
+        if (_dcomp != null)
+        {
+            // DComp 路径：玻璃由独立的分层窗口画，这里保持全透明，让下面的窗口透上来
             return;
         }
 
@@ -1559,6 +1581,104 @@ public sealed class LiquidGlassSurface : Control
 
     private GpuBakeEngine? _gpuEngine;
     private bool _gpuTried;
+
+    // DirectComposition 路径（LG_RENDER=dcomp）：玻璃画在独立的分层窗口里，
+    // 本控件只负责量矩形与转发参数，不再烘焙、不再回读。
+    private DcompGlassWindow? _dcomp;
+    private bool _dcompTried;
+
+    private void StartDcomp()
+    {
+        if (_dcompTried)
+        {
+            return;
+        }
+
+        _dcompTried = true;
+        var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (DcompGlassWindow.TryStart(hwnd, out var window, out var error) && window != null)
+        {
+            _dcomp = window;
+            Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
+        }
+        else
+        {
+            Diagnostics.Log("[DComp] 启动失败，回落旧的抓屏烘焙路径：" + error);
+        }
+    }
+
+    /// <summary>
+    /// 把当前玻璃矩形与材质参数交给 DComp 窗口。坐标是物理像素——
+    /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds），
+    /// 不能用 PointToScreen，它的缩放链在岛窗口上是错的。
+    /// </summary>
+    private void ForwardToDcomp(List<GlassRect> rects)
+    {
+        try
+        {
+            if (!TryGetScreenRect(out var px))
+            {
+                return;
+            }
+
+            var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
+            var style = BuildStyle();
+            var pxI = new System.Drawing.Rectangle(
+                (int)Math.Round(px.X), (int)Math.Round(px.Y),
+                (int)Math.Round(px.Width), (int)Math.Round(px.Height));
+            _dcomp!.Update(pxI, new DcompGlassParams(
+                RadiusPx: rects[0].Radius * scale,
+                RefractionHeightPx: style.RefractionHeight * scale,
+                RefractionAmountPx: style.RefractionAmount * scale,
+                BlurRadiusPx: style.BlurRadius * scale,
+                Saturation: style.Saturation,
+                Brightness: style.Brightness,
+                Contrast: style.Contrast,
+                SurfaceOpacity: style.SurfaceOpacity,
+                HighlightOpacity: style.HighlightOpacity,
+                InnerShadowOpacity: style.InnerShadowOpacity,
+                Chromatic: style.ChromaticAberration));
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DComp] 转发参数失败：" + ex.Message);
+        }
+    }
+
+    private bool TryGetScreenRect(out Avalonia.Rect rect)
+    {
+        rect = default;
+        var top = TopLevel.GetTopLevel(this);
+        var hwnd = top?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        if (top == null || hwnd == IntPtr.Zero || !Win32.GetWindowRect(hwnd, out var wrc))
+        {
+            return false;
+        }
+
+        var tl0 = this.TranslatePoint(new Point(0, 0), top) ?? default;
+        var tl64 = this.TranslatePoint(new Point(64, 64), top) ?? new Point(64, 64);
+        var layoutX = (tl64.X - tl0.X) / 64.0;
+        var layoutY = (tl64.Y - tl0.Y) / 64.0;
+        var winX = top.Bounds.Width > 1 ? (wrc.Right - wrc.Left) / top.Bounds.Width : 1;
+        var winY = top.Bounds.Height > 1 ? (wrc.Bottom - wrc.Top) / top.Bounds.Height : 1;
+        if (!(layoutX > 0)) layoutX = 1;
+        if (!(layoutY > 0)) layoutY = 1;
+        if (!(winX > 0)) winX = 1;
+        if (!(winY > 0)) winY = 1;
+
+        var x = wrc.Left + tl0.X * winX;
+        var y = wrc.Top + tl0.Y * winY;
+        var w = Bounds.Width * layoutX * winX;
+        var h = Bounds.Height * layoutY * winY;
+        if (w < 1 || h < 1)
+        {
+            return false;
+        }
+
+        _windowPixelScale = (float)(layoutX * winX);
+        rect = new Avalonia.Rect(Math.Round(x), Math.Round(y), Math.Round(w), Math.Round(h));
+        return true;
+    }
 
     private GlassStyle BuildStyle()
     {

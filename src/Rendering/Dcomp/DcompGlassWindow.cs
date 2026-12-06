@@ -1,0 +1,590 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Numerics;
+using System.Runtime.InteropServices;
+using SharpGen.Runtime;
+using Vortice.D3DCompiler;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DirectComposition;
+using Vortice.DXGI;
+using Vortice.Mathematics;
+
+namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
+
+/// <summary>
+/// 玻璃参数，长度单位已换算成物理像素（Opacity 一类仍是 0~1 系数）。
+/// </summary>
+internal readonly record struct DcompGlassParams(
+    double RadiusPx,
+    double RefractionHeightPx,
+    double RefractionAmountPx,
+    double BlurRadiusPx,
+    double Saturation,
+    double Brightness,
+    double Contrast,
+    double SurfaceOpacity,
+    double HighlightOpacity,
+    double InnerShadowOpacity,
+    bool Chromatic);
+
+/// <summary>
+/// DirectComposition 版液态玻璃：独立的分层窗口，内容由 D3D11 直接交给合成器。
+/// <para>
+/// 与旧路径的根本差别：旧路径是「抓屏 → CPU 烘焙 → 回读 → Avalonia 软件合成」四次搬运，
+/// 这里只有「DD 抓屏（GPU 纹理）→ 着色器采样 → Present」，中间不回 CPU，也不经过 Avalonia。
+/// </para>
+/// <para>
+/// 窗口用 <c>WS_EX_NOREDIRECTIONBITMAP</c>（没有重定向表面），并以
+/// <c>WDA_EXCLUDEFROMCAPTURE</c> 从屏幕捕获里排除自己，避免 DD 抓到自己形成递归。
+/// 该排除在 DD 里是「洞」而不是黑块，已由 tools/dcomp-probe 在真实 GPU 与 WARP 上验证。
+/// </para>
+/// </summary>
+internal sealed class DcompGlassWindow : IDisposable
+{
+    private const int WS_POPUP = unchecked((int)0x80000000);
+    private const int WS_EX_TOPMOST = 0x00000008;
+    private const int WS_EX_TRANSPARENT = 0x00000020;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+    private const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const uint SWP_NOOWNERZORDER = 0x0200;
+    private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEX
+    {
+        public uint cbSize;
+        public uint style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra;
+        public int cbWndExtra;
+        public IntPtr hInstance;
+        public IntPtr hIcon;
+        public IntPtr hCursor;
+        public IntPtr hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    private delegate IntPtr WndProcDelegate(IntPtr hwnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern ushort RegisterClassEx(ref WNDCLASSEX lpwcx);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowEx(int exStyle, string className, string windowName,
+        int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+
+    [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
+        int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
+    [DllImport("kernel32.dll")] private static extern IntPtr WaitForSingleObject(IntPtr handle, uint ms);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CbParams
+    {
+        public Vector2 BandSize;
+        public Vector2 ScreenSize;
+        public Vector2 BandOrigin;
+        public Vector2 Radius;
+        public float RefractionHeight;
+        public float RefractionAmount;
+        public float BlurRadius;
+        public float Saturation;
+        public float Brightness;
+        public float Contrast;
+        public float Opacity;
+        public float HighlightOpacity;
+        public float InnerShadowOpacity;
+        public float Chromatic;
+        public Vector2 BlurDir;
+        public Vector2 Pad;
+    }
+
+    private readonly IntPtr _hwnd;
+    private readonly IntPtr _below;
+    private readonly Thread _thread;
+    private readonly ManualResetEventSlim _wake = new(false);
+    private readonly object _gate = new();
+
+    private readonly DesktopDuplicationCapture _capture;
+    private readonly IDCompositionDevice _dcomp;
+    private readonly IDCompositionTarget _target;
+    private readonly IDCompositionVisual _visual;
+    private readonly IDXGIFactory2 _factory;
+    private readonly ID3D11Device _device;
+    private readonly ID3D11DeviceContext _context;
+
+    private readonly ID3D11VertexShader _vs;
+    private readonly ID3D11PixelShader _psDown;
+    private readonly ID3D11PixelShader _psBlur;
+    private readonly ID3D11PixelShader _psComposite;
+    private readonly ID3D11SamplerState _sampler;
+    private readonly ID3D11Buffer _cbuffer;
+    private readonly ID3D11RasterizerState _raster;
+
+    private IDXGISwapChain1? _swapChain;
+    private IDXGISwapChain2? _swapChain2;
+    private ID3D11RenderTargetView? _backBufferRtv;
+    private ID3D11Texture2D? _halfA;
+    private ID3D11RenderTargetView? _halfARtv;
+    private ID3D11ShaderResourceView? _halfASrv;
+    private ID3D11Texture2D? _halfB;
+    private ID3D11RenderTargetView? _halfBRtv;
+    private ID3D11ShaderResourceView? _halfBSrv;
+    private ID3D11ShaderResourceView? _screenSrv;
+    private IntPtr _lastScreenTexture;
+
+    private Rectangle _rect;
+    private DcompGlassParams _params;
+    private bool _dirty = true;
+    private volatile bool _stop;
+
+    private DcompGlassWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
+        IDCompositionDevice dcomp, IDCompositionTarget target, IDCompositionVisual visual,
+        IDXGIFactory2 factory, ID3D11Device device, ID3D11DeviceContext context,
+        ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psBlur, ID3D11PixelShader psComposite,
+        ID3D11SamplerState sampler, ID3D11Buffer cbuffer, ID3D11RasterizerState raster)
+    {
+        _hwnd = hwnd;
+        _below = below;
+        _capture = capture;
+        _dcomp = dcomp;
+        _target = target;
+        _visual = visual;
+        _factory = factory;
+        _device = device;
+        _context = context;
+        _vs = vs;
+        _psDown = psDown;
+        _psBlur = psBlur;
+        _psComposite = psComposite;
+        _sampler = sampler;
+        _cbuffer = cbuffer;
+        _raster = raster;
+
+        _thread = new Thread(Loop) { IsBackground = true, Name = "LG-DComp" };
+        _thread.Start();
+    }
+
+    /// <summary>创建窗口与设备。任何一步失败都返回 false，由调用方回落到旧的 Magnification 路径。</summary>
+    public static bool TryStart(IntPtr below, out DcompGlassWindow? window, out string error)
+    {
+        window = null;
+        error = string.Empty;
+
+        if (!DesktopDuplicationCapture.TryCreate(out var capture, out error) || capture == null)
+        {
+            return false;
+        }
+
+        var hwnd = IntPtr.Zero;
+        IDCompositionDevice? dcomp = null;
+        IDCompositionTarget? target = null;
+        IDCompositionVisual? visual = null;
+        IDXGIFactory2? factory = null;
+        try
+        {
+            var device = capture.Device;
+            var context = capture.Context;
+            factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
+
+            var wndProc = new WndProcDelegate((h, m, w, l) => DefWindowProc(h, m, w, l));
+            GCHandle.Alloc(wndProc); // 类注册后由系统持有函数指针，这里只需保证不被回收
+            var wc = new WNDCLASSEX
+            {
+                cbSize = (uint)Marshal.SizeOf<WNDCLASSEX>(),
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(wndProc),
+                hInstance = GetModuleHandle(null),
+                lpszClassName = "LiquidGlassDcomp"
+            };
+            RegisterClassEx(ref wc);
+
+            hwnd = CreateWindowEx(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                "LiquidGlassDcomp", "Liquid Glass", WS_POPUP, 0, 0, 8, 8,
+                IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
+            if (hwnd == IntPtr.Zero)
+            {
+                error = "CreateWindowEx 失败，err=" + Marshal.GetLastWin32Error();
+                return false;
+            }
+
+            if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1")
+            {
+                // 仅用于 CI 截图验证：不排除自己，玻璃才会出现在截图里。
+                // 代价是 DD 会抓到自己形成回授，静态画面下会略微糊，不能用于正式使用。
+                Diagnostics.Log("[DComp] 已关闭捕获排除（仅调试用）");
+            }
+            else
+            {
+                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
+
+            using (var dxgiDevice = device.QueryInterface<IDXGIDevice>())
+            {
+                dcomp = DComp.DCompositionCreateDevice<IDCompositionDevice>(dxgiDevice);
+            }
+            dcomp.CreateTargetForHwnd(hwnd, true, out target);
+            visual = dcomp.CreateVisual();
+            target.SetRoot(visual);
+            dcomp.Commit();
+
+            var vs = CompileVs(device, GlassEffectHlsl.Common, GlassEffectHlsl.VertexEntry);
+            var psDown = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.DownEntry);
+            var psBlur = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.BlurEntry);
+            var psComposite = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.CompositeEntry);
+
+            var sampler = device.CreateSamplerState(new SamplerDescription
+            {
+                Filter = Filter.MinMagMipLinear,
+                AddressU = TextureAddressMode.Clamp,
+                AddressV = TextureAddressMode.Clamp,
+                AddressW = TextureAddressMode.Clamp,
+                ComparisonFunc = ComparisonFunction.Never,
+                MaxLOD = float.MaxValue
+            });
+
+            var cbuffer = device.CreateBuffer(new BufferDescription(
+                (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Default,
+                CpuAccessFlags.None, ResourceOptionFlags.None, 0));
+
+            var raster = device.CreateRasterizerState(new RasterizerDescription
+            {
+                CullMode = CullMode.None,
+                FillMode = FillMode.Solid,
+                ScissorEnable = false
+            });
+
+            ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
+
+            window = new DcompGlassWindow(hwnd, below, capture, dcomp, target, visual, factory,
+                device, context, vs, psDown, psBlur, psComposite, sampler, cbuffer, raster);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.GetType().Name + ": " + ex.Message;
+            visual?.Dispose();
+            target?.Dispose();
+            dcomp?.Dispose();
+            if (hwnd != IntPtr.Zero) DestroyWindow(hwnd);
+            capture.Dispose();
+            return false;
+        }
+    }
+
+    /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
+    public void Update(Rectangle rectPx, DcompGlassParams parameters)
+    {
+        lock (_gate)
+        {
+            if (rectPx != _rect || parameters != _params)
+            {
+                _rect = rectPx;
+                _params = parameters;
+                _dirty = true;
+            }
+        }
+
+        _wake.Set();
+    }
+
+    private void Loop()
+    {
+        var sincePresent = Stopwatch.StartNew();
+        while (!_stop)
+        {
+            Rectangle rect;
+            DcompGlassParams p;
+            bool dirty;
+            lock (_gate)
+            {
+                rect = _rect;
+                p = _params;
+                dirty = _dirty;
+                _dirty = false;
+            }
+
+            try
+            {
+                if (rect.Width < 8 || rect.Height < 8)
+                {
+                    _wake.Wait(16);
+                    continue;
+                }
+
+                if (_swapChain == null || rect.Width != _swapWidth || rect.Height != _swapHeight)
+                {
+                    Resize(rect);
+                }
+
+                SetWindowPos(_hwnd, _below, rect.X, rect.Y, rect.Width, rect.Height,
+                    SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+
+                var gotFrame = false;
+                if (_capture.TryAcquire(out var tex, out _) && tex != null)
+                {
+                    try
+                    {
+                        BindScreenTexture(tex);
+                        Draw(rect, p);
+                        gotFrame = true;
+                    }
+                    finally
+                    {
+                        _capture.Release();
+                        tex.Dispose();
+                    }
+                }
+
+                if (gotFrame || (dirty && sincePresent.ElapsedMilliseconds > 16))
+                {
+                    // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
+                    if (!gotFrame && _screenSrv != null) Draw(rect, p);
+                    _swapChain!.Present(0, PresentFlags.None);
+                    sincePresent.Restart();
+                }
+
+                // 等合成器节拍，避免空转打满 CPU
+                if (_swapChain2 != null)
+                {
+                    var waitable = _swapChain2.FrameLatencyWaitableObject;
+                    if (waitable != IntPtr.Zero) WaitForSingleObject(waitable, 8);
+                }
+
+                _wake.Wait(2);
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Log("[DComp] 帧循环异常：" + ex.GetType().Name + " " + ex.Message);
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    private int _swapWidth;
+    private int _swapHeight;
+
+    private void Resize(Rectangle rect)
+    {
+        ReleaseSwapChain();
+
+        var desc = new SwapChainDescription1
+        {
+            Width = (uint)rect.Width,
+            Height = (uint)rect.Height,
+            Format = Format.B8G8R8A8_UNorm,
+            BufferCount = 2,
+            BufferUsage = Usage.RenderTargetOutput,
+            SampleDescription = new SampleDescription(1, 0),
+            Scaling = Scaling.Stretch,
+            SwapEffect = SwapEffect.FlipSequential,
+            AlphaMode = AlphaMode.Premultiplied,
+            Flags = SwapChainFlags.None
+        };
+
+        _swapChain = _factory.CreateSwapChainForComposition(_device, desc, null);
+        _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
+        _swapChain2.MaximumFrameLatency = 1;
+
+        using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
+        {
+            _backBufferRtv = _device.CreateRenderTargetView(backBuffer);
+        }
+
+        _swapWidth = rect.Width;
+        _swapHeight = rect.Height;
+        CreateHalfTextures(rect);
+        _visual.SetContent(_swapChain);
+        _dcomp.Commit();
+    }
+
+    private void CreateHalfTextures(Rectangle rect)
+    {
+        _halfA?.Dispose(); _halfARtv?.Dispose(); _halfASrv?.Dispose();
+        _halfB?.Dispose(); _halfBRtv?.Dispose(); _halfBSrv?.Dispose();
+
+        var desc = new Texture2DDescription
+        {
+            Width = (uint)Math.Max(1, rect.Width / 2),
+            Height = (uint)Math.Max(1, rect.Height / 2),
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None
+        };
+
+        _halfA = _device.CreateTexture2D(desc);
+        _halfARtv = _device.CreateRenderTargetView(_halfA);
+        _halfASrv = _device.CreateShaderResourceView(_halfA);
+        _halfB = _device.CreateTexture2D(desc);
+        _halfBRtv = _device.CreateRenderTargetView(_halfB);
+        _halfBSrv = _device.CreateShaderResourceView(_halfB);
+    }
+
+    private void BindScreenTexture(ID3D11Texture2D tex)
+    {
+        // DD 会在少数几张表面之间轮换，指针相同时复用 SRV，省掉每帧创建的开销
+        var ptr = tex.NativePointer;
+        if (ptr == _lastScreenTexture && _screenSrv != null) return;
+        _screenSrv?.Dispose();
+        _screenSrv = _device.CreateShaderResourceView(tex);
+        _lastScreenTexture = ptr;
+    }
+
+    private unsafe void SetConstants(Rectangle rect, DcompGlassParams p, Vector2 blurDir)
+    {
+        var screen = _capture.OutputRect;
+        var cb = new CbParams
+        {
+            BandSize = new Vector2(rect.Width, rect.Height),
+            ScreenSize = new Vector2(screen.Width, screen.Height),
+            BandOrigin = new Vector2(rect.X - screen.X, rect.Y - screen.Y),
+            Radius = new Vector2((float)Math.Max(1, p.RadiusPx), 0),
+            RefractionHeight = (float)Math.Max(1, p.RefractionHeightPx),
+            RefractionAmount = (float)p.RefractionAmountPx,
+            BlurRadius = (float)p.BlurRadiusPx,
+            Saturation = (float)p.Saturation,
+            Brightness = (float)p.Brightness,
+            Contrast = (float)p.Contrast,
+            Opacity = (float)p.SurfaceOpacity,
+            HighlightOpacity = (float)p.HighlightOpacity,
+            InnerShadowOpacity = (float)p.InnerShadowOpacity,
+            Chromatic = p.Chromatic ? 1 : 0,
+            BlurDir = blurDir
+        };
+
+        var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
+        try
+        {
+            Marshal.StructureToPtr(cb, mapped.DataPointer, false);
+        }
+        finally
+        {
+            _context.Unmap(_cbuffer, 0);
+        }
+    }
+
+    private void Draw(Rectangle rect, DcompGlassParams p)
+    {
+        if (_swapChain == null || _backBufferRtv == null || _screenSrv == null) return;
+
+        var halfW = Math.Max(1, rect.Width / 2);
+        var halfH = Math.Max(1, rect.Height / 2);
+
+        _context.RSSetState(_raster);
+        _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        _context.VSSetShader(_vs);
+        _context.VSSetConstantBuffer(0, _cbuffer);
+        _context.PSSetConstantBuffer(0, _cbuffer);
+        _context.PSSetSampler(0, _sampler);
+
+        // 1) 降采样到半分辨率
+        SetConstants(rect, p, Vector2.Zero);
+        _context.OMSetRenderTargets(_halfARtv);
+        _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
+        _context.PSSetShader(_psDown);
+        _context.PSSetShaderResource(0, _screenSrv);
+        _context.Draw(3, 0);
+
+        // 2) 横向模糊
+        SetConstants(rect, p, new Vector2((float)(p.BlurRadiusPx / 3.0 / halfW), 0));
+        _context.OMSetRenderTargets(_halfBRtv);
+        _context.PSSetShader(_psBlur);
+        _context.PSSetShaderResource(0, _halfASrv);
+        _context.Draw(3, 0);
+
+        // 3) 纵向模糊
+        SetConstants(rect, p, new Vector2(0, (float)(p.BlurRadiusPx / 3.0 / halfH)));
+        _context.OMSetRenderTargets(_halfARtv);
+        _context.PSSetShaderResource(0, _halfBSrv);
+        _context.Draw(3, 0);
+
+        // 4) 折射 + 色散 + 边光 + 圆角遮罩，直接写交换链
+        SetConstants(rect, p, Vector2.Zero);
+        _context.OMSetRenderTargets(_backBufferRtv);
+        _context.RSSetViewport(new Viewport(0, 0, rect.Width, rect.Height));
+        _context.PSSetShader(_psComposite);
+        _context.PSSetShaderResource(0, _halfASrv);
+        _context.Draw(3, 0);
+
+        // 解绑，避免下一帧同一资源既当 RT 又当 SRV
+        _context.PSSetShaderResource(0, null);
+        _context.OMSetRenderTargets((ID3D11RenderTargetView?)null);
+    }
+
+    private static ID3D11VertexShader CompileVs(ID3D11Device device, string source, string entry)
+    {
+        return device.CreateVertexShader(CompileBlob(source, entry, GlassEffectHlsl.VertexProfile).Span);
+    }
+
+    private static ID3D11PixelShader CompilePs(ID3D11Device device, string source, string entry)
+    {
+        return device.CreatePixelShader(CompileBlob(source, entry, GlassEffectHlsl.PixelProfile).Span);
+    }
+
+    private static ReadOnlyMemory<byte> CompileBlob(string source, string entry, string profile)
+    {
+        try
+        {
+            return Compiler.Compile(source, entry, profile, "lg-dcomp.hlsl", ShaderFlags.OptimizationLevel3, EffectFlags.None);
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"着色器编译失败（{entry}）：{ex.Message}", ex);
+        }
+    }
+
+    private void ReleaseSwapChain()
+    {
+        _halfA?.Dispose(); _halfA = null;
+        _halfARtv?.Dispose(); _halfARtv = null;
+        _halfASrv?.Dispose(); _halfASrv = null;
+        _halfB?.Dispose(); _halfB = null;
+        _halfBRtv?.Dispose(); _halfBRtv = null;
+        _halfBSrv?.Dispose(); _halfBSrv = null;
+        _backBufferRtv?.Dispose(); _backBufferRtv = null;
+        _swapChain2?.Dispose(); _swapChain2 = null;
+        _swapChain?.Dispose(); _swapChain = null;
+    }
+
+    public void Dispose()
+    {
+        _stop = true;
+        _wake.Set();
+        if (!_thread.Join(1500))
+        {
+            Diagnostics.Log("[DComp] 帧循环未在 1.5s 内退出");
+        }
+
+        ReleaseSwapChain();
+        _screenSrv?.Dispose();
+        _visual.Dispose();
+        _target.Dispose();
+        _dcomp.Dispose();
+        _factory.Dispose();
+        _raster.Dispose();
+        _cbuffer.Dispose();
+        _sampler.Dispose();
+        _psComposite.Dispose();
+        _psBlur.Dispose();
+        _psDown.Dispose();
+        _vs.Dispose();
+        _capture.Dispose();
+        DestroyWindow(_hwnd);
+        _wake.Dispose();
+    }
+}

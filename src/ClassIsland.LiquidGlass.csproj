@@ -32,6 +32,15 @@
   </Target>
 
   <ItemGroup>
+    <!-- DirectComposition 路径：DD 抓屏 + D3D11 着色 + 合成器提交，全程不回 CPU。
+         运行时由 Windows 自带 d3dcompiler_47.dll 编译 HLSL，不额外分发编译器。 -->
+    <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
+    <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
+    <PackageReference Include="Vortice.DirectComposition" Version="3.8.3" />
+    <PackageReference Include="Vortice.D3DCompiler" Version="3.8.3" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- 设置页用 FluentAvalonia 的 SettingsExpander，和官方设置页保持同一种卡片。
          版本与 ClassIsland 2.x 一致（ClassIsland.Core 里就是 2.4.1）；运行时由宿主提供，不随插件分发。 -->
     <PackageReference Include="FluentAvaloniaUI" Version="2.4.1">
