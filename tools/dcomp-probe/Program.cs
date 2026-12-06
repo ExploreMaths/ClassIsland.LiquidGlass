@@ -304,7 +304,7 @@ internal static class Probe
             {
                 var src = IntPtr.Add(mapped.DataPointer, (int)((rect.Y + y) * mapped.RowPitch + rect.X * 4));
                 var dst = IntPtr.Add(data.Scan0, y * data.Stride);
-                CopyMemory(dst, src, (uint)(rect.Width * 4));
+                CopyMemory(dst, src, rect.Width * 4);
             }
             bmp.UnlockBits(data);
             context.Unmap(staging, 0);
@@ -313,7 +313,10 @@ internal static class Probe
         throw new InvalidOperationException("没抓到帧");
     }
 
-    [DllImport("kernel32.dll")] private static extern void CopyMemory(IntPtr dest, IntPtr src, uint length);
+    private static unsafe void CopyMemory(IntPtr dest, IntPtr src, int length)
+    {
+        Buffer.MemoryCopy(src.ToPointer(), dest.ToPointer(), length, length);
+    }
 
     private static Color SampleAverage(Bitmap bmp, int cx, int cy, int half)
     {
