@@ -84,6 +84,7 @@ public sealed class LiquidGlassSurface : Control
     private bool _dirty = true;
     private int _dirtyVersion;
     private bool _bakeInFlight;
+    private bool _dumpedLegacy;
     private bool _detachPending;
 
     // 自动前景色（对应上游 Experiments 里的 Adaptive luminance glass）：
@@ -1475,7 +1476,7 @@ public sealed class LiquidGlassSurface : Control
             sw.Stop();
 
             // 诊断用：把旧路径烘出来的整块图层导出，和 DComp 的交换链导出图同尺寸、同坐标，可逐像素比
-            if (image != null && Environment.GetEnvironmentVariable("LG_LEGACY_DUMP") == "1")
+            if (image != null && !_dumpedLegacy && Environment.GetEnvironmentVariable("LG_LEGACY_DUMP") == "1")
             {
                 try
                 {
@@ -1486,6 +1487,7 @@ public sealed class LiquidGlassSurface : Control
                     {
                         using var fs = System.IO.File.Create(path);
                         data.SaveTo(fs);
+                            _dumpedLegacy = true;
                         Diagnostics.Log($"[LG-DUMP] 旧路径图层已导出 {path}（{w}×{h}）");
                     }
                 }
