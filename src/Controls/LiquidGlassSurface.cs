@@ -1474,6 +1474,27 @@ public sealed class LiquidGlassSurface : Control
             }
             sw.Stop();
 
+            // 诊断用：把旧路径烘出来的整块图层导出，和 DComp 的交换链导出图同尺寸、同坐标，可逐像素比
+            if (image != null && Environment.GetEnvironmentVariable("LG_LEGACY_DUMP") == "1")
+            {
+                try
+                {
+                    var dir = Environment.GetEnvironmentVariable("LG_DUMP_DIR") ?? ".";
+                    var path = System.IO.Path.Combine(dir, "liquidglass-legacy.png");
+                    using var data = image.Encode(SKEncodedImageFormat.Png, 100);
+                    if (data != null)
+                    {
+                        using var fs = System.IO.File.Create(path);
+                        data.SaveTo(fs);
+                        Diagnostics.Log($"[LG-DUMP] 旧路径图层已导出 {path}（{w}×{h}）");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.Log("[LG-DUMP] 旧路径图层导出失败：" + ex.Message);
+                }
+            }
+
             Dispatcher.UIThread.Post(() =>
             {
                 _bakeInFlight = false;

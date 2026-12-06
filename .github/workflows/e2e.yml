@@ -142,6 +142,9 @@ jobs:
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
+          # 旧路径烘焙图层也导出，与 DComp 交换链导出图同尺寸同坐标，可逐像素比
+          $env:LG_LEGACY_DUMP = '1'
+          $env:LG_DUMP_DIR = "$env:LOCALAPPDATA\ClassIsland"
 
           # —— 运动背景：无边框全宽窗口，每 16ms 换一次颜色（12 色循环，不是两色交替）。
           # 静止桌面上只有时钟在跳，量不出「拖动/滚动时玻璃跟不跟得上」这条最关键的链路。
@@ -212,6 +215,7 @@ jobs:
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-legacy*.png" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
