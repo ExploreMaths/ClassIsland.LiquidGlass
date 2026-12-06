@@ -356,7 +356,7 @@ internal sealed class DcompGlassWindow : IDisposable
     {
         if (_paramsLogged++ == 0)
         {
-            Diagnostics.Log($"[DComp] 参数 r={parameters.RadiusPx:F1} 折射高={parameters.RefractionHeightPx:F1} 折射量={parameters.RefractionAmountPx:F1} 模糊={parameters.BlurRadiusPx:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.Chromatic}");
+            Diagnostics.Log($"[DComp] 参数 r={parameters.RadiusPx:F1} 折射高={parameters.RefractionHeightPx:F1} 折射量={parameters.RefractionAmountPx:F1} 模糊={parameters.BlurRadiusPx:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.Chromatic} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
         }
 
         lock (_gate)
