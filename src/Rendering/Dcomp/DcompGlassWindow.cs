@@ -238,6 +238,14 @@ internal sealed class DcompGlassWindow : IDisposable
             else
             {
                 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                // 宿主窗口也必须排除：岛本身是透明的，只画文字；不排除的话 DD 会抓到
+                // 这些文字，玻璃再把它们模糊一遍贴在自己身上，形成「重影文字」。
+                // 旧路径由 MagnificationBackdropSource 负责，DComp 路径没有那个源，得自己做。
+                if (below != IntPtr.Zero && Environment.GetEnvironmentVariable("LG_NO_EXCLUDE") != "1")
+                {
+                    var ok = SetWindowDisplayAffinity(below, WDA_EXCLUDEFROMCAPTURE);
+                    Diagnostics.Log($"[DComp] 宿主窗口排除捕获={ok}");
+                }
             }
 
             Diagnostics.Log("[DComp] 步骤：DCompositionCreateDevice");
