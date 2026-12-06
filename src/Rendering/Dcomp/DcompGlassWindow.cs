@@ -29,7 +29,8 @@ internal readonly record struct DcompGlassParams(
     bool Chromatic,
     bool DepthEffect,
     double Scale,
-    double ShadowRadiusPx);
+    double ShadowRadiusPx,
+    int HighlightStyle);
 
 /// <summary>一条玻璃带：控件局部坐标换算到窗口像素后的矩形 + 圆角半径。</summary>
 internal readonly record struct DcompBand(Rectangle Rect, double RadiusPx);
@@ -124,15 +125,19 @@ internal sealed class DcompGlassWindow : IDisposable
         public float Chromatic;
         public float DepthEffect;
         public float StrokeWidth;
-        public float InnerShadowPx;
-        public float BDX, BDY;
+        public float StrokeBlur;
+        public float HighlightStyle;
         public float BandCount;
-        public Vector4 Band0, Band1, Band2, Band3;
-        public float BR0, BR1, BR2, BR3;
+        public float RefractionPad;
+        public float BDX, BDY;
         public float ShadowOy;
         public float ShadowAlpha;
+        public float InnerSigma;
         public float FullRes;
+        public float ApplyColor;
         public float Pad1;
+        public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7;
+        public float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7;
     }
 
     private readonly IntPtr _hwnd;
@@ -154,6 +159,7 @@ internal sealed class DcompGlassWindow : IDisposable
     private readonly ID3D11PixelShader _psBlur;
     private readonly ID3D11PixelShader _psComposite;
     private readonly ID3D11PixelShader _psShadow;
+    private readonly ID3D11PixelShader _psInner;
     private readonly ID3D11SamplerState _sampler;
     private readonly ID3D11Buffer _cbuffer;
     private readonly ID3D11RasterizerState _raster;
@@ -173,6 +179,12 @@ internal sealed class DcompGlassWindow : IDisposable
     private ID3D11Texture2D? _shadowB;
     private ID3D11RenderTargetView? _shadowBRtv;
     private ID3D11ShaderResourceView? _shadowBSrv;
+    private ID3D11Texture2D? _innerA;
+    private ID3D11RenderTargetView? _innerARtv;
+    private ID3D11ShaderResourceView? _innerASrv;
+    private ID3D11Texture2D? _innerB;
+    private ID3D11RenderTargetView? _innerBRtv;
+    private ID3D11ShaderResourceView? _innerBSrv;
     private bool _shadowDirty = true;
     private ID3D11ShaderResourceView? _screenSrv;
     private ID3D11Texture2D? _lumTex;
@@ -192,7 +204,7 @@ internal sealed class DcompGlassWindow : IDisposable
         IDCompositionDevice dcomp, IDCompositionTarget target, IDCompositionVisual visual,
         IDXGIFactory2 factory, ID3D11Device device, ID3D11DeviceContext context,
         ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psBlur, ID3D11PixelShader psComposite,
-        ID3D11PixelShader psShadow,
+        ID3D11PixelShader psShadow, ID3D11PixelShader psInner,
         ID3D11SamplerState sampler, ID3D11Buffer cbuffer, ID3D11RasterizerState raster)
     {
         _hwnd = hwnd;
@@ -209,6 +221,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _psBlur = psBlur;
         _psComposite = psComposite;
         _psShadow = psShadow;
+        _psInner = psInner;
         _sampler = sampler;
         _cbuffer = cbuffer;
         _raster = raster;
@@ -303,6 +316,7 @@ internal sealed class DcompGlassWindow : IDisposable
             var psBlur = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.BlurEntry);
             var psComposite = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.CompositeEntry);
             var psShadow = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.ShadowEntry);
+            var psInner = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.InnerEntry);
 
             Diagnostics.Log("[DComp] 步骤：采样器");
             var sampler = device.CreateSamplerState(new SamplerDescription
@@ -334,7 +348,7 @@ internal sealed class DcompGlassWindow : IDisposable
             ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
 
             window = new DcompGlassWindow(hwnd, below, capture, dcomp, target, visual, factory,
-                device, context, vs, psDown, psBlur, psComposite, psShadow, sampler, cbuffer, raster);
+                device, context, vs, psDown, psBlur, psComposite, psShadow, psInner, sampler, cbuffer, raster);
             return true;
         }
         catch (Exception ex)
@@ -375,7 +389,7 @@ internal sealed class DcompGlassWindow : IDisposable
             {
                 _rect = rectPx;
                 _params = parameters;
-                _bands = bands.Count > 4 ? bands.Take(4).ToArray() : bands.ToArray();
+                _bands = bands.Count > 8 ? bands.Take(8).ToArray() : bands.ToArray();
                 _dirty = true;
                 _shadowDirty = true;
             }
@@ -861,6 +875,15 @@ internal sealed class DcompGlassWindow : IDisposable
         _shadowB = _device.CreateTexture2D(desc);
         _shadowBRtv = _device.CreateRenderTargetView(_shadowB);
         _shadowBSrv = _device.CreateShaderResourceView(_shadowB);
+
+        _innerA?.Dispose(); _innerARtv?.Dispose(); _innerASrv?.Dispose();
+        _innerB?.Dispose(); _innerBRtv?.Dispose(); _innerBSrv?.Dispose();
+        _innerA = _device.CreateTexture2D(desc);
+        _innerARtv = _device.CreateRenderTargetView(_innerA);
+        _innerASrv = _device.CreateShaderResourceView(_innerA);
+        _innerB = _device.CreateTexture2D(desc);
+        _innerBRtv = _device.CreateRenderTargetView(_innerB);
+        _innerBSrv = _device.CreateShaderResourceView(_innerB);
         _shadowDirty = true;
     }
 
@@ -882,15 +905,14 @@ internal sealed class DcompGlassWindow : IDisposable
         _lastScreenTexture = ptr;
     }
 
-    private unsafe void SetConstants(Rectangle rect, DcompBand[] bands, DcompGlassParams p, Vector2 blurDir, float fullRes = 0)
+    private unsafe void SetConstants(Rectangle rect, DcompBand[] bands, DcompGlassParams p, Vector2 blurDir,
+        float fullRes = 0, bool applyColor = false)
     {
         var screen = _capture.OutputRect;
         var cb = new CbParams
         {
             BX = rect.Width,
             BY = rect.Height,
-            // 归一化必须用纹理的真实尺寸：DD 的输出矩形可能是逻辑坐标，和纹理尺寸不一致，
-            // 用错就会把整块内容按比例放大/缩小（表现为条纹变粗、文字发虚）。
             SX = _screenTexWidth > 0 ? _screenTexWidth : screen.Width,
             SY = _screenTexHeight > 0 ? _screenTexHeight : screen.Height,
             OX = rect.X - screen.X,
@@ -908,17 +930,22 @@ internal sealed class DcompGlassWindow : IDisposable
             InnerShadowOpacity = (float)p.InnerShadowOpacity,
             Chromatic = p.Chromatic ? 1 : 0,
             DepthEffect = p.DepthEffect ? 1 : 0,
-            // legacy：strokeWidth = ceil(0.5*scale)*2，MaskFilter 再按 0.25*scale 模糊
             StrokeWidth = (float)Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0),
-            InnerShadowPx = (float)Math.Max(2.0, p.ShadowRadiusPx * 2.5),
+            StrokeBlur = (float)(0.25 * p.Scale),
+            HighlightStyle = p.HighlightStyle,
+            BandCount = bands.Length,
+            RefractionPad = p.BlurRadiusPx > 0.1 ? (float)Math.Ceiling(p.BlurRadiusPx * 3.0) : 0f,
             BDX = blurDir.X,
             BDY = blurDir.Y,
-            BandCount = bands.Length,
-            Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
-            BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
             ShadowOy = (float)Math.Max(0.0, p.ShadowRadiusPx / 6.0),
             ShadowAlpha = 0.1f,
-            FullRes = fullRes
+            InnerSigma = (float)Math.Max(1.0, p.ShadowRadiusPx),
+            FullRes = fullRes,
+            ApplyColor = applyColor ? 1f : 0f,
+            Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
+            Band4 = Band(4), Band5 = Band(5), Band6 = Band(6), Band7 = Band(7),
+            BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
+            BR4 = BandR(4), BR5 = BandR(5), BR6 = BandR(6), BR7 = BandR(7)
         };
 
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
@@ -950,67 +977,109 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.PSSetConstantBuffer(0, _cbuffer);
         _context.PSSetSampler(0, _sampler);
 
-        var halfW = Math.Max(1, rect.Width / 2);
-        var halfH = Math.Max(1, rect.Height / 2);
+        var fullW = Math.Max(2, rect.Width);
+        var fullH = Math.Max(2, rect.Height);
+        var halfW = Math.Max(1, fullW / 2);
+        var halfH = Math.Max(1, fullH / 2);
         var dbg = _drawLogged++ < 1;
 
-        // 模糊为 0（transparent / adaptive 这类预设）时不降采样，直接全分辨率直通，
-        // 否则半分辨率的重采样会让画面比旧路径糊一层。
-        var sharp = p.BlurRadiusPx < 0.75;
+        // 与 GlassRenderer.PrepareContent 的短路条件一字不差：色控全中性且无模糊 → 原图直通
+        var neutral = Math.Abs(p.Saturation - 1) < 0.01 && Math.Abs(p.Brightness) < 0.001 &&
+                      Math.Abs(p.Contrast - 1) < 0.01;
+        var needBlur = p.BlurRadiusPx > 0.05;
+        var needColor = !neutral;
+        var sharp = !needBlur && !needColor;
+        var colorOnly = needColor && !needBlur;
 
-        // 1) 降采样到半分辨率 + 色控
-        SetConstants(rect, bands, p, Vector2.Zero);
-        _context.OMSetRenderTargets(_halfARtv!);
-        _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
-        _context.PSSetShader(_psDown);
-        _context.PSSetShaderResource(0, _screenSrv);
-        if (dbg) Diagnostics.Log("[DComp] Draw：降采样");
-        if (!sharp) _context.Draw(3, 0);
+        // 半分辨率纹理上的采样步长：σ/2.39 抽头间距，按全分辨率换算成 uv 步长
+        var blurStepX = (float)(p.BlurRadiusPx / 2.39) / fullW;
+        var blurStepY = (float)(p.BlurRadiusPx / 2.39) / fullH;
+        var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadiusPx) / 2.39) / fullW;
+        var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadiusPx) / 2.39) / fullH;
 
-        // 2) 横向模糊
-        SetConstants(rect, bands, p, new Vector2((float)(p.BlurRadiusPx / 2.39 / rect.Width), 0));
-        _context.OMSetRenderTargets(_halfBRtv!);
-        _context.PSSetShader(_psBlur);
-        _context.PSSetShaderResource(0, _halfASrv);
-        if (!sharp) _context.Draw(3, 0);
-
-        // 3) 纵向模糊
-        SetConstants(rect, bands, p, new Vector2(0, (float)(p.BlurRadiusPx / 2.39 / rect.Height)));
-        _context.OMSetRenderTargets(_halfARtv!);
-        _context.PSSetShaderResource(0, _halfBSrv);
-        if (!sharp) _context.Draw(3, 0);
-
-        // 4) 投影：几何不变就不重建（sigma = ShadowRadius，按 legacy 的整层模糊）
-        if (_shadowDirty && _shadowARtv != null && _shadowBRtv != null)
+        if (needColor || needBlur)
         {
             SetConstants(rect, bands, p, Vector2.Zero);
-            _context.OMSetRenderTargets(_shadowARtv);
-            _context.PSSetShader(_psShadow);
-            _context.PSSetShaderResource(0, null);
+            _context.OMSetRenderTargets(_halfARtv!);
+            _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
+            _context.PSSetShader(_psDown);
+            _context.PSSetShaderResource(0, _screenSrv);
+            if (dbg) Diagnostics.Log("[DComp] Draw：降采样 + 色控");
             _context.Draw(3, 0);
 
-            _context.PSSetShader(_psBlur);
-            SetConstants(rect, bands, p, new Vector2((float)(p.ShadowRadiusPx / 2.39 / rect.Width), 0));
-            _context.OMSetRenderTargets(_shadowBRtv);
-            _context.PSSetShaderResource(0, _shadowASrv);
-            _context.Draw(3, 0);
+            if (needBlur)
+            {
+                SetConstants(rect, bands, p, new Vector2(blurStepX, 0));
+                _context.OMSetRenderTargets(_halfBRtv!);
+                _context.PSSetShader(_psBlur);
+                _context.PSSetShaderResource(0, _halfASrv);
+                _context.Draw(3, 0);
 
-            SetConstants(rect, bands, p, new Vector2(0, (float)(p.ShadowRadiusPx / 2.39 / rect.Height)));
-            _context.OMSetRenderTargets(_shadowARtv);
-            _context.PSSetShaderResource(0, _shadowBSrv);
-            _context.Draw(3, 0);
-
-            _shadowDirty = false;
-            if (dbg) Diagnostics.Log("[DComp] Draw：投影");
+                SetConstants(rect, bands, p, new Vector2(0, blurStepY));
+                _context.OMSetRenderTargets(_halfARtv!);
+                _context.PSSetShaderResource(0, _halfBSrv);
+                _context.Draw(3, 0);
+            }
         }
 
-        // 5) 表面 + 边光 + 内阴影，直接写交换链
-        SetConstants(rect, bands, p, Vector2.Zero, sharp ? 1f : 0f);
+        if (_shadowDirty)
+        {
+            // 4) 投影：下移 oy 的黑色月牙 → 整层模糊（几何不变就复用）
+            if (_shadowARtv != null && _shadowBRtv != null)
+            {
+                SetConstants(rect, bands, p, Vector2.Zero);
+                _context.OMSetRenderTargets(_shadowARtv);
+                _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
+                _context.PSSetShader(_psShadow);
+                _context.PSSetShaderResource(0, null);
+                _context.Draw(3, 0);
+
+                _context.PSSetShader(_psBlur);
+                SetConstants(rect, bands, p, new Vector2(shadowStepX, 0));
+                _context.OMSetRenderTargets(_shadowBRtv);
+                _context.PSSetShaderResource(0, _shadowASrv);
+                _context.Draw(3, 0);
+
+                SetConstants(rect, bands, p, new Vector2(0, shadowStepY));
+                _context.OMSetRenderTargets(_shadowARtv);
+                _context.PSSetShaderResource(0, _shadowBSrv);
+                _context.Draw(3, 0);
+            }
+
+            // 5) 内阴影：填形状 → 下移 ShadowRadius 擦掉 → 模糊 → 合成时裁回形状
+            if (_innerARtv != null && _innerBRtv != null)
+            {
+                SetConstants(rect, bands, p, Vector2.Zero);
+                _context.OMSetRenderTargets(_innerARtv);
+                _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
+                _context.PSSetShader(_psInner);
+                _context.PSSetShaderResource(0, null);
+                _context.Draw(3, 0);
+
+                _context.PSSetShader(_psBlur);
+                SetConstants(rect, bands, p, new Vector2(shadowStepX, 0));
+                _context.OMSetRenderTargets(_innerBRtv);
+                _context.PSSetShaderResource(0, _innerASrv);
+                _context.Draw(3, 0);
+
+                SetConstants(rect, bands, p, new Vector2(0, shadowStepY));
+                _context.OMSetRenderTargets(_innerARtv);
+                _context.PSSetShaderResource(0, _innerBSrv);
+                _context.Draw(3, 0);
+            }
+
+            _shadowDirty = false;
+            if (dbg) Diagnostics.Log("[DComp] Draw：投影 + 内阴影遮罩");
+        }
+
+        // 6) 折射 + 表面 + 边光 + 内阴影 → 交换链
+        SetConstants(rect, bands, p, Vector2.Zero, sharp ? 1f : 0f, colorOnly);
         _context.OMSetRenderTargets(_backBufferRtv);
-        _context.RSSetViewport(new Viewport(0, 0, rect.Width, rect.Height));
+        _context.RSSetViewport(new Viewport(0, 0, fullW, fullH));
         _context.PSSetShader(_psComposite);
-        _context.PSSetShaderResource(0, sharp ? _screenSrv : _halfASrv);
+        _context.PSSetShaderResource(0, sharp || colorOnly ? _screenSrv : _halfASrv);
         _context.PSSetShaderResource(1, _shadowASrv);
+        _context.PSSetShaderResource(2, _innerASrv);
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
@@ -1023,6 +1092,7 @@ internal sealed class DcompGlassWindow : IDisposable
 
         _context.PSSetShaderResource(0, null);
         _context.PSSetShaderResource(1, null);
+        _context.PSSetShaderResource(2, null);
         _context.OMSetRenderTargets((ID3D11RenderTargetView?)null);
     }
 
@@ -1056,6 +1126,8 @@ internal sealed class DcompGlassWindow : IDisposable
         _halfB?.Dispose(); _halfB = null;
         _shadowA?.Dispose(); _shadowA = null; _shadowARtv?.Dispose(); _shadowARtv = null; _shadowASrv?.Dispose(); _shadowASrv = null;
         _shadowB?.Dispose(); _shadowB = null; _shadowBRtv?.Dispose(); _shadowBRtv = null; _shadowBSrv?.Dispose(); _shadowBSrv = null;
+        _innerA?.Dispose(); _innerA = null; _innerARtv?.Dispose(); _innerARtv = null; _innerASrv?.Dispose(); _innerASrv = null;
+        _innerB?.Dispose(); _innerB = null; _innerBRtv?.Dispose(); _innerBRtv = null; _innerBSrv?.Dispose(); _innerBSrv = null;
         _shadowDirty = true;
         _halfBRtv?.Dispose(); _halfBRtv = null;
         _halfBSrv?.Dispose(); _halfBSrv = null;

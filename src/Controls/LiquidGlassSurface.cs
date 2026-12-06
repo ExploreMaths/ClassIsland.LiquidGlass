@@ -1674,7 +1674,13 @@ public sealed class LiquidGlassSurface : Control
                 Chromatic: style.ChromaticAberration,
                 DepthEffect: style.DepthEffect,
                 Scale: scale,
-                ShadowRadiusPx: style.ShadowRadius * scale));
+                ShadowRadiusPx: style.ShadowRadius * scale,
+                HighlightStyle: style.HighlightStyle switch
+                {
+                    GlassHighlightStyle.Ambient => 1,
+                    GlassHighlightStyle.Plain => 2,
+                    _ => 0
+                }));
         }
         catch (Exception ex)
         {

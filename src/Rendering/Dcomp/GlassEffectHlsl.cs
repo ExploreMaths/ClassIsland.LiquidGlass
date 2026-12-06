@@ -1,19 +1,16 @@
 namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 
 /// <summary>
-/// DirectComposition 路径用的 HLSL。
-/// <para>
-/// 与旧路径（<see cref="LegacyGlassRenderer"/> + <c>Shaders/refraction.sksl</c>）逐段对齐：
-/// 玻璃条带只是控件内部的一块矩形（控件本身含 32 DIP 投影边距），
-/// 折射按 SkSL 的 circleMap/七次采样色散移植，色控、模糊、表面、边光、内阴影按 legacy 的数值口径，
-/// 投影单独一层、在同一窗口里按 legacy 的「下移 oy 后擦掉原形状再整层模糊」重建。
-/// </para>
+/// DirectComposition 路径用的 HLSL，与旧路径逐段对齐：
+/// <c>LegacyGlassRenderer</c>（投影 / 折射 / 表面 / 边光 / 内阴影）与
+/// <c>GlassRenderer.PrepareContent</c>（色控 + 模糊，含「全透明材质直通原图」）。
+/// 条带可多条（最多 8），按顺序层叠。
 /// </summary>
 internal static class GlassEffectHlsl
 {
     /// <summary>
-    /// 常量缓冲：44 个 float（176 字节，16 的倍数）。全部用标量声明，避免 float2/float4
-    /// 跨 16 字节边界被打包到不同偏移；C# 侧同样是标量 + 4 个 Vector4 的顺序布局。
+    /// 常量缓冲：72 个 float（288 字节，16 的倍数）。标量 + 8 个 Vector4 + 8 个半径，
+    /// 顺序必须与 C# 的 <c>CbParams</c> 完全一致。
     /// </summary>
     public const string Common = """
         cbuffer Params : register(b0)
@@ -22,34 +19,43 @@ internal static class GlassEffectHlsl
             float SX, SY;              // DD 纹理尺寸
             float OX, OY;              // 窗口左上角在屏幕上的像素位置
             float R0, R1;              // 保留位
-            float RefractionHeight;
-            float RefractionAmount;
-            float BlurRadius;
+            float RefractionHeight;    // 折射带宽度（像素）
+            float RefractionAmount;    // 折射位移强度（像素）
+            float BlurRadius;          // 模糊 sigma（像素）
             float Saturation;
             float Brightness;
             float Contrast;
-            float Opacity;
+            float Opacity;             // surface 白色叠加（SurfaceOpacity）
             float HighlightOpacity;
             float InnerShadowOpacity;
-            float Chromatic;
-            float DepthEffect;
-            float StrokeWidth;
-            float InnerShadowPx;
-            float BDX, BDY;            // 本趟模糊方向（窗口 uv 步长）
+            float Chromatic;           // 0/1 色散
+            float DepthEffect;         // 0/1 深度法线
+            float StrokeWidth;         // 边光描边宽度（像素）ceil(0.5*scale)*2
+            float StrokeBlur;          // 边光 MaskFilter 模糊 sigma：0.25*scale
+            float HighlightStyle;      // 0=Default(45°,Plus) 1=Ambient(单侧,SrcOver) 2=Plain(纯色 0.38,Plus)
             float BandCount;
-            float4 Band0;              // 条带矩形（窗口像素）：x, y, w, h
+            float RefractionPad;       // 折射可越界的余量（blur>0 时 ceil(3σ)，否则 0）
+            float BDX, BDY;            // 本趟模糊方向（窗口 uv 步长）
+            float ShadowOy;            // 投影下移量 ShadowRadius/6
+            float ShadowAlpha;         // 投影黑度 0.1
+            float InnerSigma;          // 内阴影模糊 sigma = ShadowRadius（像素）
+            float FullRes;             // 1=Src 是全分辨率屏幕纹理
+            float ApplyColor;          // 1=Src 未做色控，本趟补矩阵（仅「无模糊但有色彩调整」时用）
+            float Pad1;
+            float4 Band0;              // 条带（窗口像素）：x, y, w, h
             float4 Band1;
             float4 Band2;
             float4 Band3;
-            float BR0, BR1, BR2, BR3;  // 各条带的圆角半径（像素）
-            float ShadowOy;            // 投影下移量（legacy: ShadowRadius/6）
-            float ShadowAlpha;         // 投影黑度（legacy: 0.1）
-            float FullRes;             // 1=Src 是全分辨率屏幕纹理（模糊为 0 时直通）
-            float Pad1;
+            float4 Band4;
+            float4 Band5;
+            float4 Band6;
+            float4 Band7;
+            float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7; // 各条带圆角半径（像素）
         };
 
-        Texture2D<float4> Src : register(t0);       // 模糊后的背景（窗口 uv）
+        Texture2D<float4> Src : register(t0);       // 背景（窗口 uv，或全分辨率屏幕）
         Texture2D<float4> ShadowTex : register(t1); // 模糊后的投影遮罩
+        Texture2D<float4> InnerTex : register(t2);  // 模糊后的内阴影遮罩
         SamplerState Samp : register(s0);
 
         struct VSOut
@@ -67,12 +73,11 @@ internal static class GlassEffectHlsl
             return o;
         }
 
-        float2 WinSize() { return float2(BX, BY); }
+        float2 WinSize() { return max(float2(BX, BY), float2(1, 1)); }
         float2 ScreenSizeSafe() { return max(float2(SX, SY), float2(1, 1)); }
         float2 WinOrigin() { return float2(OX, OY); }
         float2 BlurDir() { return float2(BDX, BDY); }
 
-        // 窗口 uv → 屏幕 uv
         float2 ScreenUV(float2 winUV)
         {
             return (WinOrigin() + winUV * WinSize()) / ScreenSizeSafe();
@@ -83,7 +88,11 @@ internal static class GlassEffectHlsl
             if (i == 0) return Band0;
             if (i == 1) return Band1;
             if (i == 2) return Band2;
-            return Band3;
+            if (i == 3) return Band3;
+            if (i == 4) return Band4;
+            if (i == 5) return Band5;
+            if (i == 6) return Band6;
+            return Band7;
         }
 
         float BandRadiusOf(int i)
@@ -91,10 +100,14 @@ internal static class GlassEffectHlsl
             if (i == 0) return BR0;
             if (i == 1) return BR1;
             if (i == 2) return BR2;
-            return BR3;
+            if (i == 3) return BR3;
+            if (i == 4) return BR4;
+            if (i == 5) return BR5;
+            if (i == 6) return BR6;
+            return BR7;
         }
 
-        // —— 以下三个函数与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）
+        // —— 与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）
         float sdRoundedRect(float2 coord, float2 halfSize, float r)
         {
             float2 cornerCoord = abs(coord) - (halfSize - r);
@@ -108,7 +121,9 @@ internal static class GlassEffectHlsl
             float2 cornerCoord = abs(coord) - (halfSize - r);
             if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0)
             {
-                return sign(coord) * normalize(max(cornerCoord, 0.0001));
+                float2 m = max(cornerCoord, 0.0);
+                float len = length(m);
+                return len < 1e-5 ? float2(0, 0) : sign(coord) * m / len;
             }
 
             float gradX = cornerCoord.x >= cornerCoord.y ? 1.0 : 0.0;
@@ -121,7 +136,7 @@ internal static class GlassEffectHlsl
             return 1.0 - sqrt(1.0 - t * t);
         }
 
-        // 降采样到半分辨率 + 色控（上游 colorControls 矩阵只在这里应用一次）
+        // 降采样 + 色控（与 GlassRenderer.ColorControlsMatrix 同一矩阵，只在这里用一次）
         float4 PSDown(VSOut i) : SV_TARGET
         {
             float2 uv = i.uv;
@@ -158,7 +173,7 @@ internal static class GlassEffectHlsl
             float2 coord = i.uv * WinSize();
             float a = 0.0;
             [unroll]
-            for (int k = 0; k < 4; k++)
+            for (int k = 0; k < 8; k++)
             {
                 if (k >= (int)BandCount) break;
                 float4 b = BandOf(k);
@@ -166,12 +181,55 @@ internal static class GlassEffectHlsl
                 float2 halfSize = b.zw * 0.5;
                 float sdShifted = sdRoundedRect(coord - b.xy - halfSize - float2(0, ShadowOy), halfSize, r);
                 float sdOrigin = sdRoundedRect(coord - b.xy - halfSize, halfSize, r);
-                a = max(a, saturate(0.5 - sdShifted) - saturate(0.5 - sdOrigin));
+                a += saturate(0.5 - sdShifted) - saturate(0.5 - sdOrigin);
             }
             return float4(0, 0, 0, saturate(a) * ShadowAlpha);
         }
 
-        // 折射（refraction.sksl 逐行移植）+ 表面/边光/内阴影，多个条带按顺序层叠
+        // 内阴影遮罩：legacy 的「填形状 → 下移 ShadowRadius 处擦掉 → 整层模糊 → 裁回形状」
+        float4 PSInner(VSOut i) : SV_TARGET
+        {
+            float2 coord = i.uv * WinSize();
+            float a = 0.0;
+            [unroll]
+            for (int k = 0; k < 8; k++)
+            {
+                if (k >= (int)BandCount) break;
+                float4 b = BandOf(k);
+                float r = min(BandRadiusOf(k), min(b.z, b.w) * 0.5);
+                float2 halfSize = b.zw * 0.5;
+                float sdOrigin = sdRoundedRect(coord - b.xy - halfSize, halfSize, r);
+                float sdShifted = sdRoundedRect(coord - b.xy - halfSize - float2(0, InnerSigma), halfSize, r);
+                a += saturate(0.5 - sdOrigin) - saturate(0.5 - sdShifted);
+            }
+            return float4(0, 0, 0, saturate(a));
+        }
+
+        // 背景采样：FullRes 时按屏幕 uv，否则按窗口 uv；必要时补一次色控矩阵
+        float4 SampleSrc(float2 winPixel)
+        {
+            float4 c = FullRes > 0.5
+                ? Src.Sample(Samp, ScreenUV(winPixel / WinSize()))
+                : Src.Sample(Samp, winPixel / WinSize());
+            if (ApplyColor > 0.5)
+            {
+                float3 rgb = c.rgb;
+                float luma = dot(rgb, float3(0.213, 0.715, 0.072));
+                rgb = lerp(luma.xxx, rgb, Saturation) * Contrast + (0.5 - Contrast * 0.5 + Brightness);
+                c.rgb = saturate(rgb);
+            }
+            return c;
+        }
+
+        // 单次折射采样：坐标 = coord + d*(1+factor*intensity)*gradNormalized
+        float4 SampleTap(float2 coord, float2 gradNorm, float d, float factor, float intensity,
+                         float2 lo, float2 hi, float2 winSize)
+        {
+            float2 p = clamp(coord + d * (1.0 + factor * intensity) * gradNorm, lo, hi);
+            return SampleSrc(p);
+        }
+
+        // 折射（refraction.sksl 逐行移植）+ 表面 + 边光 + 内阴影
         float4 PSComposite(VSOut i) : SV_TARGET
         {
             float2 winSize = WinSize();
@@ -181,7 +239,7 @@ internal static class GlassEffectHlsl
             float outAlpha = 0;
 
             [unroll]
-            for (int k = 0; k < 4; k++)
+            for (int k = 0; k < 8; k++)
             {
                 if (k >= (int)BandCount) break;
 
@@ -193,31 +251,92 @@ internal static class GlassEffectHlsl
                 float alpha = saturate(0.5 - sd);
                 if (alpha <= 0.0) continue;
 
-                float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
-                float2 grad = normalize(gradSdRoundedRect(c, halfSize, gradRadius)
-                                        + DepthEffect * normalize(c + 0.0001));
+                // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
+                float3 col;
+                bool refracted = (-sd < RefractionHeight) && (RefractionAmount != 0.0);
+                if (!refracted)
+                {
+                    col = SampleSrc(coord).rgb;
+                }
+                else
+                {
+                    // SdfDeform：sd 夹到 0 以内，t = 1 + sd/h，mapped = 1 - sqrt(1-t²)
+                    float sdc = min(sd, 0.0);
+                    float t = saturate(1.0 + sdc / max(RefractionHeight, 0.001));
+                    float d = (1.0 - sqrt(max(0.0, 1.0 - t * t))) * RefractionAmount;
 
-                // 背景采样：直接取模糊后的背景。
-                // 旧路径（SkiaSharp 2.88 的 CPU 回退）里折射位移实际不生效——逐像素核对过：
-                // 旧截图玻璃内的像素与同位置桌面像素一致（左端位移量最大处 (229,30,30) vs (230,30,30)），
-                // 也就是说用户看到的效果只有 色控 + 模糊 + 表面 + 边光 + 内阴影。
-                // 这里照搬该可见结果，位移与色散一律不施加。
-                float3 col = FullRes > 0.5
-                    ? Src.Sample(Samp, ScreenUV(coord / winSize)).rgb
-                    : Src.Sample(Samp, coord / winSize).rgb;
+                    float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
+                    float2 g = gradSdRoundedRect(c, halfSize, gradRadius);
+                    if (DepthEffect > 0.5)
+                    {
+                        g += normalize(c + 0.0001);
+                    }
+                    float2 gradNorm = g / (length(g) + 1e-5);
 
-                // surface：叠白
+                    // 位移图的可采样范围 = 面板 + pad（legacy 的 crop 图范围）
+                    float2 lo = b.xy - RefractionPad + 0.5;
+                    float2 hi = b.xy + b.zw + RefractionPad - 0.5;
+                    float intensity = Chromatic > 0.5 ? (c.x * c.y) / (halfSize.x * halfSize.y) : 0.0;
+
+                    if (Chromatic > 0.5)
+                    {
+                        // 七次采样，每次把 d 乘上 (1 + factor*intensity)，只累加自己的通道
+                        float3 acc = 0;
+                        float4 smp;
+                        smp = SampleTap(coord, gradNorm, d, 1.0, intensity, lo, hi, winSize);
+                        acc.r += smp.r / 3.5;
+                        smp = SampleTap(coord, gradNorm, d, 2.0 / 3.0, intensity, lo, hi, winSize);
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0;
+                        smp = SampleTap(coord, gradNorm, d, 1.0 / 3.0, intensity, lo, hi, winSize);
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5;
+                        smp = SampleTap(coord, gradNorm, d, 0.0, intensity, lo, hi, winSize);
+                        acc.g += smp.g / 3.5;
+                        smp = SampleTap(coord, gradNorm, d, -1.0 / 3.0, intensity, lo, hi, winSize);
+                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0;
+                        smp = SampleTap(coord, gradNorm, d, -2.0 / 3.0, intensity, lo, hi, winSize);
+                        acc.b += smp.b / 3.0;
+                        smp = SampleTap(coord, gradNorm, d, -1.0, intensity, lo, hi, winSize);
+                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0;
+                        col = acc;
+                    }
+                    else
+                    {
+                        col = SampleSrc(clamp(coord + d * gradNorm, lo, hi)).rgb;
+                    }
+                }
+
+                // 3. 表面（SurfaceOpacity）
                 col = lerp(col, 1.0.xxx, Opacity);
 
-                // 边光：legacy 的 StrokeWidth 描边 + Plus
-                float rim = 1.0 - saturate((-sd - 0.5) / max(StrokeWidth - 1.0, 0.5));
-                float hl = pow(abs(dot(grad, normalize(float2(0.7071, 0.7071)))), 1.0);
-                col += rim * hl * HighlightOpacity;
+                // 4. 边光：带宽 = StrokeWidth，边缘按 StrokeBlur 软化；强度 pow(|dot(grad,45°)|,1)
+                float2 n45 = normalize(float2(0.7071, 0.7071));
+                float dEdge = abs(sd);
+                float cov = 1.0 - saturate((dEdge - (StrokeWidth * 0.5 - StrokeBlur)) /
+                                           max(2.0 * StrokeBlur, 0.5));
+                float dot45 = dot(normalize(gradSdRoundedRect(c, halfSize,
+                                        min(radius * 1.5, min(halfSize.x, halfSize.y))) + 0.0001), n45);
+                float intensity = pow(abs(dot45), 1.0);
 
-                // 内阴影：上缘起向内 InnerShadowPx 的黑色 0.15 渐变
-                float dTop = coord.y - b.y;
-                float inner = saturate(1.0 - dTop / max(InnerShadowPx, 1.0));
-                col *= 1.0 - 0.15 * inner * inner * InnerShadowOpacity;
+                if (HighlightStyle > 1.5)
+                {
+                    // Plain：纯白 0.38 描边，Plus
+                    col += cov * 0.38 * HighlightOpacity;
+                }
+                else if (HighlightStyle > 0.5)
+                {
+                    // Ambient：只取正半边，SrcOver
+                    float amb = dot45 > 0.0 ? intensity : 0.0;
+                    col = lerp(col, 1.0.xxx, saturate(cov * amb * HighlightOpacity));
+                }
+                else
+                {
+                    // Default：45° 双向，Plus
+                    col += cov * intensity * HighlightOpacity;
+                }
+
+                // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
+                float inner = InnerTex.Sample(Samp, i.uv).a;
+                col = lerp(col, 0.0.xxx, saturate(inner * 0.15 * InnerShadowOpacity));
 
                 // 层叠（预乘 alpha）
                 float3 premul = col * alpha;
@@ -225,7 +344,7 @@ internal static class GlassEffectHlsl
                 outAlpha = alpha + outAlpha * (1.0 - alpha);
             }
 
-            // 投影在最底层（纯黑）
+            // 投影在最底层（纯黑 0.1）
             float shadow = ShadowTex.Sample(Samp, i.uv).a;
             outAlpha = outAlpha + shadow * (1.0 - outAlpha);
             return float4(outColor, saturate(outAlpha));
@@ -236,6 +355,7 @@ internal static class GlassEffectHlsl
     public const string DownEntry = "PSDown";
     public const string BlurEntry = "PSBlur";
     public const string ShadowEntry = "PSShadow";
+    public const string InnerEntry = "PSInner";
     public const string CompositeEntry = "PSComposite";
     public const string VertexProfile = "vs_5_0";
     public const string PixelProfile = "ps_5_0";
