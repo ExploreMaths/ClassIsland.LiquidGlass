@@ -96,9 +96,40 @@ jobs:
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
-          Start-Process $exe
+
+          # —— 运动背景：无边框全宽窗口，每 16ms 换一次颜色（12 色循环，不是两色交替）。
+          # 静止桌面上只有时钟在跳，量不出「拖动/滚动时玻璃跟不跟得上」这条最关键的链路。
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
+          $screenW = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width
+          $flick = New-Object System.Windows.Forms.Form
+          $flick.FormBorderStyle = 'None'
+          $flick.StartPosition = 'Manual'
+          $flick.Location = New-Object System.Drawing.Point(0, 0)
+          $flick.Size = New-Object System.Drawing.Size($screenW, 420)
+          $flick.TopMost = $true
+          $flick.ShowInTaskbar = $false
+          $flick.BackColor = [System.Drawing.Color]::FromArgb(230, 30, 30)
+          $flick.Show()
+          $palette = @(
+            [System.Drawing.Color]::FromArgb(230, 30, 30),  [System.Drawing.Color]::FromArgb(30, 200, 30),
+            [System.Drawing.Color]::FromArgb(40, 80, 255),  [System.Drawing.Color]::FromArgb(250, 230, 20),
+            [System.Drawing.Color]::FromArgb(20, 220, 220), [System.Drawing.Color]::FromArgb(230, 30, 200),
+            [System.Drawing.Color]::FromArgb(255, 255, 255), [System.Drawing.Color]::FromArgb(10, 10, 10),
+            [System.Drawing.Color]::FromArgb(255, 140, 20), [System.Drawing.Color]::FromArgb(140, 60, 220),
+            [System.Drawing.Color]::FromArgb(20, 200, 140), [System.Drawing.Color]::FromArgb(120, 120, 120)
+          )
+          $script:flickIndex = 0
+          $flickTimer = New-Object System.Windows.Forms.Timer
+          $flickTimer.Interval = 16
+          $flickTimer.Add_Tick({
+            $script:flickIndex = ($script:flickIndex + 1) % $palette.Count
+            $flick.BackColor = $palette[$script:flickIndex]
+          })
+          $flickTimer.Start()
+          Start-Sleep -Milliseconds 500
+
+          Start-Process $exe
           Add-Type -Namespace U32 -Name W -MemberDefinition @'
           [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr h);
           [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
@@ -124,7 +155,13 @@ jobs:
             $bmp.Save("out/$name", [System.Drawing.Imaging.ImageFormat]::Png)
             $g.Dispose(); $bmp.Dispose()
           }
-          Start-Sleep 15;  RaiseCiWindow; Shot "shot-15s.png"
+          # 玻璃要压在运动背景之上，否则量的是「被背景窗口盖住的岛」，不是玻璃
+          Start-Sleep 3; RaiseCiWindow
+
+          # 运动背景下先跑 15s 冷启动，再续采 20s：端到端与 [LG-STAT] 都是每秒一条，
+          # 合计 35s 能拿到三十多个样本，比静止桌面的个位数样本可靠得多。
+          Start-Sleep 15; RaiseCiWindow; Shot "shot-15s.png"
+          Start-Sleep 20; RaiseCiWindow; Shot "shot-motion-35s.png"
           # Bug① 复现：最大化再取消最大化 -> 第二行按规则隐藏/出现，逐帧检查玻璃是否瞬移半高
           $np = Start-Process notepad -PassThru
           Start-Sleep 3
@@ -137,12 +174,42 @@ jobs:
           [U32.W]::ShowWindow($np.MainWindowHandle, 9) | Out-Null
           Start-Sleep 1; RaiseCiWindow; Shot "shot-m4-restore-fast.png"
           Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+          $flickTimer.Stop(); $flick.Close()
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
+
+      - name: Summarize latency (motion backdrop)
+        if: always()
+        shell: pwsh
+        run: |
+          $log = "out/liquidglass-diag.log"
+          if (-not (Test-Path $log)) { Write-Host "没有诊断日志，跳过统计"; exit 0 }
+          $lines = Get-Content $log -Encoding UTF8
+          function Stat($name, $values) {
+            $list = @($values)
+            if ($list.Count -eq 0) { Write-Host "$name : 无样本"; return }
+            $sorted = @($list | Sort-Object)
+            $p50 = $sorted[[Math]::Min($sorted.Count - 1, [int][Math]::Floor($sorted.Count * 0.5))]
+            $p90 = $sorted[[Math]::Min($sorted.Count - 1, [int][Math]::Floor($sorted.Count * 0.9))]
+            Write-Host ("{0}: n={1} p50={2}ms p90={3}ms max={4}ms" -f $name, $sorted.Count, $p50, $p90, $sorted[-1])
+          }
+          $e2e = $lines | Select-String -Pattern '端到端 抓屏开始→可上屏 (\d+)ms' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
+          $cap = $lines | Select-String -Pattern '\[LG-PERF\] 抓屏=(\d+)ms' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
+          $cmp = $lines | Select-String -Pattern '对比=(\d+)ms' | ForEach-Object { [int]$_.Matches[0].Groups[1].Value }
+          Write-Host "===== 运动背景延迟（16ms 换色）====="
+          Stat "端到端 抓屏开始→可上屏" $e2e
+          Stat "抓屏耗时" $cap
+          Stat "逐像素对比" $cmp
+          Write-Host ("换帧 {0} 次，帧完全一致 {1} 次" -f `
+            @($lines | Select-String -Pattern '换帧').Count, @($lines | Select-String -Pattern '帧完全一致').Count)
+          Write-Host "===== 最近 6 条 [LG-STAT] ====="
+          $lines | Select-String -Pattern '\[LG-STAT\]' | Select-Object -Last 6 | ForEach-Object { Write-Host $_.Line }
+          Write-Host "===== 渲染比例 / 烘焙尺寸 ====="
+          $lines | Select-String -Pattern '渲染比例|GPU烘焙计时' | Select-Object -Last 4 | ForEach-Object { Write-Host $_.Line }
 
       - name: Upload artifacts (staged in out/)
         if: always()
