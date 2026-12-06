@@ -178,6 +178,8 @@ internal sealed class DcompGlassWindow : IDisposable
     private ID3D11RenderTargetView? _lumRtv;
     private ID3D11Texture2D? _lumStaging;
     private IntPtr _lastScreenTexture;
+    private int _screenTexWidth;
+    private int _screenTexHeight;
 
     private Rectangle _rect;
     private DcompGlassParams _params;
@@ -866,7 +868,13 @@ internal sealed class DcompGlassWindow : IDisposable
         if (ptr == _lastScreenTexture && _screenSrv != null) return;
         _screenSrv?.Dispose();
         _screenSrv = null;
-        if (_srvLogged++ < 1) Diagnostics.Log("[DComp] 为 DD 纹理建 SRV");
+        if (_srvLogged++ < 1)
+        {
+            var d = tex.Description;
+            Diagnostics.Log($"[DComp] 为 DD 纹理建 SRV：{d.Width}×{d.Height}（OutputRect={_capture.OutputRect}）");
+        }
+        _screenTexWidth = (int)tex.Description.Width;
+        _screenTexHeight = (int)tex.Description.Height;
         _screenSrv = _device.CreateShaderResourceView(tex);
         _lastScreenTexture = ptr;
     }
@@ -878,8 +886,10 @@ internal sealed class DcompGlassWindow : IDisposable
         {
             BX = rect.Width,
             BY = rect.Height,
-            SX = screen.Width,
-            SY = screen.Height,
+            // 归一化必须用纹理的真实尺寸：DD 的输出矩形可能是逻辑坐标，和纹理尺寸不一致，
+            // 用错就会把整块内容按比例放大/缩小（表现为条纹变粗、文字发虚）。
+            SX = _screenTexWidth > 0 ? _screenTexWidth : screen.Width,
+            SY = _screenTexHeight > 0 ? _screenTexHeight : screen.Height,
             OX = rect.X - screen.X,
             OY = rect.Y - screen.Y,
             R0 = 0,
