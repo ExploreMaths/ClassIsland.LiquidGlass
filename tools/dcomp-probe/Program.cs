@@ -102,15 +102,24 @@ internal static class Probe
 
         // 玻璃窗口：品红，置顶 + 鼠标穿透，并从屏幕捕获中排除
         var glassWnd = CreateSolidWindow("ProbeGlass", 0x00FF00FF, rect, topmost: true, clickThrough: true);
-        var affinityOk = SetWindowDisplayAffinity(glassWnd, WDA_EXCLUDEFROMCAPTURE);
-        Console.WriteLine($"SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) = {affinityOk}, err={Marshal.GetLastWin32Error()}");
+        var noExclude = Environment.GetEnvironmentVariable("PROBE_NO_EXCLUDE") == "1";
+        var outName = Environment.GetEnvironmentVariable("PROBE_OUT") ?? "probe.png";
+        if (noExclude)
+        {
+            Console.WriteLine("对照实验：不设 WDA_EXCLUDEFROMCAPTURE，玻璃窗口应当完整出现在抓取结果里。");
+        }
+        else
+        {
+            var affinityOk = SetWindowDisplayAffinity(glassWnd, WDA_EXCLUDEFROMCAPTURE);
+            Console.WriteLine($"SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) = {affinityOk}, err={Marshal.GetLastWin32Error()}");
+        }
         UpdateWindow(backWnd);
         UpdateWindow(glassWnd);
 
         // PostQuitMessage 只投给调用线程自己的队列，工作线程投不到主线程的消息循环，
         // 主线程会一直挂在 GetMessage 上（第一次跑就是这样卡住直到超时）。
         var mainThreadId = GetCurrentThreadId();
-        var worker = new Thread(() => RunProbe(glassWnd, backWnd, mainThreadId)) { IsBackground = true };
+        var worker = new Thread(() => RunProbe(glassWnd, backWnd, mainThreadId, outName)) { IsBackground = true };
         worker.Start();
 
         // GDI 窗口必须有消息循环才会响应 WM_PAINT，否则窗口是空的
@@ -121,7 +130,7 @@ internal static class Probe
         }
     }
 
-    private static void RunProbe(IntPtr glassWnd, IntPtr backWnd, uint mainThreadId)
+    private static void RunProbe(IntPtr glassWnd, IntPtr backWnd, uint mainThreadId, string outName)
     {
         try
         {
@@ -150,7 +159,7 @@ internal static class Probe
             sw.Stop();
             Console.WriteLine($"首帧抓取 {sw.ElapsedMilliseconds}ms，整屏 {frame.Width}×{frame.Height}");
 
-            frame.Save("probe.png", ImageFormat.Png);
+            frame.Save(outName, ImageFormat.Png);
 
             // 三个采样点：玻璃内部、玻璃外但背景窗口内的那圈、远离两个窗口的桌面
             var inside = SampleAverage(frame, 520, 250, 12);
@@ -200,7 +209,7 @@ internal static class Probe
         finally
         {
             try { DestroyWindow(glassWnd); DestroyWindow(backWnd); } catch { }
-            Console.WriteLine("完成，截图见 probe.png");
+            Console.WriteLine($"完成，截图见 {outName}");
             Console.Out.Flush();
             PostThreadMessage(mainThreadId, WM_QUIT, IntPtr.Zero, IntPtr.Zero);
         }

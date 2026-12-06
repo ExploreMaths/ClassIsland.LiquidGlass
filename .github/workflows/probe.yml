@@ -22,7 +22,14 @@ jobs:
         run: |
           Write-Host "显示适配器："
           Get-CimInstance Win32_VideoController | Select-Object Name, DriverVersion, CurrentHorizontalResolution, CurrentVerticalResolution | Format-List
+          # 先跑「排除自窗口」的正式实验
+          $env:PROBE_OUT = 'probe-excl.png'
           dotnet run --project tools/dcomp-probe -c Release 2>&1 | Tee-Object -FilePath probe.log
+          # 再跑对照：不排除自窗口。若这次也是全黑，说明这台虚拟机的 DD 本身不可用，
+          # 结论与 WDA_EXCLUDEFROMCAPTURE 无关。
+          $env:PROBE_NO_EXCLUDE = '1'
+          $env:PROBE_OUT = 'probe-noexcl.png'
+          dotnet run --project tools/dcomp-probe -c Release 2>&1 | Tee-Object -FilePath probe-noexcl.log -Append
 
       - name: Upload probe result
         if: always()
@@ -30,5 +37,7 @@ jobs:
         with:
           name: dcomp-probe-result
           path: |
-            probe.png
+            probe-excl.png
+            probe-noexcl.png
             probe.log
+            probe-noexcl.log
