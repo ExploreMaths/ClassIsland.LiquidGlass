@@ -1,0 +1,53 @@
+# E2E 用的运动背景：无边框全宽窗口，每 16ms 换一次颜色（12 色循环，不是两色交替）。
+#
+# 为什么是独立进程 + Application.Run：Windows.Forms 的定时器要靠消息循环才会走。
+# 在同一个脚本里 Show() 之后没有消息泵，颜色会永远停在第一帧（实测就是这样卡在红色，
+# 画面变化量一直 0.0，抓屏退避到 66ms，整段统计全是静止态）。
+#
+# 颜色每变一次按秒记一行到 $env:FLICKER_LOG，用来确认背景真的在动。
+param([int]$Height = 420, [int]$IntervalMs = 16)
+
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+$script:palette = @(
+    [System.Drawing.Color]::FromArgb(230, 30, 30),
+    [System.Drawing.Color]::FromArgb(30, 200, 30),
+    [System.Drawing.Color]::FromArgb(40, 80, 255),
+    [System.Drawing.Color]::FromArgb(250, 230, 20),
+    [System.Drawing.Color]::FromArgb(20, 220, 220),
+    [System.Drawing.Color]::FromArgb(230, 30, 200),
+    [System.Drawing.Color]::FromArgb(255, 255, 255),
+    [System.Drawing.Color]::FromArgb(10, 10, 10),
+    [System.Drawing.Color]::FromArgb(255, 140, 20),
+    [System.Drawing.Color]::FromArgb(140, 60, 220),
+    [System.Drawing.Color]::FromArgb(20, 200, 140),
+    [System.Drawing.Color]::FromArgb(120, 120, 120)
+)
+
+$script:index = 0
+$script:lastLog = [DateTime]::MinValue
+
+$script:form = New-Object System.Windows.Forms.Form
+$script:form.FormBorderStyle = 'None'
+$script:form.StartPosition = 'Manual'
+$script:form.Location = New-Object System.Drawing.Point(0, 0)
+$script:form.Size = New-Object System.Drawing.Size([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width, $Height)
+$script:form.TopMost = $true
+$script:form.ShowInTaskbar = $false
+$script:form.BackColor = $script:palette[0]
+
+$script:timer = New-Object System.Windows.Forms.Timer
+$script:timer.Interval = $IntervalMs
+$script:timer.Add_Tick({
+    $script:index = ($script:index + 1) % $script:palette.Count
+    $script:form.BackColor = $script:palette[$script:index]
+    if ($env:FLICKER_LOG -and ([DateTime]::Now - $script:lastLog).TotalSeconds -ge 1) {
+        $script:lastLog = [DateTime]::Now
+        Add-Content -Path $env:FLICKER_LOG -Value ("{0:HH:mm:ss.fff} 换色 {1} {2}" -f [DateTime]::Now, $script:index, $script:form.BackColor.Name)
+    }
+})
+
+$script:form.Show()
+$script:timer.Start()
+[System.Windows.Forms.Application]::Run($script:form)
