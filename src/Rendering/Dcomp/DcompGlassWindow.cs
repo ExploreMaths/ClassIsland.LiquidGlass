@@ -748,6 +748,8 @@ internal sealed class DcompGlassWindow : IDisposable
     /// </summary>
     private void EnsureCaptureExclusion()
     {
+        // 调试档（LG_DCOMP_NO_EXCLUDE=1）要能被系统截图看见，此时不排除。
+        if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
         if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
         _lastExcludeCheck = Environment.TickCount64;
 
