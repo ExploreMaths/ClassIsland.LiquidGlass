@@ -206,13 +206,14 @@ internal static class GlassEffectHlsl
                 {
                     float sdc = min(sd, 0.0);
                     float d = circleMap(1.0 + sdc / max(RefractionHeight, 0.001)) * RefractionAmount;
+                    // 折射后的屏幕像素坐标 → 窗口 uv（Src 是窗口 uv 的模糊图，不能按屏幕尺寸归一化）
                     float2 screenPx = WinOrigin() + coord;
-                    float2 ruv = (screenPx + d * grad) / ScreenSizeSafe();
+                    float2 ruv = (screenPx + d * grad - WinOrigin()) / winSize;
 
                     if (Chromatic > 0.5)
                     {
                         float dispersionIntensity = (c.x * c.y) / (halfSize.x * halfSize.y);
-                        float2 disp = (d * grad * dispersionIntensity) / ScreenSizeSafe();
+                        float2 disp = (d * grad * dispersionIntensity) / winSize;
 
                         float3 acc = 0;
                         float4 s;
