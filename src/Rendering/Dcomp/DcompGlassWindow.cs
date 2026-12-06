@@ -412,7 +412,9 @@ internal sealed class DcompGlassWindow : IDisposable
             Scaling = Scaling.Stretch,
             SwapEffect = SwapEffect.FlipSequential,
             AlphaMode = AlphaMode.Premultiplied,
-            Flags = SwapChainFlags.None
+            // 必须带这个标志：SetMaximumFrameLatency 与 GetFrameLatencyWaitableObject
+            // 只有在 waitable 交换链上才合法，否则 DXGI_ERROR_INVALID_CALL。
+            Flags = SwapChainFlags.FrameLatencyWaitableObject
         };
 
         _swapChain = _factory.CreateSwapChainForComposition(_device, desc, null);
