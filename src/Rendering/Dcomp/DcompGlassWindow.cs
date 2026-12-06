@@ -88,6 +88,11 @@ internal sealed class DcompGlassWindow : IDisposable
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
     [DllImport("kernel32.dll")] private static extern IntPtr WaitForSingleObject(IntPtr handle, uint ms);
     private const int GWL_EXSTYLE = -20;
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
@@ -241,10 +246,10 @@ internal sealed class DcompGlassWindow : IDisposable
                 // 宿主窗口也必须排除：岛本身是透明的，只画文字；不排除的话 DD 会抓到
                 // 这些文字，玻璃再把它们模糊一遍贴在自己身上，形成「重影文字」。
                 // 旧路径由 MagnificationBackdropSource 负责，DComp 路径没有那个源，得自己做。
-                if (below != IntPtr.Zero && Environment.GetEnvironmentVariable("LG_NO_EXCLUDE") != "1")
+                if (Environment.GetEnvironmentVariable("LG_NO_EXCLUDE") != "1")
                 {
-                    var ok = SetWindowDisplayAffinity(below, WDA_EXCLUDEFROMCAPTURE);
-                    Diagnostics.Log($"[DComp] 宿主窗口排除捕获={ok}");
+                    var count = ExcludeProcessWindowsFromCapture();
+                    Diagnostics.Log($"[DComp] 已排除本进程 {count} 个可见窗口（含宿主 {below}）");
                 }
             }
 
@@ -592,6 +597,29 @@ internal sealed class DcompGlassWindow : IDisposable
     private readonly long _startedAt = Environment.TickCount64;
     private long _lastDumpAt;
     private int _dumped;
+
+    /// <summary>
+    /// 把本进程所有可见顶层窗口都从屏幕捕获里排除。
+    /// 只排除宿主主窗口不够：ClassIsland 的文字有可能画在另一个顶层窗口上，
+    /// 那种情况下 DD 仍会抓到文字，玻璃再糊一遍贴回去就成了「重影」。
+    /// </summary>
+    private static int ExcludeProcessWindowsFromCapture()
+    {
+        var pid = GetCurrentProcessId();
+        var count = 0;
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var owner);
+            if (owner == pid && IsWindowVisible(hwnd))
+            {
+                if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) count++;
+            }
+
+            return true;
+        }, IntPtr.Zero);
+
+        return count;
+    }
 
     private void SyncTopmost()
     {
