@@ -28,7 +28,8 @@ internal readonly record struct DcompGlassParams(
     double InnerShadowOpacity,
     bool Chromatic,
     bool DepthEffect,
-    double Scale);
+    double Scale,
+    double ShadowRadiusPx);
 
 /// <summary>
 /// DirectComposition 版液态玻璃：独立的分层窗口，内容由 D3D11 直接交给合成器。
@@ -810,9 +811,10 @@ internal sealed class DcompGlassWindow : IDisposable
             InnerShadowOpacity = (float)p.InnerShadowOpacity,
             Chromatic = p.Chromatic ? 1 : 0,
             DepthEffect = p.DepthEffect ? 1 : 0,
-            // legacy：StrokeWidth = ceil(0.5*scale)*2，外加 0.25*scale 的模糊，这里并入描边宽度
-            StrokeWidth = (float)Math.Max(2.0, (Math.Ceiling(0.5 * p.Scale) * 2.0 + 0.5 * p.Scale)),
-            InnerShadowPx = (float)Math.Max(2.0, p.RadiusPx * 1.2),
+            // legacy：strokeWidth = ceil(0.5*scale)*2，MaskFilter 再按 0.25*scale 模糊
+            StrokeWidth = (float)Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0),
+            // legacy 内阴影：偏移与模糊都用 ShadowRadius，视觉上约 2.5 个半径的渐变
+            InnerShadowPx = (float)Math.Max(2.0, p.ShadowRadiusPx * 2.5),
             BlurDirX = blurDir.X,
             BlurDirY = blurDir.Y
         };
@@ -859,7 +861,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.Draw(3, 0);
 
         // 2) 横向模糊
-        SetConstants(rect, p, new Vector2((float)(p.BlurRadiusPx / 1.75 / rect.Width), 0));
+        SetConstants(rect, p, new Vector2((float)(p.BlurRadiusPx / 2.39 / rect.Width), 0));
         _context.OMSetRenderTargets(_halfBRtv);
         _context.PSSetShader(_psBlur);
         _context.PSSetShaderResource(0, _halfASrv);
@@ -867,7 +869,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.Draw(3, 0);
 
         // 3) 纵向模糊
-        SetConstants(rect, p, new Vector2(0, (float)(p.BlurRadiusPx / 1.75 / rect.Height)));
+        SetConstants(rect, p, new Vector2(0, (float)(p.BlurRadiusPx / 2.39 / rect.Height)));
         _context.OMSetRenderTargets(_halfARtv);
         _context.PSSetShaderResource(0, _halfBSrv);
         if (dbg) Diagnostics.Log("[DComp] Draw：纵向模糊");

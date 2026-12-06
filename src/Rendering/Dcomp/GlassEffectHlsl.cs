@@ -30,7 +30,7 @@ internal static class GlassEffectHlsl
             float  Chromatic;         // 0/1 是否色散
             float  DepthEffect;       // 0/1 是否混入深度法线
             float  StrokeWidth;       // 边光描边宽度（像素）
-            float  InnerShadowPx;     // 内阴影扩散（像素）
+            float  InnerShadowPx;     // 内阴影扩散（像素，≈ ShadowRadius*2.5）
             float2 BlurDir;           // 本趟模糊方向（uv 步长）
             float2 _pad;
         };
@@ -87,7 +87,8 @@ internal static class GlassEffectHlsl
             return 1.0 - sqrt(1.0 - t * t);
         }
 
-        // 降采样到半分辨率：从屏幕纹理取 4 个双线性采样点，省掉一层 mip
+        // 降采样到半分辨率 + 色控（对应上游 vibrancy/blur 链里的 colorControls 矩阵，
+        // 只在该处应用一次；合成阶段不再重复做色控）
         float4 PSDown(VSOut i) : SV_TARGET
         {
             float2 uv = i.uv;
@@ -96,7 +97,15 @@ internal static class GlassEffectHlsl
             c += Src.Sample(Samp, SrcUV(uv + float2(texel.x, texel.y) * 0.5));
             c += Src.Sample(Samp, SrcUV(uv + float2(-texel.x, texel.y) * 0.5));
             c += Src.Sample(Samp, SrcUV(uv + float2(texel.x, -texel.y) * 0.5));
-            return c * 0.25;
+            c *= 0.25;
+
+            // 与 ColorControlsMatrix 同一套权重：0.213/0.715/0.072，contrast 绕 0.5 缩放，
+            // brightness 以 0~1 尺度平移
+            float3 rgb = c.rgb;
+            float invSat = 1.0 - Saturation;
+            float luma = dot(rgb, float3(0.213, 0.715, 0.072));
+            rgb = lerp(luma.xxx, rgb, Saturation) * Contrast + (0.5 - Contrast * 0.5 + Brightness);
+            return float4(saturate(rgb), c.a);
         }
 
         // 一趟分离高斯（9 抽头）；BlurDir 由 CPU 按 sigma 折算，保持等效半径与 legacy 一致
@@ -163,22 +172,20 @@ internal static class GlassEffectHlsl
                 }
             }
 
-            // 色控（上游 colorControls）
-            float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
-            col = lerp(luma.xxx, col, Saturation);
-            col = saturate((col - 0.5) * Contrast + 0.5 + Brightness);
-
             // surface：叠白
             col = lerp(col, 1.0.xxx, Opacity);
 
-            // 边光：legacy 是 ceil(0.5*scale)*2 宽的白色描边 + Plus
-            float rim = 1.0 - saturate(-sd / max(StrokeWidth, 0.5));
-            float hl = pow(abs(dot(grad, normalize(float2(0.7071, 0.7071)))), 1.0) * HighlightOpacity;
-            col += rim * hl * 0.9;
+            // 边光：legacy 是 StrokeWidth = ceil(0.5*scale)*2 的描边，画笔是
+            // pow(|dot(grad, normal45)|, falloff=1) 的遮罩，Plus 叠加
+            float rim = 1.0 - saturate((-sd - 0.5) / max(StrokeWidth - 1.0, 0.5));
+            float hl = pow(abs(dot(grad, normalize(float2(0.7071, 0.7071)))), 1.0);
+            col += rim * hl * HighlightOpacity;
 
-            // 内阴影：从边缘向内压暗（legacy 是离屏整层模糊的内影，这里做同向近似）
-            float inner = 1.0 - saturate(-sd / max(InnerShadowPx, 1.0));
-            col *= 1.0 - 0.30 * inner * InnerShadowOpacity;
+            // 内阴影：legacy 是把形状向下偏移 ShadowRadius 后清掉再整层模糊，
+            // 效果等于「上缘起向内 ShadowRadius*2.5 的黑色 0.15 渐变」
+            float dTop = coord.y;
+            float inner = saturate(1.0 - dTop / max(InnerShadowPx, 1.0));
+            col *= 1.0 - 0.15 * inner * inner * InnerShadowOpacity;
 
             return float4(col * alpha, alpha); // 预乘 alpha
         }
