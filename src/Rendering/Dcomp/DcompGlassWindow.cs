@@ -88,6 +88,9 @@ internal sealed class DcompGlassWindow : IDisposable
     [DllImport("user32.dll")] private static extern IntPtr DefWindowProc(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
     [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
+    [DllImport("user32.dll")] private static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
+    private delegate bool EnumChildProc(IntPtr hwnd, IntPtr param);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr param);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -413,6 +416,7 @@ internal sealed class DcompGlassWindow : IDisposable
                 // 置顶状态必须跟宿主窗口一致：玻璃若单方面 TOPMOST，会一直浮在岛上面，
                 // 结果就是「文字被自己模糊后的副本盖住」。宿主是不是置顶由 ClassIsland 决定。
                 SyncTopmost();
+                EnsureCaptureExclusion();
 
                 SetWindowPos(_hwnd, _below, rect.X, rect.Y, rect.Width, rect.Height,
                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -732,6 +736,44 @@ internal sealed class DcompGlassWindow : IDisposable
             Diagnostics.Log($"[DComp] 置顶同步：{(belowTopmost ? "置顶" : "普通")}（宿主 {_below}）");
         }
     }
+
+    /// <summary>
+    /// 每帧都确认一次「宿主与本进程窗口已排除捕获」。
+    /// 只在启动时设一次是不够的：ClassIsland 换布局/重建岛窗口时会新建 HWND，
+    /// 新建出来的窗口没有排除，DD 就会把岛的文字一起抓进来，糊一遍再贴回去——
+    /// 表现就是「玻璃里的文本全是糊的」。
+    /// </summary>
+    private void EnsureCaptureExclusion()
+    {
+        if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
+        _lastExcludeCheck = Environment.TickCount64;
+
+        var reapplied = 0;
+        if (_below != IntPtr.Zero && !IsExcluded(_below))
+        {
+            if (SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE)) reapplied++;
+        }
+
+        // 子窗口也要排：Avalonia 的渲染面可能挂在子 HWND 上，父窗口的排除不一定覆盖。
+        EnumChildWindows(_below, (hwnd, _) =>
+        {
+            if (!IsExcluded(hwnd) && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) reapplied++;
+            return true;
+        }, IntPtr.Zero);
+
+        if (reapplied > 0 && _excludeRelogged++ < 3)
+        {
+            Diagnostics.Log($"[DComp] 重新应用捕获排除：{reapplied} 个窗口");
+        }
+    }
+
+    private static bool IsExcluded(IntPtr hwnd)
+    {
+        return GetWindowDisplayAffinity(hwnd, out var affinity) && affinity == WDA_EXCLUDEFROMCAPTURE;
+    }
+
+    private long _lastExcludeCheck;
+    private int _excludeRelogged;
 
     private int _topmostLogged;
     private int _paramsLogged;
