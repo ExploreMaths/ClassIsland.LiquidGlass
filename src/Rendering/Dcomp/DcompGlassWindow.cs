@@ -540,7 +540,7 @@ internal sealed class DcompGlassWindow : IDisposable
     {
         try
         {
-            return Compiler.Compile(source, entry, profile, "lg-dcomp.hlsl", ShaderFlags.OptimizationLevel3, EffectFlags.None);
+            return Compiler.Compile(source, entry, "lg-dcomp.hlsl", profile, ShaderFlags.OptimizationLevel3, EffectFlags.None);
         }
         catch (Exception ex)
         {
