@@ -10,7 +10,7 @@ on:
       render:
         description: '渲染路径'
         type: choice
-        options: [legacy, dcomp]
+        options: [legacy, dcomp, dcomp-exclude]
         default: legacy
   push:
     tags:
@@ -105,9 +105,13 @@ jobs:
           $env:LG_NO_EXCLUDE = '1'
           # render=dcomp 时跑 DirectComposition 路径；截图要能看见玻璃，
           # 所以同时关掉捕获排除（正式使用不能关，会自抓形成回授）。
+          # dcomp：关掉捕获排除，截图里能看见玻璃（会自抓，仅验证用）
+          # dcomp-exclude：正式语义，玻璃不进任何截屏——截图里玻璃区显示的是它背后的内容
           if ('${{ github.event.inputs.render }}' -eq 'dcomp') {
             $env:LG_RENDER = 'dcomp'
             $env:LG_DCOMP_NO_EXCLUDE = '1'
+          } elseif ('${{ github.event.inputs.render }}' -eq 'dcomp-exclude') {
+            $env:LG_RENDER = 'dcomp'
           }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
@@ -182,7 +186,7 @@ jobs:
           Start-Sleep 2
 
       - name: Check DComp path (only when render=dcomp)
-        if: github.event.inputs.render == 'dcomp'
+        if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
         shell: pwsh
         run: |
           $log = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
