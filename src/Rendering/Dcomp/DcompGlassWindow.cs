@@ -197,6 +197,7 @@ internal sealed class DcompGlassWindow : IDisposable
             var context = capture.Context;
             factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
 
+            Diagnostics.Log("[DComp] 步骤：注册窗口类");
             var wndProc = new WndProcDelegate((h, m, w, l) => DefWindowProc(h, m, w, l));
             GCHandle.Alloc(wndProc); // 类注册后由系统持有函数指针，这里只需保证不被回收
             var wc = new WNDCLASSEX
@@ -208,6 +209,7 @@ internal sealed class DcompGlassWindow : IDisposable
             };
             RegisterClassEx(ref wc);
 
+            Diagnostics.Log("[DComp] 步骤：CreateWindowEx");
             hwnd = CreateWindowEx(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 "LiquidGlassDcomp", "Liquid Glass", WS_POPUP, 0, 0, 8, 8,
@@ -229,20 +231,25 @@ internal sealed class DcompGlassWindow : IDisposable
                 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
             }
 
+            Diagnostics.Log("[DComp] 步骤：DCompositionCreateDevice");
             using (var dxgiDevice = device.QueryInterface<IDXGIDevice>())
             {
                 dcomp = DComp.DCompositionCreateDevice<IDCompositionDevice>(dxgiDevice);
             }
+            Diagnostics.Log("[DComp] 步骤：CreateTargetForHwnd");
             dcomp.CreateTargetForHwnd(hwnd, true, out target);
+            Diagnostics.Log("[DComp] 步骤：CreateVisual");
             visual = dcomp.CreateVisual();
             target.SetRoot(visual);
             dcomp.Commit();
 
+            Diagnostics.Log("[DComp] 步骤：编译着色器");
             var vs = CompileVs(device, GlassEffectHlsl.Common, GlassEffectHlsl.VertexEntry);
             var psDown = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.DownEntry);
             var psBlur = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.BlurEntry);
             var psComposite = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.CompositeEntry);
 
+            Diagnostics.Log("[DComp] 步骤：采样器");
             var sampler = device.CreateSamplerState(new SamplerDescription
             {
                 Filter = Filter.MinMagMipLinear,
@@ -253,10 +260,12 @@ internal sealed class DcompGlassWindow : IDisposable
                 MaxLOD = float.MaxValue
             });
 
+            Diagnostics.Log("[DComp] 步骤：常量缓冲");
             var cbuffer = device.CreateBuffer(new BufferDescription(
                 (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Default,
                 CpuAccessFlags.None, ResourceOptionFlags.None, 0));
 
+            Diagnostics.Log("[DComp] 步骤：光栅化状态");
             var raster = device.CreateRasterizerState(new RasterizerDescription
             {
                 CullMode = CullMode.None,
@@ -264,6 +273,7 @@ internal sealed class DcompGlassWindow : IDisposable
                 ScissorEnable = false
             });
 
+            Diagnostics.Log("[DComp] 步骤：ShowWindow");
             ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
 
             window = new DcompGlassWindow(hwnd, below, capture, dcomp, target, visual, factory,
