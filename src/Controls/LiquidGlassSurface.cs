@@ -1595,15 +1595,24 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _dcompTried = true;
-        var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-        if (DcompGlassWindow.TryStart(hwnd, out var window, out var error) && window != null)
+        try
         {
-            _dcomp = window;
-            Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
+            var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (DcompGlassWindow.TryStart(hwnd, out var window, out var error) && window != null)
+            {
+                _dcomp = window;
+                Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
+            }
+            else
+            {
+                Diagnostics.Log("[DComp] 启动失败，回落旧的抓屏烘焙路径：" + error);
+            }
         }
-        else
+        catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 启动失败，回落旧的抓屏烘焙路径：" + error);
+            // 典型：cipx 里漏了 Vortice.*.dll，JIT 到这里才抛 FileNotFoundException。
+            // 必须吞掉并回落，否则整个控件的挂载流程会中断，玻璃直接不出现。
+            Diagnostics.Log("[DComp] 初始化异常，回落旧路径：" + ex.GetType().Name + " " + ex.Message);
         }
     }
 
