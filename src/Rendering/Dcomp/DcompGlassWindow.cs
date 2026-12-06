@@ -504,7 +504,7 @@ internal sealed class DcompGlassWindow : IDisposable
 
     private unsafe void DumpBackBuffer(Rectangle rect)
     {
-        if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") != "1") return;
+        if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") is not ("1" or "2")) return;
         if (_dumped >= 3) return;
         if (Environment.TickCount64 - _startedAt < 2500) return;
         if (Environment.TickCount64 - _lastDumpAt < 2000) return;
