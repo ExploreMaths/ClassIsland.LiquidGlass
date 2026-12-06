@@ -1928,6 +1928,7 @@ public sealed class LiquidGlassSurface : Control
             if (!_captureInFlight && TryBeginCapture())
             {
                 _lastCapture = DateTime.UtcNow;
+                _statCaptures++;
             }
             return;
         }
@@ -1939,6 +1940,9 @@ public sealed class LiquidGlassSurface : Control
             if (!_captureInFlight && TryBeginCapture())
             {
                 _lastCapture = DateTime.UtcNow;
+                // 运动时绝大多数抓屏由这条续抓链发起，主巡检只负责「没在动」时的节流；
+                // 这里不计数的话 [LG-STAT] 会把 20 次/秒报成 1 次/秒（1.3.29 的错）。
+                _statCaptures++;
             }
         }, TimeSpan.FromMilliseconds(delay), DispatcherPriority.Input);
     }

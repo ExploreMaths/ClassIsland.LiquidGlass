@@ -63,7 +63,7 @@
 
 ## 安装
 
-1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.29.cipx`
+1. 下载 Release 中的 `ClassIsland.LiquidGlass-1.3.30.cipx`
 2. 解压到便携包 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」
 3. 插件加载后自动接管主界面背景，无需额外启用主题（1.3.27 起主题包机制已移除，旧的
    `data/Config/Themes/classisland.liquidglass/` 会在启动时自动清理）
