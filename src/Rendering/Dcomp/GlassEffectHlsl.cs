@@ -101,12 +101,15 @@ internal static class GlassEffectHlsl
             float2 p = (uv - 0.5) * BandSize;
             float2 halfSize = BandSize * 0.5;
 
-            float sdf = RoundedRectSdf(p, halfSize, Radius.x);
+            // 半径必须夹到半边长以内：胶囊形状的半径约等于高度一半，
+            // 一旦超过短边，SDF 会整片为负 → 遮罩全开、玻璃铺满整个窗口。
+            float r = min(Radius.x, min(halfSize.x, halfSize.y));
+            float sdf = RoundedRectSdf(p, halfSize, r);
             float pixel = 1.0;
             float alpha = saturate(0.5 - sdf / pixel);
 
             // SDF 梯度当法线（解析法：直接用 p 的符号方向近似，够做透镜位移）
-            float2 q = abs(p) - (halfSize - Radius.x);
+            float2 q = abs(p) - (halfSize - r);
             float2 n = normalize(sign(p) * max(q, 0.0001));
 
             // 边缘折射：距离边界越近位移越大，形成「透镜」压缩感

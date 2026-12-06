@@ -87,6 +87,9 @@ internal sealed class DcompGlassWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
     [DllImport("kernel32.dll")] private static extern IntPtr WaitForSingleObject(IntPtr handle, uint ms);
+    private const int GWL_EXSTYLE = -20;
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CbParams
@@ -170,6 +173,10 @@ internal sealed class DcompGlassWindow : IDisposable
         _cbuffer = cbuffer;
         _raster = raster;
 
+        if (_belowLogged++ == 0)
+        {
+            Diagnostics.Log($"[DComp] 宿主窗口句柄={below}");
+        }
         _thread = new Thread(Loop) { IsBackground = true, Name = "LG-DComp" };
         _thread.Start();
     }
@@ -339,6 +346,10 @@ internal sealed class DcompGlassWindow : IDisposable
                     Resize(rect);
                 }
 
+                // 置顶状态必须跟宿主窗口一致：玻璃若单方面 TOPMOST，会一直浮在岛上面，
+                // 结果就是「文字被自己模糊后的副本盖住」。宿主是不是置顶由 ClassIsland 决定。
+                SyncTopmost();
+
                 SetWindowPos(_hwnd, _below, rect.X, rect.Y, rect.Width, rect.Height,
                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 
@@ -396,12 +407,28 @@ internal sealed class DcompGlassWindow : IDisposable
         }
     }
 
+    private void SyncTopmost()
+    {
+        if (_below == IntPtr.Zero) return;
+        var belowTopmost = (GetWindowLong(_below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        var mineTopmost = (GetWindowLong(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+        if (belowTopmost == mineTopmost) return;
+        var ex = GetWindowLong(_hwnd, GWL_EXSTYLE);
+        SetWindowLong(_hwnd, GWL_EXSTYLE, belowTopmost ? ex | WS_EX_TOPMOST : ex & ~WS_EX_TOPMOST);
+        if (_topmostLogged++ < 2)
+        {
+            Diagnostics.Log($"[DComp] 置顶同步：{(belowTopmost ? "置顶" : "普通")}（宿主 {_below}）");
+        }
+    }
+
+    private int _topmostLogged;
     private int _swapWidth;
     private int _swapHeight;
     private int _loopErrors;
     private int _drawLogged;
     private int _srvLogged;
     private int _presentLogged;
+    private int _belowLogged;
 
     private void Resize(Rectangle rect)
     {
