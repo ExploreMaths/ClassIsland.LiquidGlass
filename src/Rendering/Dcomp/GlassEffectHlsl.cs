@@ -206,9 +206,10 @@ internal static class GlassEffectHlsl
                 {
                     float sdc = min(sd, 0.0);
                     float d = circleMap(1.0 + sdc / max(RefractionHeight, 0.001)) * RefractionAmount;
-                    // 折射后的屏幕像素坐标 → 窗口 uv（Src 是窗口 uv 的模糊图，不能按屏幕尺寸归一化）
-                    float2 screenPx = WinOrigin() + coord;
-                    float2 ruv = (screenPx + d * grad - WinOrigin()) / winSize;
+                    // 折射后的采样点钳在条带内：legacy 的裁剪图只有面板那么大（blur=0 时 pad=0），
+                    // 位移越界时 Skia 钳到面板边缘，不会把面板外的内容拉进来。
+                    float2 refracted = clamp(coord + d * grad, b.xy + 0.5, b.xy + b.zw - 0.5);
+                    float2 ruv = refracted / winSize;
 
                     if (Chromatic > 0.5)
                     {
