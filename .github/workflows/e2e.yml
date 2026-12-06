@@ -46,6 +46,7 @@ jobs:
           # 少了任何一个，JIT 到 DComp 路径时才会抛 FileNotFoundException。
           Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
           Copy-Item "$src/Vortice.*.dll" $dst -Force
+          Copy-Item "$src/SharpGen.Runtime*.dll" $dst -Force
           Copy-Item "$src/Licenses" $dst -Recurse -Force
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
