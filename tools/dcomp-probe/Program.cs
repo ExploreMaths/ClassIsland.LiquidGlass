@@ -49,6 +49,7 @@ internal static class Probe
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hwnd, uint affinity);
     [DllImport("user32.dll")] private static extern bool UpdateWindow(IntPtr hwnd);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern int GetMessage(out MSG msg, IntPtr hwnd, uint min, uint max);
     [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSG msg);
     [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSG msg);
@@ -93,9 +94,11 @@ internal static class Probe
         Console.WriteLine("      「玻璃窗口本身」，还是「玻璃背后的桌面」。后者成立，DirectComposition 方案才可行。\n");
 
         var rect = new Rectangle(200, 150, 640, 200);
+        // 背景窗口比玻璃大一圈，玻璃之外那一圈能证明「背景窗口到底画没画出来」
+        var backRect = new Rectangle(150, 100, 740, 300);
 
         // 背景窗口：青色，普通 z 序
-        var backWnd = CreateSolidWindow("ProbeBack", 0x00C8C800, rect, topmost: false, clickThrough: false);
+        var backWnd = CreateSolidWindow("ProbeBack", 0x00C8C800, backRect, topmost: false, clickThrough: false);
 
         // 玻璃窗口：品红，置顶 + 鼠标穿透，并从屏幕捕获中排除
         var glassWnd = CreateSolidWindow("ProbeGlass", 0x00FF00FF, rect, topmost: true, clickThrough: true);
@@ -107,7 +110,7 @@ internal static class Probe
         // PostQuitMessage 只投给调用线程自己的队列，工作线程投不到主线程的消息循环，
         // 主线程会一直挂在 GetMessage 上（第一次跑就是这样卡住直到超时）。
         var mainThreadId = GetCurrentThreadId();
-        var worker = new Thread(() => RunProbe(rect, glassWnd, backWnd, mainThreadId)) { IsBackground = true };
+        var worker = new Thread(() => RunProbe(glassWnd, backWnd, mainThreadId)) { IsBackground = true };
         worker.Start();
 
         // GDI 窗口必须有消息循环才会响应 WM_PAINT，否则窗口是空的
@@ -118,7 +121,7 @@ internal static class Probe
         }
     }
 
-    private static void RunProbe(Rectangle rect, IntPtr glassWnd, IntPtr backWnd, uint mainThreadId)
+    private static void RunProbe(IntPtr glassWnd, IntPtr backWnd, uint mainThreadId)
     {
         try
         {
@@ -140,25 +143,39 @@ internal static class Probe
             }
             using var _dup = duplication;
 
+            var bounds = new Rectangle(0, 0,
+                GetSystemMetrics(0), GetSystemMetrics(1));
             var sw = Stopwatch.StartNew();
-            var frame = Grab(duplication, device, context, rect);
+            var frame = Grab(duplication, device, context, bounds);
             sw.Stop();
-            Console.WriteLine($"首帧抓取 {sw.ElapsedMilliseconds}ms");
+            Console.WriteLine($"首帧抓取 {sw.ElapsedMilliseconds}ms，整屏 {frame.Width}×{frame.Height}");
 
             frame.Save("probe.png", ImageFormat.Png);
-            var center = SampleAverage(frame, frame.Width / 2, frame.Height / 2, 20);
-            var corner = SampleAverage(frame, 12, 12, 10);
-            Console.WriteLine($"中心区域平均色 = R{center.R} G{center.G} B{center.B}");
-            Console.WriteLine($"左上角平均色   = R{corner.R} G{corner.G} B{corner.B}");
 
-            var looksMagenta = center.R > 180 && center.G < 90 && center.B > 180;
-            var looksCyan = center.G > 150 && center.B > 150 && center.R < 110;
+            // 三个采样点：玻璃内部、玻璃外但背景窗口内的那圈、远离两个窗口的桌面
+            var inside = SampleAverage(frame, 520, 250, 12);
+            var ring = SampleAverage(frame, 170, 120, 8);
+            var desktop = SampleAverage(frame, bounds.Width - 40, bounds.Height - 40, 8);
+            Console.WriteLine($"玻璃内   (520,250) 平均色 = R{inside.R} G{inside.G} B{inside.B}");
+            Console.WriteLine($"背景圈   (170,120) 平均色 = R{ring.R} G{ring.G} B{ring.B}");
+            Console.WriteLine($"桌面角落 右下角    平均色 = R{desktop.R} G{desktop.G} B{desktop.B}");
+
+            var ringPainted = ring.G > 140 && ring.B > 140 && ring.R < 120;
+            var isBlack = inside.R < 20 && inside.G < 20 && inside.B < 20;
+            var isMagenta = inside.R > 180 && inside.G < 90 && inside.B > 180;
+            var isCyan = inside.G > 150 && inside.B > 150 && inside.R < 110;
+
             Console.WriteLine();
-            Console.WriteLine(looksMagenta
-                ? "结论：失败 —— 抓到的是玻璃自己（品红），DD 没有排除自窗口。"
-                : looksCyan
-                    ? "结论：通过 —— 抓到的是玻璃背后的青色窗口，DD 拿到了真实背景。"
-                    : "结论：不确定 —— 两个颜色都对不上，看 probe.png。");
+            Console.WriteLine(ringPainted
+                ? "背景窗口确认已绘制（青色圈可见）。"
+                : "背景窗口没看到青色圈 —— 采样有问题或窗口没绘制，先看 probe.png。");
+            Console.WriteLine(isCyan
+                ? "结论：通过 —— 玻璃区域抓到的是背后的青色，DD 把自窗口当透明的洞。"
+                : isMagenta
+                    ? "结论：失败 —— 玻璃区域是它自己的品红，排除没生效。"
+                    : isBlack
+                        ? "结论：失败 —— 玻璃区域被抹成纯黑，WDA_EXCLUDEFROMCAPTURE 在 DD 里是黑洞而不是洞。"
+                        : "结论：不确定 —— 看 probe.png。");
 
             var times = new List<long>();
             var total = Stopwatch.StartNew();
