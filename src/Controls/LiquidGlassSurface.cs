@@ -1644,7 +1644,23 @@ public sealed class LiquidGlassSurface : Control
             var pxI = new System.Drawing.Rectangle(
                 (int)Math.Round(px.X), (int)Math.Round(px.Y),
                 (int)Math.Round(px.Width), (int)Math.Round(px.Height));
-            _dcomp!.Update(pxI, new DcompGlassParams(
+
+            // 控件本身比玻璃带大：上游给玻璃留了 32 DIP 的投影边距，
+            // 真正要画的只是每条玻璃带（rects 的坐标是控件局部、DIP）。
+            var bands = new List<DcompBand>(rects.Count);
+            foreach (var r in rects)
+            {
+                if (r.Width < 2 || r.Height < 2) continue;
+                bands.Add(new DcompBand(
+                    new System.Drawing.Rectangle(
+                        (int)Math.Round(r.X * scale), (int)Math.Round(r.Y * scale),
+                        (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
+                    r.Radius * scale));
+            }
+
+            if (bands.Count == 0) return;
+
+            _dcomp!.Update(pxI, bands, new DcompGlassParams(
                 RadiusPx: rects[0].Radius * scale,
                 RefractionHeightPx: style.RefractionHeight * scale,
                 RefractionAmountPx: style.RefractionAmount * scale,
