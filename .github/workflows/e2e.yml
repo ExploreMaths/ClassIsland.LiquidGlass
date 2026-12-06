@@ -17,6 +17,11 @@ on:
         type: choice
         options: [adaptiveall, adaptivefull, surface, transparent, adaptive]
         default: adaptiveall
+      exclude:
+        description: '把岛窗口排除在捕获外（正式语义）'
+        type: choice
+        options: ['on', 'off']
+        default: 'off'
       flicker:
         description: '运动背景'
         type: choice
@@ -122,7 +127,7 @@ jobs:
         run: |
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           Write-Host "Launching $exe"
-          $env:LG_NO_EXCLUDE = '1'
+          if ('${{ github.event.inputs.exclude }}' -ne 'on') { $env:LG_NO_EXCLUDE = '1' }
           # render=dcomp 时跑 DirectComposition 路径；截图要能看见玻璃，
           # 所以同时关掉捕获排除（正式使用不能关，会自抓形成回授）。
           # dcomp：关掉捕获排除，截图里能看见玻璃（会自抓，仅验证用）
