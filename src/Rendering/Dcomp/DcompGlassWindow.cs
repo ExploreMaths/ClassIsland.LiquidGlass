@@ -131,7 +131,8 @@ internal sealed class DcompGlassWindow : IDisposable
         public float BR0, BR1, BR2, BR3;
         public float ShadowOy;
         public float ShadowAlpha;
-        public float Pad0, Pad1;
+        public float FullRes;
+        public float Pad1;
     }
 
     private readonly IntPtr _hwnd;
@@ -879,7 +880,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _lastScreenTexture = ptr;
     }
 
-    private unsafe void SetConstants(Rectangle rect, DcompBand[] bands, DcompGlassParams p, Vector2 blurDir)
+    private unsafe void SetConstants(Rectangle rect, DcompBand[] bands, DcompGlassParams p, Vector2 blurDir, float fullRes = 0)
     {
         var screen = _capture.OutputRect;
         var cb = new CbParams
@@ -914,7 +915,8 @@ internal sealed class DcompGlassWindow : IDisposable
             Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
             BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
             ShadowOy = (float)Math.Max(0.0, p.ShadowRadiusPx / 6.0),
-            ShadowAlpha = 0.1f
+            ShadowAlpha = 0.1f,
+            FullRes = fullRes
         };
 
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
@@ -950,6 +952,10 @@ internal sealed class DcompGlassWindow : IDisposable
         var halfH = Math.Max(1, rect.Height / 2);
         var dbg = _drawLogged++ < 1;
 
+        // 模糊为 0（transparent / adaptive 这类预设）时不降采样，直接全分辨率直通，
+        // 否则半分辨率的重采样会让画面比旧路径糊一层。
+        var sharp = p.BlurRadiusPx < 0.75;
+
         // 1) 降采样到半分辨率 + 色控
         SetConstants(rect, bands, p, Vector2.Zero);
         _context.OMSetRenderTargets(_halfARtv!);
@@ -957,20 +963,20 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.PSSetShader(_psDown);
         _context.PSSetShaderResource(0, _screenSrv);
         if (dbg) Diagnostics.Log("[DComp] Draw：降采样");
-        _context.Draw(3, 0);
+        if (!sharp) _context.Draw(3, 0);
 
         // 2) 横向模糊
         SetConstants(rect, bands, p, new Vector2((float)(p.BlurRadiusPx / 2.39 / rect.Width), 0));
         _context.OMSetRenderTargets(_halfBRtv!);
         _context.PSSetShader(_psBlur);
         _context.PSSetShaderResource(0, _halfASrv);
-        _context.Draw(3, 0);
+        if (!sharp) _context.Draw(3, 0);
 
         // 3) 纵向模糊
         SetConstants(rect, bands, p, new Vector2(0, (float)(p.BlurRadiusPx / 2.39 / rect.Height)));
         _context.OMSetRenderTargets(_halfARtv!);
         _context.PSSetShaderResource(0, _halfBSrv);
-        _context.Draw(3, 0);
+        if (!sharp) _context.Draw(3, 0);
 
         // 4) 投影：几何不变就不重建（sigma = ShadowRadius，按 legacy 的整层模糊）
         if (_shadowDirty && _shadowARtv != null && _shadowBRtv != null)
@@ -996,12 +1002,12 @@ internal sealed class DcompGlassWindow : IDisposable
             if (dbg) Diagnostics.Log("[DComp] Draw：投影");
         }
 
-        // 5) 折射 + 色散 + 表面 + 边光 + 内阴影，直接写交换链
-        SetConstants(rect, bands, p, Vector2.Zero);
+        // 5) 表面 + 边光 + 内阴影，直接写交换链
+        SetConstants(rect, bands, p, Vector2.Zero, sharp ? 1f : 0f);
         _context.OMSetRenderTargets(_backBufferRtv);
         _context.RSSetViewport(new Viewport(0, 0, rect.Width, rect.Height));
         _context.PSSetShader(_psComposite);
-        _context.PSSetShaderResource(0, _halfASrv);
+        _context.PSSetShaderResource(0, sharp ? _screenSrv : _halfASrv);
         _context.PSSetShaderResource(1, _shadowASrv);
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);

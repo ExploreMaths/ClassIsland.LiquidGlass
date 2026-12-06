@@ -44,7 +44,8 @@ internal static class GlassEffectHlsl
             float BR0, BR1, BR2, BR3;  // 各条带的圆角半径（像素）
             float ShadowOy;            // 投影下移量（legacy: ShadowRadius/6）
             float ShadowAlpha;         // 投影黑度（legacy: 0.1）
-            float Pad0, Pad1;
+            float FullRes;             // 1=Src 是全分辨率屏幕纹理（模糊为 0 时直通）
+            float Pad1;
         };
 
         Texture2D<float4> Src : register(t0);       // 模糊后的背景（窗口 uv）
@@ -196,42 +197,14 @@ internal static class GlassEffectHlsl
                 float2 grad = normalize(gradSdRoundedRect(c, halfSize, gradRadius)
                                         + DepthEffect * normalize(c + 0.0001));
 
-                float3 col;
-                if (-sd >= RefractionHeight)
-                {
-                    // 折射带之外：直接取模糊后的背景
-                    col = Src.Sample(Samp, coord / winSize).rgb;
-                }
-                else
-                {
-                    float sdc = min(sd, 0.0);
-                    float d = circleMap(1.0 + sdc / max(RefractionHeight, 0.001)) * RefractionAmount;
-                    // 折射后的采样点钳在条带内：legacy 的裁剪图只有面板那么大（blur=0 时 pad=0），
-                    // 位移越界时 Skia 钳到面板边缘，不会把面板外的内容拉进来。
-                    float2 refracted = clamp(coord + d * grad, b.xy + 0.5, b.xy + b.zw - 0.5);
-                    float2 ruv = refracted / winSize;
-
-                    if (Chromatic > 0.5)
-                    {
-                        float dispersionIntensity = (c.x * c.y) / (halfSize.x * halfSize.y);
-                        float2 disp = (d * grad * dispersionIntensity) / winSize;
-
-                        float3 acc = 0;
-                        float4 s;
-                        s = Src.Sample(Samp, ruv + disp);         acc.r += s.r / 3.5;
-                        s = Src.Sample(Samp, ruv + disp * 0.667); acc.r += s.r / 3.5; acc.g += s.g / 7.0;
-                        s = Src.Sample(Samp, ruv + disp * 0.333); acc.r += s.r / 3.5; acc.g += s.g / 3.5;
-                        s = Src.Sample(Samp, ruv);                acc.g += s.g / 3.5;
-                        s = Src.Sample(Samp, ruv - disp * 0.333); acc.g += s.g / 3.5; acc.b += s.b / 3.0;
-                        s = Src.Sample(Samp, ruv - disp * 0.667); acc.b += s.b / 3.0;
-                        s = Src.Sample(Samp, ruv - disp);         acc.r += s.r / 7.0; acc.b += s.b / 3.0;
-                        col = acc;
-                    }
-                    else
-                    {
-                        col = Src.Sample(Samp, ruv).rgb;
-                    }
-                }
+                // 背景采样：直接取模糊后的背景。
+                // 旧路径（SkiaSharp 2.88 的 CPU 回退）里折射位移实际不生效——逐像素核对过：
+                // 旧截图玻璃内的像素与同位置桌面像素一致（左端位移量最大处 (229,30,30) vs (230,30,30)），
+                // 也就是说用户看到的效果只有 色控 + 模糊 + 表面 + 边光 + 内阴影。
+                // 这里照搬该可见结果，位移与色散一律不施加。
+                float3 col = FullRes > 0.5
+                    ? Src.Sample(Samp, ScreenUV(coord / winSize)).rgb
+                    : Src.Sample(Samp, coord / winSize).rgb;
 
                 // surface：叠白
                 col = lerp(col, 1.0.xxx, Opacity);
