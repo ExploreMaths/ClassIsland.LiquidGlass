@@ -383,6 +383,11 @@ internal sealed class DcompGlassWindow : IDisposable
                     try
                     {
                         BindScreenTexture(tex);
+                        if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
+                        {
+                            DumpRawScreen(tex);
+                            _rawDumped++;
+                        }
                         Draw(rect, p);
                         gotFrame = true;
                     }
@@ -437,6 +442,59 @@ internal sealed class DcompGlassWindow : IDisposable
     /// 玻璃窗口被排除在系统捕获之外，普通截图根本拍不到它，只能自己取。
     /// 叠到中灰底上，免得透明区在查看器里看不出形状。
     /// </summary>
+    private int _rawDumped;
+
+    /// <summary>调试：把 DD 原始帧整屏存下来，用来区分「帧里就有残影」还是「我们自己画错了」。</summary>
+    private unsafe void DumpRawScreen(ID3D11Texture2D tex)
+    {
+        try
+        {
+            var desc = tex.Description;
+            using var staging = _device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = desc.Width,
+                Height = desc.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = desc.Format,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read,
+                BindFlags = BindFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+            _context.CopyResource(staging, tex);
+            var mapped = _context.Map(staging, 0, MapMode.Read);
+            try
+            {
+                using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, (int)desc.Height,
+                    SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
+                var dst = (byte*)bmp.GetPixels().ToPointer();
+                for (var y = 0; y < desc.Height; y++)
+                {
+                    var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                    Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, desc.Width * 4);
+                }
+
+                var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClassIsland");
+                Directory.CreateDirectory(dir);
+                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                using var fs = File.Create(Path.Combine(dir, "liquidglass-dcomp-raw.png"));
+                data.SaveTo(fs);
+                Diagnostics.Log("[DComp] 已导出 DD 原始帧");
+            }
+            finally
+            {
+                _context.Unmap(staging, 0);
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DComp] 原始帧导出失败：" + ex.Message);
+        }
+    }
+
     private unsafe void DumpBackBuffer(Rectangle rect)
     {
         if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") != "1") return;
