@@ -121,7 +121,19 @@ internal static class Probe
 
             using var factory = CreateFactory();
             using var device = CreateDevice(factory, out var context);
-            using var duplication = DuplicateOutput(device, factory);
+            IDXGIOutputDuplication duplication;
+            try
+            {
+                duplication = DuplicateOutput(device, factory);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine("结论：无法验证 —— 这台机器建不起 Desktop Duplication。");
+                Console.WriteLine($"      {ex.GetType().Name}: {ex.Message}");
+                Console.WriteLine("      虚拟显示适配器（如 Microsoft Hyper-V Video）没有 DD 支持，需要真实 GPU 输出。");
+                return;
+            }
+            using var _dup = duplication;
 
             var sw = Stopwatch.StartNew();
             var frame = Grab(duplication, device, context, rect);
@@ -205,11 +217,10 @@ internal static class Probe
 
     private static IDXGIFactory2 CreateFactory()
     {
-        CreateDXGIFactory2(0, out IDXGIFactory2 factory);
-        return factory;
+        // 用 Vortice 自带的工厂助手：手写 DllImport 把 COM 接口指针当 out 参数编组，
+        // 在 runner 上直接 AccessViolation。
+        return DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
     }
-
-    [DllImport("dxgi.dll")] private static extern int CreateDXGIFactory2(uint flags, out IDXGIFactory2 factory);
 
     private static ID3D11Device CreateDevice(IDXGIFactory2 factory, out ID3D11DeviceContext context)
     {
