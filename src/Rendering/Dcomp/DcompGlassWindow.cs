@@ -361,6 +361,7 @@ internal sealed class DcompGlassWindow : IDisposable
                 {
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
                     if (!gotFrame && _screenSrv != null) Draw(rect, p);
+                    if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
                     _swapChain!.Present(0, PresentFlags.None);
                     sincePresent.Restart();
                 }
@@ -396,6 +397,9 @@ internal sealed class DcompGlassWindow : IDisposable
     private int _swapWidth;
     private int _swapHeight;
     private int _loopErrors;
+    private int _drawLogged;
+    private int _srvLogged;
+    private int _presentLogged;
 
     private void Resize(Rectangle rect)
     {
@@ -470,6 +474,8 @@ internal sealed class DcompGlassWindow : IDisposable
         var ptr = tex.NativePointer;
         if (ptr == _lastScreenTexture && _screenSrv != null) return;
         _screenSrv?.Dispose();
+        _screenSrv = null;
+        if (_srvLogged++ < 1) Diagnostics.Log("[DComp] 为 DD 纹理建 SRV");
         _screenSrv = _device.CreateShaderResourceView(tex);
         _lastScreenTexture = ptr;
     }
@@ -521,12 +527,15 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.PSSetConstantBuffer(0, _cbuffer);
         _context.PSSetSampler(0, _sampler);
 
+        var dbg = _drawLogged++ < 1;
+        if (dbg) Diagnostics.Log("[DComp] Draw：常量 + 绑定管线");
         // 1) 降采样到半分辨率
         SetConstants(rect, p, Vector2.Zero);
         _context.OMSetRenderTargets(_halfARtv);
         _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
         _context.PSSetShader(_psDown);
         _context.PSSetShaderResource(0, _screenSrv);
+        if (dbg) Diagnostics.Log("[DComp] Draw：降采样");
         _context.Draw(3, 0);
 
         // 2) 横向模糊
@@ -534,12 +543,14 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.OMSetRenderTargets(_halfBRtv);
         _context.PSSetShader(_psBlur);
         _context.PSSetShaderResource(0, _halfASrv);
+        if (dbg) Diagnostics.Log("[DComp] Draw：横向模糊");
         _context.Draw(3, 0);
 
         // 3) 纵向模糊
         SetConstants(rect, p, new Vector2(0, (float)(p.BlurRadiusPx / 3.0 / halfH)));
         _context.OMSetRenderTargets(_halfARtv);
         _context.PSSetShaderResource(0, _halfBSrv);
+        if (dbg) Diagnostics.Log("[DComp] Draw：纵向模糊");
         _context.Draw(3, 0);
 
         // 4) 折射 + 色散 + 边光 + 圆角遮罩，直接写交换链
@@ -548,6 +559,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _context.RSSetViewport(new Viewport(0, 0, rect.Width, rect.Height));
         _context.PSSetShader(_psComposite);
         _context.PSSetShaderResource(0, _halfASrv);
+        if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
         // 解绑，避免下一帧同一资源既当 RT 又当 SRV
