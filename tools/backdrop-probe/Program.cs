@@ -70,8 +70,8 @@ internal static class Program
     private static void Main()
     {
         _hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
-            "BACKDROP_PROBE", "backdrop probe", WS_POPUP, 40, 140, W, H, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        Log($"hwnd={_hwnd}");
+            "STATIC", "backdrop probe", WS_POPUP, 40, 140, W, H, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        Log($"hwnd={_hwnd} lastError={Marshal.GetLastWin32Error()}");
         if (_hwnd == IntPtr.Zero) return;
 
         var compositor = new Compositor();
