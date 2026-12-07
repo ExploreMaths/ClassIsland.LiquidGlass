@@ -3,6 +3,9 @@ using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using Windows.UI.Composition;
 using Windows.UI.Composition.Desktop;
+using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Effects;
+using Windows.Graphics.DirectX;
 
 
 // 探针：桌面窗口上 BackdropBrush 到底采到什么？
@@ -19,6 +22,67 @@ internal static class Program
     private interface ICompositorDesktopInterop
     {
         void CreateDesktopWindowTarget(IntPtr hwnd, bool isTopmost, out IntPtr result);
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr LoadLibraryW(string path);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
+    private static extern IntPtr GetProcAddress(IntPtr module, string name);
+
+    [DllImport("combase.dll", CharSet = CharSet.Unicode)]
+    private static extern int WindowsCreateString(string src, int len, out IntPtr hstr);
+
+    [DllImport("combase.dll")]
+    private static extern int RoRegisterActivationFactories(IntPtr[] classIds, IntPtr[] callbacks, uint count, out IntPtr cookie);
+
+    // Win2D 的 WinRT 类在非打包进程里没有 manifest 注册，必须自己把它们挂到激活表上。
+    private static void RegisterWin2D()
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Microsoft.Graphics.Canvas.dll");
+        var mod = LoadLibraryW(path);
+        Log($"Win2D dll={path} h={mod} err={Marshal.GetLastWin32Error()}");
+        if (mod == IntPtr.Zero) return;
+        var fn = GetProcAddress(mod, "DllGetActivationFactory");
+        Log($"DllGetActivationFactory=0x{fn.ToInt64():X}");
+        if (fn == IntPtr.Zero) return;
+
+        string[] ids =
+        {
+            "Microsoft.Graphics.Canvas.CanvasDevice",
+            "Microsoft.Graphics.Canvas.CanvasBitmap",
+            "Microsoft.Graphics.Canvas.Effects.DisplacementMapEffect",
+            "Microsoft.Graphics.Canvas.Effects.ColorMatrixEffect",
+            "Microsoft.Graphics.Canvas.Effects.GaussianBlurEffect",
+            "Microsoft.Graphics.Canvas.Effects.CompositeEffect"
+        };
+        var hids = new IntPtr[ids.Length];
+        for (var i = 0; i < ids.Length; i++) WindowsCreateString(ids[i], ids[i].Length, out hids[i]);
+        var cbs = new IntPtr[ids.Length];
+        for (var i = 0; i < ids.Length; i++) cbs[i] = fn;
+        var hr = RoRegisterActivationFactories(hids, cbs, (uint)ids.Length, out var cookie);
+        Log($"RoRegisterActivationFactories hr=0x{hr:X8}");
+    }
+
+    // 造一张透镜位移图：越靠边推得越狠，边界处回落，形成凸透镜般的放大
+    private static byte[] LensMap(int n, float strength)
+    {
+        var buf = new byte[n * n * 4];
+        for (var y = 0; y < n; y++)
+        for (var x = 0; x < n; x++)
+        {
+            var fx = (x + 0.5f) / n - 0.5f;
+            var fy = (y + 0.5f) / n - 0.5f;
+            var r = MathF.Sqrt(fx * fx + fy * fy) * 2f;
+            var k = r < 1f ? strength * r * (1f - r) * 2f : 0f;
+            float dx = -fx * k, dy = -fy * k;
+            var i = (y * n + x) * 4;
+            buf[i + 0] = 0;
+            buf[i + 1] = (byte)Math.Clamp(128 + dy * 127, 0, 255);
+            buf[i + 2] = (byte)Math.Clamp(128 + dx * 127, 0, 255);
+            buf[i + 3] = 255;
+        }
+        return buf;
     }
 
     private const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
@@ -100,6 +164,7 @@ internal static class Program
             Log($"hwnd={_hwnd} lastError={Marshal.GetLastWin32Error()}");
             if (_hwnd == IntPtr.Zero) return;
 
+            RegisterWin2D();
             var compositor = new Compositor();
             Log("compositor ok");
 
@@ -142,7 +207,7 @@ internal static class Program
             var tint = compositor.CreateSpriteVisual();
             tint.Size = glass.Size;
             tint.Offset = glass.Offset;
-            tint.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(90, 255, 255, 255));
+            tint.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(40, 255, 255, 255));
             root.Children.InsertAtTop(tint);
             Log("白色边界层 ok");
 
