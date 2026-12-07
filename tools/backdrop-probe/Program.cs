@@ -189,6 +189,14 @@ internal static class Program
             }
             Log("条纹底层 ok（周期 8px）");
 
+            // 红色标记块（不对称），用于判定 backdrop 采样是否随缩放移动
+            var mark = compositor.CreateSpriteVisual();
+            mark.Size = new System.Numerics.Vector2(60, 60);
+            mark.Offset = new System.Numerics.Vector3(660, 90, 0);
+            mark.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 220, 20, 20));
+            root.Children.InsertAtTop(mark);
+            Log("红色标记块 ok（x∈[660,720) y∈[90,150)）");
+
             // A：原样 backdrop
             var a = compositor.CreateSpriteVisual();
             a.Size = new System.Numerics.Vector2(220, 160);
