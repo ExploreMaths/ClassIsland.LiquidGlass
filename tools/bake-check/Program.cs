@@ -18,7 +18,7 @@ internal static class Program
 
         var style = new GlassStyle
         {
-            RefractionHeight = 12, RefractionAmount = 24, BlurRadius = 0,
+            RefractionHeight = 12, RefractionAmount = 0, BlurRadius = 0,
             Saturation = 1.0, Brightness = 0, Contrast = 1,
             SurfaceOpacity = 0, HighlightOpacity = 1, InnerShadowOpacity = 0,
             ShadowRadius = 0, DepthEffect = true, ChromaticAberration = true,

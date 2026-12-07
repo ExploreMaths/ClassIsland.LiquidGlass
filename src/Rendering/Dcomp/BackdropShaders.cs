@@ -221,11 +221,14 @@ internal static class BackdropShaders
             return c;
         }
 
-        // 单次折射采样：坐标 = coord + d*(1+factor*intensity)*gradNormalized
+        // 单次折射采样：坐标 = coord + d*(1+factor*intensity)*gradNormalized。
+        // 旧路径取的是「正好一条玻璃带」的裁剪图，位移采到图外就是透明（不做 clamp），
+        // 边缘因此有一圈半透明的过渡；这里必须同样处理，否则边角会多出旧路径没有的彩色环。
         float4 SampleTap(float2 coord, float2 gradNorm, float d, float factor, float intensity,
                          float2 lo, float2 hi, float2 winSize)
         {
-            float2 p = clamp(coord + d * (1.0 + factor * intensity) * gradNorm, lo, hi);
+            float2 p = coord + d * (1.0 + factor * intensity) * gradNorm;
+            if (p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y) return float4(0, 0, 0, 0);
             return SampleSrc(p);
         }
 
@@ -253,6 +256,7 @@ internal static class BackdropShaders
 
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
                 float3 col;
+                float coverage = 1.0;   // 折射采样落在裁剪图内的比例（旧路径里就是这一层的 alpha）
                 bool refracted = (-sd < RefractionHeight) && (RefractionAmount != 0.0);
                 if (!refracted)
                 {
@@ -280,33 +284,42 @@ internal static class BackdropShaders
 
                     if (Chromatic > 0.5)
                     {
-                        // 七次采样，每次把 d 乘上 (1 + factor*intensity)，只累加自己的通道
+                        // 七次采样，每次把 d 乘上 (1 + factor*intensity)，只累加自己的通道；
+                        // 同时按旧路径累 alpha（每次 1/7），采样落到裁剪图外时那一份就是透明。
                         float3 acc = 0;
                         float4 smp;
+                        float accA = 0;
                         smp = SampleTap(coord, gradNorm, d, 1.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5;
+                        acc.r += smp.r / 3.5; accA += smp.a / 7.0;
                         smp = SampleTap(coord, gradNorm, d, 2.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0;
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0; accA += smp.a / 7.0;
                         smp = SampleTap(coord, gradNorm, d, 1.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5;
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5; accA += smp.a / 7.0;
                         smp = SampleTap(coord, gradNorm, d, 0.0, intensity, lo, hi, winSize);
-                        acc.g += smp.g / 3.5;
+                        acc.g += smp.g / 3.5; accA += smp.a / 7.0;
                         smp = SampleTap(coord, gradNorm, d, -1.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0;
+                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0; accA += smp.a / 7.0;
                         smp = SampleTap(coord, gradNorm, d, -2.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.b += smp.b / 3.0;
+                        acc.b += smp.b / 3.0; accA += smp.a / 7.0;
                         smp = SampleTap(coord, gradNorm, d, -1.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0;
-                        col = acc;
+                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0; accA += smp.a / 7.0;
+                        coverage = saturate(accA);
+                        col = acc / max(coverage, 1e-3);
                     }
                     else
                     {
-                        col = SampleSrc(clamp(coord + d * gradNorm, lo, hi)).rgb;
+                        float4 smp = SampleTap(coord, gradNorm, d, 0.0, 0.0, lo, hi, winSize);
+                        coverage = smp.a;
+                        col = smp.a > 1e-4 ? smp.rgb / smp.a : 0.0.xxx;
                     }
                 }
 
                 // 3. 表面（SurfaceOpacity）
                 col = lerp(col, 1.0.xxx, Opacity);
+
+                // 折射层自身带 coverage（旧路径裁剪图外为透明），先按预乘形式拿内容
+                float3 contentPremul = col * (alpha * coverage);
+                float contentAlpha = alpha * coverage;
 
                 // 4. 边光：带宽 = StrokeWidth，边缘按 StrokeBlur 软化；强度 pow(|dot(grad,45°)|,1)
                 float2 n45 = normalize(float2(0.7071, 0.7071));
@@ -317,31 +330,38 @@ internal static class BackdropShaders
                                         min(radius * 1.5, min(halfSize.x, halfSize.y))) + 0.0001), n45);
                 float intensity = pow(abs(dot45), 1.0);
 
+                // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
+                float inner = InnerTex.Sample(Samp, i.uv).a;
+                contentPremul = lerp(contentPremul, 0.0.xxx,
+                                     saturate(inner * 0.15 * InnerShadowOpacity) * alpha);
+
+                float aOut;
                 if (HighlightStyle > 1.5)
                 {
                     // Plain：纯白 0.38 描边，Plus
-                    col += cov * 0.38 * HighlightOpacity;
+                    float rim = cov * 0.38 * HighlightOpacity;
+                    contentPremul += rim * alpha;
+                    aOut = saturate(contentAlpha + rim * alpha);
                 }
                 else if (HighlightStyle > 0.5)
                 {
                     // Ambient：只取正半边，SrcOver
                     float amb = dot45 > 0.0 ? intensity : 0.0;
-                    col = lerp(col, 1.0.xxx, saturate(cov * amb * HighlightOpacity));
+                    float k = saturate(cov * amb * HighlightOpacity);
+                    contentPremul = contentPremul * (1.0 - k) + 1.0 * k * alpha;
+                    aOut = saturate(contentAlpha * (1.0 - k) + k * alpha);
                 }
                 else
                 {
                     // Default：45° 双向，Plus
-                    col += cov * intensity * HighlightOpacity;
+                    float rim = cov * intensity * HighlightOpacity;
+                    contentPremul += rim * alpha;
+                    aOut = saturate(contentAlpha + rim * alpha);
                 }
 
-                // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
-                float inner = InnerTex.Sample(Samp, i.uv).a;
-                col = lerp(col, 0.0.xxx, saturate(inner * 0.15 * InnerShadowOpacity));
-
                 // 层叠（预乘 alpha）
-                float3 premul = col * alpha;
-                outColor = premul + outColor * (1.0 - alpha);
-                outAlpha = alpha + outAlpha * (1.0 - alpha);
+                outColor = contentPremul + outColor * (1.0 - aOut);
+                outAlpha = aOut + outAlpha * (1.0 - aOut);
             }
 
             // 投影在最底层（纯黑 0.1）
