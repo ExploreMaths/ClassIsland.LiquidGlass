@@ -581,8 +581,10 @@ internal sealed class BackdropWindow : IDisposable
 
     private unsafe void DumpBackBuffer(Rectangle rect)
     {
-        if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") is not ("1" or "2")) return;
-        if (_dumped >= 3) return;
+        var dumpMode = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP");
+        if (dumpMode is not ("1" or "2")) return;
+        // 模式 2 多导几张（间隔 2s），用来抓「玻璃压在彩色背景上」的时刻
+        if (_dumped >= (dumpMode == "2" ? 8 : 3)) return;
         if (Environment.TickCount64 - _startedAt < 2500) return;
         if (Environment.TickCount64 - _lastDumpAt < 2000) return;
 
@@ -783,6 +785,9 @@ internal sealed class BackdropWindow : IDisposable
     /// 新建出来的窗口没有排除，DD 就会把岛的文字一起抓进来，糊一遍再贴回去——
     /// 表现就是「玻璃里的文本全是糊的」。
     /// </summary>
+    /// <summary>帧循环是否已因致命原因（捕获排除失败等）停止；宿主据此回落旧路径。</summary>
+    public bool HasStopped => _stop;
+
     private void EnsureCaptureExclusion()
     {
         // 调试档（LG_DCOMP_NO_EXCLUDE=1）要能被系统截图看见，此时不排除。
@@ -794,15 +799,41 @@ internal sealed class BackdropWindow : IDisposable
         // 新 HWND 没有排除，DD 就会把岛的文字一起抓进来。这里每 0.5s 重新扫一遍本进程。
         var reapplied = ExcludeProcessWindowsFromCapture();
 
+        // 排除必须真的生效：宿主窗口（岛）一旦没被排除，DD 就会把岛自己的文字抓进来，
+        // 玻璃里出现「文字重影 + 自己背景被折射」。这里逐窗口回读校验，连续失败就停用本路径。
+        var hostExcluded = IsExcluded(_below);
+        if (!hostExcluded) hostExcluded = SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
+
+        var childFailed = false;
         EnumChildWindows(_below, (hwnd, _) =>
         {
             if (!IsExcluded(hwnd) && SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) reapplied++;
+            if (!IsExcluded(hwnd)) childFailed = true;
             return true;
         }, IntPtr.Zero);
 
         if (reapplied > 0 && _excludeRelogged++ < 5)
         {
             Diagnostics.Log($"[DComp] 重新应用捕获排除：{reapplied} 个窗口");
+        }
+
+        // 只有宿主（岛窗口）的排除是硬要求：它没排除就一定自抓。
+        // 子窗口/工具窗口排除失败只记日志，不因此停用整条路径。
+        if (hostExcluded)
+        {
+            if (childFailed && _excludeRelogged++ < 8)
+            {
+                Diagnostics.Log("[DComp] 部分子窗口未能排除出捕获（不影响玻璃本体）");
+            }
+            _excludeFailures = 0;
+            return;
+        }
+
+        if (++_excludeFailures >= 3 && !_excludeReported)
+        {
+            _excludeReported = true;
+            Diagnostics.Log("[DComp] 捕获排除未生效（宿主或子窗口仍可被捕获），停用 DComp 路径以免自抓重影");
+            _stop = true;
         }
     }
 
@@ -813,6 +844,8 @@ internal sealed class BackdropWindow : IDisposable
 
     private long _lastExcludeCheck;
     private int _excludeRelogged;
+    private int _excludeFailures;
+    private bool _excludeReported;
 
     private int _topmostLogged;
     private int _paramsLogged;

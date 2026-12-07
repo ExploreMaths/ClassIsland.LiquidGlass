@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <NoWarn>CS0618;CS0612;CS0169;CS0649;CS8981</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="SkiaSharp" Version="2.88.9" />
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="2.88.9" />
+  </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Rendering/LegacyGlassRenderer.cs" Link="LegacyGlassRenderer.cs" />
+    <Compile Include="../../src/Diagnostics.cs" Link="Diagnostics.cs" />
+  </ItemGroup>
+</Project>

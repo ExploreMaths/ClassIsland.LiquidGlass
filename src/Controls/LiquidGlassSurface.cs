@@ -398,6 +398,13 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        if (_backdrop != null && _backdrop.HasStopped)
+        {
+            Diagnostics.Log("[DComp] 帧循环已停（捕获排除未生效等），回落到旧抓屏烘焙路径");
+            _backdrop.Dispose();
+            _backdrop = null;
+        }
+
         if (_backdrop != null)
         {
             // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
