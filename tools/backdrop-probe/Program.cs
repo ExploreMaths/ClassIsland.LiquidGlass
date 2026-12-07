@@ -94,7 +94,7 @@ internal static class Program
     private const int SW_SHOW = 5;
 
     private static IntPtr _hwnd;
-    private static readonly int W = 900;
+    private static readonly int W = 1200;
     private static readonly int H = 300;
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -195,7 +195,12 @@ internal static class Program
             mark.Offset = new System.Numerics.Vector3(660, 90, 0);
             mark.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 220, 20, 20));
             root.Children.InsertAtTop(mark);
-            Log("红色标记块 ok（x∈[660,720) y∈[90,150)）");
+            var mark2 = compositor.CreateSpriteVisual();
+            mark2.Size = new System.Numerics.Vector2(60, 60);
+            mark2.Offset = new System.Numerics.Vector3(940, 90, 0);
+            mark2.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 20, 120, 220));
+            root.Children.InsertAtTop(mark2);
+            Log("标记块 ok（红 660..720、蓝 940..1000）");
 
             // A：原样 backdrop
             var a = compositor.CreateSpriteVisual();
@@ -223,6 +228,22 @@ internal static class Program
             c.Brush = compositor.CreateBackdropBrush();
             root.Children.InsertAtTop(c);
             Log("C 面板缩放 1.30 已挂");
+
+            // D：backdrop 进效果图，图内 Transform2D 缩放 1.30
+            var d = compositor.CreateSpriteVisual();
+            d.Size = new System.Numerics.Vector2(220, 160);
+            d.Offset = new System.Numerics.Vector3(900, 70, 0);
+            var tf = new Transform2DEffect
+            {
+                Source = new CompositionEffectSourceParameter("Backdrop"),
+                TransformMatrix = System.Numerics.Matrix3x2.CreateScale(1.30f)
+            };
+            var fac = compositor.CreateEffectFactory(tf);
+            var br = fac.CreateBrush();
+            br.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
+            d.Brush = br;
+            root.Children.InsertAtTop(d);
+            Log("D 面板：效果图内 Transform2D 1.30 已挂");
 
             ShowWindow(_hwnd, SW_SHOW);
             SetWindowPos(_hwnd, IntPtr.Zero, 40, 140, W, H, 0x0040);
