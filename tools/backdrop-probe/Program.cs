@@ -67,18 +67,33 @@ internal static class Program
         Console.Out.Flush();
     }
 
+    private static Windows.System.DispatcherQueueController? _dqc;
+    private static readonly ManualResetEventSlim Done = new(false);
+
     private static void Main()
     {
-        _hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
-            "STATIC", "backdrop probe", WS_POPUP, 40, 140, W, H, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-        Log($"hwnd={_hwnd} lastError={Marshal.GetLastWin32Error()}");
-        if (_hwnd == IntPtr.Zero) return;
+        // 系统 WUC 的 Compositor 要求线程上有 DispatcherQueue；19041 只提供专用线程版本。
+        _dqc = Windows.System.DispatcherQueueController.CreateOnDedicatedThread();
+        _dqc.DispatcherQueue.TryEnqueue(Run);
+        if (!Done.Wait(TimeSpan.FromSeconds(90)))
+        {
+            Log("超时退出");
+        }
+        Log("结束");
+    }
 
-        var compositor = new Compositor();
-        Log("compositor ok");
-
+    private static void Run()
+    {
         try
         {
+            _hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
+                "STATIC", "backdrop probe", WS_POPUP, 40, 140, W, H, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            Log($"hwnd={_hwnd} lastError={Marshal.GetLastWin32Error()}");
+            if (_hwnd == IntPtr.Zero) return;
+
+            var compositor = new Compositor();
+            Log("compositor ok");
+
             var interop = WinRT.CastExtensions.As<ICompositorDesktopInterop>(compositor);
             interop.CreateDesktopWindowTarget(_hwnd, true, out var targetPtr);
             var target = WinRT.MarshalInspectable<DesktopWindowTarget>.FromAbi(targetPtr);
@@ -88,7 +103,6 @@ internal static class Program
             root.RelativeSizeAdjustment = System.Numerics.Vector2.One;
             target.Root = root;
 
-            // 底层：12 条竖色条，只铺左半边
             var colors = new[]
             {
                 Color.FromArgb(230, 30, 30), Color.FromArgb(30, 200, 30), Color.FromArgb(30, 30, 230),
@@ -108,7 +122,7 @@ internal static class Program
             }
             Log("底层色条 ok（x∈[0,450)）");
 
-            // 玻璃层：backdrop brush 原样（不做任何效果），横跨到无内容的右半边
+            // 玻璃层：BackdropBrush 原样，横跨到无内容的右半边
             var glass = compositor.CreateSpriteVisual();
             glass.Size = new System.Numerics.Vector2(700, 160);
             glass.Offset = new System.Numerics.Vector3(100, 70, 0);
@@ -116,7 +130,6 @@ internal static class Program
             root.Children.InsertAtTop(glass);
             Log("BackdropBrush ok（x∈[100,800) y∈[70,230)）");
 
-            // 薄白层，用于看出玻璃矩形的边界
             var tint = compositor.CreateSpriteVisual();
             tint.Size = glass.Size;
             tint.Offset = glass.Offset;
@@ -126,29 +139,22 @@ internal static class Program
 
             ShowWindow(_hwnd, SW_SHOW);
             SetWindowPos(_hwnd, IntPtr.Zero, 40, 140, W, H, 0x0040);
+            Log("窗口已显示");
 
-            Task.Run(() =>
-            {
-                Thread.Sleep(2500);
-                Shot(0);
-                Thread.Sleep(1200);
-                Shot(1);
-                Thread.Sleep(1200);
-                Shot(2);
-                PostQuitMessage(0);
-            });
-
-            MSG msg;
-            while (GetMessageW(out msg, IntPtr.Zero, 0, 0) > 0)
-            {
-                DispatchMessageW(ref msg);
-            }
-            Log("退出");
+            Thread.Sleep(2500);
+            Shot(0);
+            Thread.Sleep(1200);
+            Shot(1);
+            Thread.Sleep(1200);
+            Shot(2);
         }
         catch (Exception ex)
         {
             Log("失败：" + ex);
-            PostQuitMessage(1);
+        }
+        finally
+        {
+            Done.Set();
         }
     }
 
