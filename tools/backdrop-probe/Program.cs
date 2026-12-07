@@ -164,7 +164,7 @@ internal static class Program
         {
             _hwnd = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST,
                 "STATIC", "backdrop probe", WS_POPUP, 40, 140, W, H, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-            Log($"hwnd={_hwnd} lastError={Marshal.GetLastWin32Error()}");
+            Log($"hwnd={_hwnd}");
             if (_hwnd == IntPtr.Zero) return;
 
             var compositor = new Compositor();
@@ -174,9 +174,8 @@ internal static class Program
             var root = compositor.CreateContainerVisual();
             root.RelativeSizeAdjustment = System.Numerics.Vector2.One;
             target.Root = root;
-            Log("compositor + target ok");
 
-            // 底层：8px 竖条纹，用来量缩放
+            // 底层：8px 竖条纹 + 两块不对称标记
             for (var x = 0; x < W; x += 8)
             {
                 var v = compositor.CreateSpriteVisual();
@@ -187,63 +186,36 @@ internal static class Program
                     : Windows.UI.Color.FromArgb(255, 10, 10, 10));
                 root.Children.InsertAtTop(v);
             }
-            Log("条纹底层 ok（周期 8px）");
-
-            // 红色标记块（不对称），用于判定 backdrop 采样是否随缩放移动
-            var mark = compositor.CreateSpriteVisual();
-            mark.Size = new System.Numerics.Vector2(60, 60);
-            mark.Offset = new System.Numerics.Vector3(660, 90, 0);
-            mark.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 220, 20, 20));
-            root.Children.InsertAtTop(mark);
-            var mark2 = compositor.CreateSpriteVisual();
-            mark2.Size = new System.Numerics.Vector2(60, 60);
-            mark2.Offset = new System.Numerics.Vector3(940, 90, 0);
-            mark2.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, 20, 120, 220));
-            root.Children.InsertAtTop(mark2);
-            Log("标记块 ok（红 660..720、蓝 940..1000）");
-
-            // A：原样 backdrop
-            var a = compositor.CreateSpriteVisual();
-            a.Size = new System.Numerics.Vector2(220, 160);
-            a.Offset = new System.Numerics.Vector3(60, 70, 0);
-            a.Brush = compositor.CreateBackdropBrush();
-            root.Children.InsertAtTop(a);
-
-            // B：backdrop + 1.12 倍缩放（中心不动）
-            var b = compositor.CreateSpriteVisual();
-            b.Size = new System.Numerics.Vector2(220, 160);
-            b.Offset = new System.Numerics.Vector3(340, 70, 0);
-            b.CenterPoint = new System.Numerics.Vector3(110, 80, 0);
-            b.Scale = new System.Numerics.Vector3(1.12f, 1.12f, 1f);
-            b.Brush = compositor.CreateBackdropBrush();
-            root.Children.InsertAtTop(b);
-            Log("B 面板缩放 1.12 已挂");
-
-            // C：backdrop + 1.30 倍缩放（强一点，便于量）
-            var c = compositor.CreateSpriteVisual();
-            c.Size = new System.Numerics.Vector2(220, 160);
-            c.Offset = new System.Numerics.Vector3(620, 70, 0);
-            c.CenterPoint = new System.Numerics.Vector3(110, 80, 0);
-            c.Scale = new System.Numerics.Vector3(1.30f, 1.30f, 1f);
-            c.Brush = compositor.CreateBackdropBrush();
-            root.Children.InsertAtTop(c);
-            Log("C 面板缩放 1.30 已挂");
-
-            // D：backdrop 进效果图，图内 Transform2D 缩放 1.30
-            var d = compositor.CreateSpriteVisual();
-            d.Size = new System.Numerics.Vector2(220, 160);
-            d.Offset = new System.Numerics.Vector3(900, 70, 0);
-            var tf = new Transform2DEffect
+            void Block(float x, Windows.UI.Color c)
             {
-                Source = new CompositionEffectSourceParameter("Backdrop"),
-                TransformMatrix = System.Numerics.Matrix3x2.CreateScale(1.30f)
-            };
-            var fac = compositor.CreateEffectFactory(tf);
-            var br = fac.CreateBrush();
-            br.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
-            d.Brush = br;
-            root.Children.InsertAtTop(d);
-            Log("D 面板：效果图内 Transform2D 1.30 已挂");
+                var v = compositor.CreateSpriteVisual();
+                v.Size = new System.Numerics.Vector2(60, 60);
+                v.Offset = new System.Numerics.Vector3(x, 120, 0);
+                v.Brush = compositor.CreateColorBrush(c);
+                root.Children.InsertAtTop(v);
+            }
+            Block(660, Windows.UI.Color.FromArgb(255, 220, 20, 20));
+            Block(940, Windows.UI.Color.FromArgb(255, 20, 120, 220));
+            Log("底层：条纹 + 红块 660、蓝块 940");
+
+            void Panel(float x, float scale, string name)
+            {
+                var v = compositor.CreateSpriteVisual();
+                v.Size = new System.Numerics.Vector2(220, 160);
+                v.Offset = new System.Numerics.Vector3(x, 70, 0);
+                if (scale != 1f)
+                {
+                    v.CenterPoint = new System.Numerics.Vector3(110, 80, 0);
+                    v.Scale = new System.Numerics.Vector3(scale, scale, 1f);
+                }
+                v.Brush = compositor.CreateBackdropBrush();
+                root.Children.InsertAtTop(v);
+                Log($"{name} 面板 x={x} scale={scale}");
+            }
+            Panel(60, 1f, "A");
+            Panel(340, 1.4f, "B");
+            Panel(620, 1.4f, "C");   // 覆盖红块
+            Panel(900, 1.4f, "D");   // 覆盖蓝块
 
             ShowWindow(_hwnd, SW_SHOW);
             SetWindowPos(_hwnd, IntPtr.Zero, 40, 140, W, H, 0x0040);
