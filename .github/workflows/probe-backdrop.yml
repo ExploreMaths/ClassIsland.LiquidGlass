@@ -1,0 +1,35 @@
+name: Probe Backdrop
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0'
+
+      - name: Build probe
+        shell: pwsh
+        run: dotnet build tools/backdrop-probe/Probe.csproj -c Release --nologo
+
+      - name: Run probe (backdrop brush 采样范围)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          $env:LG_DUMP_DIR = (Resolve-Path out).Path
+          $exe = (Get-ChildItem tools/backdrop-probe/bin -Recurse -Filter backdrop-probe.exe | Select-Object -First 1).FullName
+          Write-Host "exe=$exe"
+          & $exe
+          Get-ChildItem out | Format-Table Name, Length
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: backdrop-probe
+          path: out/
+          if-no-files-found: warn
