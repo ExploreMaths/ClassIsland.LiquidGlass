@@ -162,6 +162,7 @@ jobs:
           } elseif ('${{ github.event.inputs.render }}' -eq 'dcomp-exclude') {
             $env:LG_RENDER = 'dcomp'
             $env:LG_DCOMP_DUMP = '2'
+            $env:LG_DCOMP_DUMP_ALPHA = '1'
           }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'

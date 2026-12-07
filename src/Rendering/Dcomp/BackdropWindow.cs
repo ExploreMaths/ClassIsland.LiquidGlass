@@ -579,6 +579,8 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
+    private readonly bool _dumpAlpha = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP_ALPHA") == "1";
+
     private unsafe void DumpBackBuffer(Rectangle rect)
     {
         var dumpMode = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP");
@@ -620,11 +622,28 @@ internal sealed class BackdropWindow : IDisposable
                         var g = src[x * 4 + 1];
                         var r = src[x * 4 + 2];
                         var a = src[x * 4 + 3];
-                        // 预乘 alpha 叠到中灰，方便直接看形状与色散
-                        row[x * 4 + 0] = (byte)Math.Min(255, b + (255 - a) * 0.5);
-                        row[x * 4 + 1] = (byte)Math.Min(255, g + (255 - a) * 0.5);
-                        row[x * 4 + 2] = (byte)Math.Min(255, r + (255 - a) * 0.5);
-                        row[x * 4 + 3] = 255;
+                        if (_dumpAlpha)
+                        {
+                            // 保留真实 alpha：离线把它贴回桌面/壁纸，就能得到「正式语义」下的观感预览
+                            if (a > 0)
+                            {
+                                r = (byte)Math.Min(255, r * 255 / a);
+                                g = (byte)Math.Min(255, g * 255 / a);
+                                b = (byte)Math.Min(255, b * 255 / a);
+                            }
+                            row[x * 4 + 0] = b;
+                            row[x * 4 + 1] = g;
+                            row[x * 4 + 2] = r;
+                            row[x * 4 + 3] = a;
+                        }
+                        else
+                        {
+                            // 预乘 alpha 叠到中灰，方便直接看形状与色散
+                            row[x * 4 + 0] = (byte)Math.Min(255, b + (255 - a) * 0.5);
+                            row[x * 4 + 1] = (byte)Math.Min(255, g + (255 - a) * 0.5);
+                            row[x * 4 + 2] = (byte)Math.Min(255, r + (255 - a) * 0.5);
+                            row[x * 4 + 3] = 255;
+                        }
                     }
                 }
 
