@@ -42,6 +42,30 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
+      # windows-latest 是 Server 版，默认不带中文字体，界面里的汉字会变成方块。
+      # 装 Noto Sans CJK SC（含粗体）并注册到本次会话，截图才和真机一致。
+      - name: Install CJK fonts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dst = "$env:WINDIR\Fonts"
+          $base = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese'
+          foreach ($f in @('NotoSansCJKsc-Regular.otf', 'NotoSansCJKsc-Bold.otf')) {
+            $out = Join-Path $dst $f
+            if (-not (Test-Path $out)) {
+              Invoke-WebRequest -Uri "$base/$f" -OutFile $out -UseBasicParsing
+            }
+          }
+          Add-Type -Name Gdi32Font -Namespace Win32 -MemberDefinition '[DllImport("gdi32.dll", CharSet=CharSet.Unicode)] public static extern int AddFontResource(string lpFileName);'
+          foreach ($f in @('NotoSansCJKsc-Regular.otf', 'NotoSansCJKsc-Bold.otf')) {
+            $n = [Win32.Gdi32Font]::AddFontResource((Join-Path $dst $f))
+            Write-Host "AddFontResource $f -> $n"
+          }
+          # 通知已启动的进程字体表有变化
+          Add-Type -Namespace Win32 -Name FontBroadcast -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);'
+          [Win32.FontBroadcast]::SendMessage([IntPtr]0xffff, 0x001D, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
+          Get-ChildItem $dst -Filter 'NotoSansCJK*' | Select-Object Name, Length
+
       - name: Clone ClassIsland SDK (sibling checkout required by csproj)
         shell: pwsh
         run: |
