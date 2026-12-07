@@ -30,7 +30,7 @@ internal static class Program
     private static readonly int W = 900;
     private static readonly int H = 300;
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern IntPtr CreateWindowExW(int exStyle, string cls, string title, int style,
         int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr param);
 
