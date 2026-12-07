@@ -25,7 +25,7 @@ internal static class Program
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr LoadLibraryW(string path);
+    private static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
     private static extern IntPtr GetProcAddress(IntPtr module, string name);
@@ -40,8 +40,11 @@ internal static class Program
     private static void RegisterWin2D()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Microsoft.Graphics.Canvas.dll");
-        var mod = LoadLibraryW(path);
-        Log($"Win2D dll={path} h={mod} err={Marshal.GetLastWin32Error()}");
+        Log($"Win2D 文件存在={File.Exists(path)}");
+        var mod = LoadLibraryExW(path, IntPtr.Zero, 0x00000008);
+        if (mod == IntPtr.Zero)
+            mod = LoadLibraryExW(path, IntPtr.Zero, 0x00000001);
+        Log($"Win2D h={mod} err={Marshal.GetLastWin32Error()}");
         if (mod == IntPtr.Zero) return;
         var fn = GetProcAddress(mod, "DllGetActivationFactory");
         Log($"DllGetActivationFactory=0x{fn.ToInt64():X}");
@@ -196,13 +199,31 @@ internal static class Program
             }
             Log("底层色条 ok（x∈[0,450)）");
 
-            // 玻璃层：BackdropBrush 原样，横跨到无内容的右半边
+            // 玻璃层：backdrop 直接喂位移图，横跨到无内容的右半边
             var glass = compositor.CreateSpriteVisual();
             glass.Size = new System.Numerics.Vector2(700, 160);
             glass.Offset = new System.Numerics.Vector3(100, 70, 0);
-            glass.Brush = compositor.CreateBackdropBrush();
+
+            var device = CanvasDevice.GetSharedDevice();
+            Log("CanvasDevice ok");
+            var mapBytes = LensMap(256, 0.09f);
+            using var map = CanvasBitmap.CreateFromBytes(device, mapBytes, 256, 256,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized, 96);
+            Log("位移图 ok（256×256）");
+
+            var effect = new DisplacementMapEffect
+            {
+                Source = new CompositionEffectSourceParameter("Backdrop"),
+                Displacement = map,
+                Amount = 26f
+            };
+            var factory = compositor.CreateEffectFactory(effect);
+            Log("CreateEffectFactory ok");
+            var brush = factory.CreateBrush();
+            brush.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
+            glass.Brush = brush;
             root.Children.InsertAtTop(glass);
-            Log("BackdropBrush ok（x∈[100,800) y∈[70,230)）");
+            Log("backdrop → DisplacementMap → glass 已接上");
 
             var tint = compositor.CreateSpriteVisual();
             tint.Size = glass.Size;
