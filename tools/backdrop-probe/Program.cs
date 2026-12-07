@@ -211,17 +211,34 @@ internal static class Program
                 DirectXPixelFormat.B8G8R8A8UIntNormalized, 96);
             Log("位移图 ok（256×256）");
 
-            var effect = new DisplacementMapEffect
+            try
             {
-                Source = new CompositionEffectSourceParameter("Backdrop"),
-                Displacement = map,
-                Amount = 26f
-            };
-            var factory = compositor.CreateEffectFactory(effect);
-            Log("CreateEffectFactory ok");
-            var brush = factory.CreateBrush();
-            brush.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
-            glass.Brush = brush;
+                var effect = new DisplacementMapEffect
+                {
+                    Source = new CompositionEffectSourceParameter("Backdrop"),
+                    Displacement = map,
+                    Amount = 26f
+                };
+                var factory = compositor.CreateEffectFactory(effect);
+                Log("位移效果工厂 ok");
+                var brush = factory.CreateBrush();
+                brush.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
+                glass.Brush = brush;
+            }
+            catch (Exception ex)
+            {
+                Log("位移被拒：" + ex.Message.Replace("\n", " ").Trim());
+                var blur = new GaussianBlurEffect
+                {
+                    Source = new CompositionEffectSourceParameter("Backdrop"),
+                    BlurAmount = 14f
+                };
+                var factory = compositor.CreateEffectFactory(blur);
+                var brush = factory.CreateBrush();
+                brush.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
+                glass.Brush = brush;
+                Log("对照：backdrop → 模糊 已接上");
+            }
             root.Children.InsertAtTop(glass);
             Log("backdrop → DisplacementMap → glass 已接上");
 
