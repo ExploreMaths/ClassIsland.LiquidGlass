@@ -14,9 +14,9 @@
   </PropertyGroup>
   <ItemGroup>
     <Reference Include="Microsoft.Graphics.Canvas.Interop">
-      <HintPath>/home/user/.nuget/packages/win2d.uwp/1.28.2/lib/net8.0-windows10.0.19041.0/Microsoft.Graphics.Canvas.Interop.dll</HintPath>
+      <HintPath>vendor/Microsoft.Graphics.Canvas.Interop.dll</HintPath>
     </Reference>
-    <None Include="/home/user/.nuget/packages/win2d.uwp/1.28.2/runtimes/win-x64/native/Microsoft.Graphics.Canvas.dll"
+    <None Include="vendor/Microsoft.Graphics.Canvas.dll"
           Link="Microsoft.Graphics.Canvas.dll" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="System.Drawing.Common" Version="8.0.8" />
   </ItemGroup>
