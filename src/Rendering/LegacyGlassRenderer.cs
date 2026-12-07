@@ -227,7 +227,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
         var rp = radius * scale;
 
         // 上游 HighlightStyle.Plain：不带运行时着色器，直接拿纯色（白色 0.38）描边再 Plus 叠加。
-        if (style.HighlightStyle == GlassHighlightStyle.Plain)
+        if (style.HighlightStyle == HighlightStyle.Plain)
         {
             canvas.Save();
             canvas.Scale(1f / scale);
@@ -247,7 +247,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
             return;
         }
 
-        var ambient = style.HighlightStyle == GlassHighlightStyle.Ambient;
+        var ambient = style.HighlightStyle == HighlightStyle.Ambient;
         var rim = GetRimMask(pw, ph, rp, MathF.PI / 4f, 1f, 1f, ambient);
         if (rim == null)
         {

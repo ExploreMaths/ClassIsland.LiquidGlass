@@ -15,25 +15,25 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 /// <summary>
 /// 玻璃参数，长度单位已换算成物理像素（Opacity 一类仍是 0~1 系数）。
 /// </summary>
-internal readonly record struct DcompGlassParams(
-    double RadiusPx,
-    double RefractionHeightPx,
-    double RefractionAmountPx,
-    double BlurRadiusPx,
+internal readonly record struct BackdropStyle(
+    double CornerRadius,
+    double RefractionHeight,
+    double RefractionAmount,
+    double BlurRadius,
     double Saturation,
     double Brightness,
     double Contrast,
     double SurfaceOpacity,
     double HighlightOpacity,
     double InnerShadowOpacity,
-    bool Chromatic,
+    bool ChromaticAberration,
     bool DepthEffect,
     double Scale,
-    double ShadowRadiusPx,
-    int HighlightStyle);
+    double ShadowRadius,
+    HighlightStyle HighlightStyle);
 
 /// <summary>一条玻璃带：控件局部坐标换算到窗口像素后的矩形 + 圆角半径。</summary>
-internal readonly record struct DcompBand(Rectangle Rect, double RadiusPx);
+internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius);
 
 /// <summary>
 /// DirectComposition 版液态玻璃：独立的分层窗口，内容由 D3D11 直接交给合成器。
@@ -47,7 +47,7 @@ internal readonly record struct DcompBand(Rectangle Rect, double RadiusPx);
 /// 该排除在 DD 里是「洞」而不是黑块，已由 tools/dcomp-probe 在真实 GPU 与 WARP 上验证。
 /// </para>
 /// </summary>
-internal sealed class DcompGlassWindow : IDisposable
+internal sealed class BackdropWindow : IDisposable
 {
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int WS_EX_TOPMOST = 0x00000008;
@@ -195,12 +195,12 @@ internal sealed class DcompGlassWindow : IDisposable
     private int _screenTexHeight;
 
     private Rectangle _rect;
-    private DcompGlassParams _params;
-    private DcompBand[] _bands = Array.Empty<DcompBand>();
+    private BackdropStyle _params;
+    private GlassLayer[] _bands = Array.Empty<GlassLayer>();
     private bool _dirty = true;
     private volatile bool _stop;
 
-    private DcompGlassWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
+    private BackdropWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
         IDCompositionDevice dcomp, IDCompositionTarget target, IDCompositionVisual visual,
         IDXGIFactory2 factory, ID3D11Device device, ID3D11DeviceContext context,
         ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psBlur, ID3D11PixelShader psComposite,
@@ -235,7 +235,7 @@ internal sealed class DcompGlassWindow : IDisposable
     }
 
     /// <summary>创建窗口与设备。任何一步失败都返回 false，由调用方回落到旧的 Magnification 路径。</summary>
-    public static bool TryStart(IntPtr below, out DcompGlassWindow? window, out string error)
+    public static bool TryStart(IntPtr below, out BackdropWindow? window, out string error)
     {
         window = null;
         error = string.Empty;
@@ -311,12 +311,12 @@ internal sealed class DcompGlassWindow : IDisposable
             dcomp.Commit();
 
             Diagnostics.Log("[DComp] 步骤：编译着色器");
-            var vs = CompileVs(device, GlassEffectHlsl.Common, GlassEffectHlsl.VertexEntry);
-            var psDown = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.DownEntry);
-            var psBlur = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.BlurEntry);
-            var psComposite = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.CompositeEntry);
-            var psShadow = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.ShadowEntry);
-            var psInner = CompilePs(device, GlassEffectHlsl.Common, GlassEffectHlsl.InnerEntry);
+            var vs = CompileVs(device, BackdropShaders.Common, BackdropShaders.VertexEntry);
+            var psDown = CompilePs(device, BackdropShaders.Common, BackdropShaders.DownEntry);
+            var psBlur = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurEntry);
+            var psComposite = CompilePs(device, BackdropShaders.Common, BackdropShaders.CompositeEntry);
+            var psShadow = CompilePs(device, BackdropShaders.Common, BackdropShaders.ShadowEntry);
+            var psInner = CompilePs(device, BackdropShaders.Common, BackdropShaders.InnerEntry);
 
             Diagnostics.Log("[DComp] 步骤：采样器");
             var sampler = device.CreateSamplerState(new SamplerDescription
@@ -347,7 +347,7 @@ internal sealed class DcompGlassWindow : IDisposable
             Diagnostics.Log("[DComp] 步骤：ShowWindow");
             ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
 
-            window = new DcompGlassWindow(hwnd, below, capture, dcomp, target, visual, factory,
+            window = new BackdropWindow(hwnd, below, capture, dcomp, target, visual, factory,
                 device, context, vs, psDown, psBlur, psComposite, psShadow, psInner, sampler, cbuffer, raster);
             return true;
         }
@@ -367,11 +367,11 @@ internal sealed class DcompGlassWindow : IDisposable
     public event Action<double>? Luminance;
 
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
-    public void Update(Rectangle rectPx, IReadOnlyList<DcompBand> bands, DcompGlassParams parameters)
+    public void Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters)
     {
         if (_paramsLogged++ == 0)
         {
-            Diagnostics.Log($"[DComp] 参数 r={parameters.RadiusPx:F1} 折射高={parameters.RefractionHeightPx:F1} 折射量={parameters.RefractionAmountPx:F1} 模糊={parameters.BlurRadiusPx:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.Chromatic} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
+            Diagnostics.Log($"[DComp] 参数 r={parameters.CornerRadius:F1} 折射高={parameters.RefractionHeight:F1} 折射量={parameters.RefractionAmount:F1} 模糊={parameters.BlurRadius:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.ChromaticAberration} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
         }
 
         lock (_gate)
@@ -404,8 +404,8 @@ internal sealed class DcompGlassWindow : IDisposable
         while (!_stop)
         {
             Rectangle rect;
-            DcompGlassParams p;
-            DcompBand[] bands;
+            BackdropStyle p;
+            GlassLayer[] bands;
             bool dirty;
             lock (_gate)
             {
@@ -439,7 +439,10 @@ internal sealed class DcompGlassWindow : IDisposable
                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 
                 var gotFrame = false;
-                if (_capture.TryAcquire(out var tex, out _) && tex != null)
+                // 用「阻塞抓帧」代替「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
+                // 不会多压一档轮询间隔；超时只用来让出 CPU，不参与延迟。
+                var tAcquire = _latClock.Elapsed.TotalMilliseconds;
+                if (_capture.TryAcquire(out var tex, out _, 8) && tex != null)
                 {
                     try
                     {
@@ -468,6 +471,17 @@ internal sealed class DcompGlassWindow : IDisposable
                     DumpBackBuffer(rect);
                     _swapChain!.Present(0, PresentFlags.None);
                     sincePresent.Restart();
+
+                    // [LG-LAT] 桌面变化抵达 → 玻璃帧提交的真实耗时（不含 DWM 合成与扫描输出）
+                    var lat = _latClock.Elapsed.TotalMilliseconds - tAcquire;
+                    _latSum += lat;
+                    if (lat > _latMax) _latMax = lat;
+                    _presentCount++;
+                    if (++_latCount >= 120)
+                    {
+                        Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms 帧数={_latCount}");
+                        _latSum = 0; _latMax = 0; _latCount = 0;
+                    }
                 }
 
                 // 等合成器节拍，避免空转打满 CPU
@@ -477,7 +491,8 @@ internal sealed class DcompGlassWindow : IDisposable
                     if (waitable != IntPtr.Zero) WaitForSingleObject(waitable, 8);
                 }
 
-                _wake.Wait(2);
+                // 空闲时抓帧本身已经阻塞让出 CPU；只有抓屏不可用时才需要额外睡眠
+                if (_capture.Available == false) _wake.Wait(16);
             }
             catch (Exception ex)
             {
@@ -637,7 +652,7 @@ internal sealed class DcompGlassWindow : IDisposable
     private bool _settingsAdaptive;
     private long _lastLumAt;
 
-    private unsafe void SampleLuminance(Rectangle rect, DcompGlassParams p)
+    private unsafe void SampleLuminance(Rectangle rect, BackdropStyle p)
     {
         try
         {
@@ -675,7 +690,7 @@ internal sealed class DcompGlassWindow : IDisposable
 
             var screen = _capture.OutputRect;
             var whole = new Rectangle(0, 0, screen.Width, screen.Height);
-            SetConstants(whole, Array.Empty<DcompBand>(), p, Vector2.Zero);
+            SetConstants(whole, Array.Empty<GlassLayer>(), p, Vector2.Zero);
             _context.OMSetRenderTargets(_lumRtv!);
             _context.RSSetViewport(new Viewport(0, 0, 8, 8));
             _context.PSSetShader(_psDown);
@@ -800,6 +815,11 @@ internal sealed class DcompGlassWindow : IDisposable
     private int _srvLogged;
     private int _presentLogged;
     private int _belowLogged;
+    private readonly Stopwatch _latClock = Stopwatch.StartNew();
+    private double _latSum;
+    private double _latMax;
+    private int _latCount;
+    private int _presentCount;
 
     private void Resize(Rectangle rect)
     {
@@ -905,7 +925,7 @@ internal sealed class DcompGlassWindow : IDisposable
         _lastScreenTexture = ptr;
     }
 
-    private unsafe void SetConstants(Rectangle rect, DcompBand[] bands, DcompGlassParams p, Vector2 blurDir,
+    private unsafe void SetConstants(Rectangle rect, GlassLayer[] bands, BackdropStyle p, Vector2 blurDir,
         float fullRes = 0, bool applyColor = false)
     {
         var screen = _capture.OutputRect;
@@ -919,27 +939,27 @@ internal sealed class DcompGlassWindow : IDisposable
             OY = rect.Y - screen.Y,
             R0 = 0,
             R1 = 0,
-            RefractionHeight = (float)Math.Max(1, p.RefractionHeightPx),
-            RefractionAmount = (float)p.RefractionAmountPx,
-            BlurRadius = (float)p.BlurRadiusPx,
+            RefractionHeight = (float)Math.Max(1, p.RefractionHeight),
+            RefractionAmount = (float)p.RefractionAmount,
+            BlurRadius = (float)p.BlurRadius,
             Saturation = (float)p.Saturation,
             Brightness = (float)p.Brightness,
             Contrast = (float)p.Contrast,
             Opacity = (float)p.SurfaceOpacity,
             HighlightOpacity = (float)p.HighlightOpacity,
             InnerShadowOpacity = (float)p.InnerShadowOpacity,
-            Chromatic = p.Chromatic ? 1 : 0,
+            Chromatic = p.ChromaticAberration ? 1 : 0,
             DepthEffect = p.DepthEffect ? 1 : 0,
             StrokeWidth = (float)Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0),
             StrokeBlur = (float)(0.25 * p.Scale),
-            HighlightStyle = p.HighlightStyle,
+            HighlightStyle = (int)p.HighlightStyle,
             BandCount = bands.Length,
-            RefractionPad = p.BlurRadiusPx > 0.1 ? (float)Math.Ceiling(p.BlurRadiusPx * 3.0) : 0f,
+            RefractionPad = p.BlurRadius > 0.1 ? (float)Math.Ceiling(p.BlurRadius * 3.0) : 0f,
             BDX = blurDir.X,
             BDY = blurDir.Y,
-            ShadowOy = (float)Math.Max(0.0, p.ShadowRadiusPx / 6.0),
+            ShadowOy = (float)Math.Max(0.0, p.ShadowRadius / 6.0),
             ShadowAlpha = 0.1f,
-            InnerSigma = (float)Math.Max(1.0, p.ShadowRadiusPx),
+            InnerSigma = (float)Math.Max(1.0, p.ShadowRadius),
             FullRes = fullRes,
             ApplyColor = applyColor ? 1f : 0f,
             Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
@@ -962,10 +982,10 @@ internal sealed class DcompGlassWindow : IDisposable
             ? new Vector4(bands[i].Rect.X, bands[i].Rect.Y, bands[i].Rect.Width, bands[i].Rect.Height)
             : Vector4.Zero;
 
-        float BandR(int i) => i < bands.Length ? (float)Math.Max(1, bands[i].RadiusPx) : 0;
+        float BandR(int i) => i < bands.Length ? (float)Math.Max(1, bands[i].CornerRadius) : 0;
     }
 
-    private void Draw(Rectangle rect, DcompBand[] bands, DcompGlassParams p)
+    private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
         if (_swapChain == null || _backBufferRtv == null || _screenSrv == null) return;
         if (bands.Length == 0) return;
@@ -986,16 +1006,16 @@ internal sealed class DcompGlassWindow : IDisposable
         // 与 GlassRenderer.PrepareContent 的短路条件一字不差：色控全中性且无模糊 → 原图直通
         var neutral = Math.Abs(p.Saturation - 1) < 0.01 && Math.Abs(p.Brightness) < 0.001 &&
                       Math.Abs(p.Contrast - 1) < 0.01;
-        var needBlur = p.BlurRadiusPx > 0.05;
+        var needBlur = p.BlurRadius > 0.05;
         var needColor = !neutral;
         var sharp = !needBlur && !needColor;
         var colorOnly = needColor && !needBlur;
 
         // 半分辨率纹理上的采样步长：σ/2.39 抽头间距，按全分辨率换算成 uv 步长
-        var blurStepX = (float)(p.BlurRadiusPx / 2.39) / fullW;
-        var blurStepY = (float)(p.BlurRadiusPx / 2.39) / fullH;
-        var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadiusPx) / 2.39) / fullW;
-        var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadiusPx) / 2.39) / fullH;
+        var blurStepX = (float)(p.BlurRadius / 2.39) / fullW;
+        var blurStepY = (float)(p.BlurRadius / 2.39) / fullH;
+        var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / fullW;
+        var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / fullH;
 
         if (needColor || needBlur)
         {
@@ -1098,12 +1118,12 @@ internal sealed class DcompGlassWindow : IDisposable
 
     private static ID3D11VertexShader CompileVs(ID3D11Device device, string source, string entry)
     {
-        return device.CreateVertexShader(CompileBlob(source, entry, GlassEffectHlsl.VertexProfile).Span);
+        return device.CreateVertexShader(CompileBlob(source, entry, BackdropShaders.VertexProfile).Span);
     }
 
     private static ID3D11PixelShader CompilePs(ID3D11Device device, string source, string entry)
     {
-        return device.CreatePixelShader(CompileBlob(source, entry, GlassEffectHlsl.PixelProfile).Span);
+        return device.CreatePixelShader(CompileBlob(source, entry, BackdropShaders.PixelProfile).Span);
     }
 
     private static ReadOnlyMemory<byte> CompileBlob(string source, string entry, string profile)

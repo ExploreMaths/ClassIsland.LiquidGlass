@@ -260,9 +260,9 @@ public sealed class LiquidGlassSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _settings.PropertyChanged -= OnSettingsChanged;
-        _dcomp?.Dispose();
-        _dcomp = null;
-        _dcompTried = false;
+        _backdrop?.Dispose();
+        _backdrop = null;
+        _backdropTried = false;
         _timer?.Stop();
         _timer = null;
         _source?.Dispose();
@@ -398,18 +398,18 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        if (_dcomp != null)
+        if (_backdrop != null)
         {
             // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
             // 必须自己把亮度送进 StepAdaptive*，否则 _dynBlur 永远是初值。
-            _dcomp.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+            _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
             if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
             {
                 StepAdaptiveForeground(dt);
                 StepAdaptiveBackground(dt);
             }
 
-            ForwardToDcomp(rects);
+            ForwardToBackdrop(rects);
             SetTickInterval(false, idle: true);
             return;
         }
@@ -898,7 +898,7 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        if (_dcomp != null)
+        if (_backdrop != null)
         {
             // DComp 路径：玻璃由独立的分层窗口画，这里保持全透明，让下面的窗口透上来
             return;
@@ -1616,23 +1616,23 @@ public sealed class LiquidGlassSurface : Control
 
     // DirectComposition 路径（LG_RENDER=dcomp）：玻璃画在独立的分层窗口里，
     // 本控件只负责量矩形与转发参数，不再烘焙、不再回读。
-    private DcompGlassWindow? _dcomp;
-    private bool _dcompTried;
+    private BackdropWindow? _backdrop;
+    private bool _backdropTried;
 
     private void StartDcomp()
     {
-        if (_dcompTried)
+        if (_backdropTried)
         {
             return;
         }
 
-        _dcompTried = true;
+        _backdropTried = true;
         try
         {
             var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-            if (DcompGlassWindow.TryStart(hwnd, out var window, out var error) && window != null)
+            if (BackdropWindow.TryStart(hwnd, out var window, out var error) && window != null)
             {
-                _dcomp = window;
+                _backdrop = window;
                 Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
             }
             else
@@ -1653,7 +1653,7 @@ public sealed class LiquidGlassSurface : Control
     /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds），
     /// 不能用 PointToScreen，它的缩放链在岛窗口上是错的。
     /// </summary>
-    private void ForwardToDcomp(List<GlassRect> rects)
+    private void ForwardToBackdrop(List<GlassRect> rects)
     {
         try
         {
@@ -1670,11 +1670,11 @@ public sealed class LiquidGlassSurface : Control
 
             // 控件本身比玻璃带大：上游给玻璃留了 32 DIP 的投影边距，
             // 真正要画的只是每条玻璃带（rects 的坐标是控件局部、DIP）。
-            var bands = new List<DcompBand>(rects.Count);
+            var bands = new List<GlassLayer>(rects.Count);
             foreach (var r in rects)
             {
                 if (r.Width < 2 || r.Height < 2) continue;
-                bands.Add(new DcompBand(
+                bands.Add(new GlassLayer(
                     new System.Drawing.Rectangle(
                         (int)Math.Round(r.X * scale), (int)Math.Round(r.Y * scale),
                         (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
@@ -1683,27 +1683,22 @@ public sealed class LiquidGlassSurface : Control
 
             if (bands.Count == 0) return;
 
-            _dcomp!.Update(pxI, bands, new DcompGlassParams(
-                RadiusPx: rects[0].Radius * scale,
-                RefractionHeightPx: style.RefractionHeight * scale,
-                RefractionAmountPx: style.RefractionAmount * scale,
-                BlurRadiusPx: style.BlurRadius * scale,
+            _backdrop!.Update(pxI, bands, new BackdropStyle(
+                CornerRadius: rects[0].Radius * scale,
+                RefractionHeight: style.RefractionHeight * scale,
+                RefractionAmount: style.RefractionAmount * scale,
+                BlurRadius: style.BlurRadius * scale,
                 Saturation: style.Saturation,
                 Brightness: style.Brightness,
                 Contrast: style.Contrast,
                 SurfaceOpacity: style.SurfaceOpacity,
                 HighlightOpacity: style.HighlightOpacity,
                 InnerShadowOpacity: style.InnerShadowOpacity,
-                Chromatic: style.ChromaticAberration,
+                ChromaticAberration: style.ChromaticAberration,
                 DepthEffect: style.DepthEffect,
                 Scale: scale,
-                ShadowRadiusPx: style.ShadowRadius * scale,
-                HighlightStyle: style.HighlightStyle switch
-                {
-                    GlassHighlightStyle.Ambient => 1,
-                    GlassHighlightStyle.Plain => 2,
-                    _ => 0
-                }));
+                ShadowRadius: style.ShadowRadius * scale,
+                HighlightStyle: style.HighlightStyle));
         }
         catch (Exception ex)
         {
@@ -1771,9 +1766,9 @@ public sealed class LiquidGlassSurface : Control
         _style.HighlightOpacity = _settings.ActiveHighlightOpacity;
         _style.HighlightStyle = _settings.ActiveHighlightStyle switch
         {
-            "ambient" => GlassHighlightStyle.Ambient,
-            "plain" => GlassHighlightStyle.Plain,
-            _ => GlassHighlightStyle.Directional
+            "ambient" => HighlightStyle.Ambient,
+            "plain" => HighlightStyle.Plain,
+            _ => HighlightStyle.Default
         };
         _style.InnerShadowOpacity = _settings.ActiveInnerShadowOpacity;
         _style.DepthEffect = _settings.ActiveDepthEffect;

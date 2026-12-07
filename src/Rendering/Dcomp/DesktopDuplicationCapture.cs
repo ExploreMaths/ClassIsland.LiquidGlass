@@ -128,7 +128,10 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     /// <summary>
     /// 取一帧。返回的纹理在 <see cref="Release"/> 之前有效，期间可以建 SRV 采样。
     /// </summary>
-    public bool TryAcquire(out ID3D11Texture2D? texture, out OutduplFrameInfo info)
+    /// <summary>桌面复制是否可用（不可用时帧循环应额外让出 CPU）。</summary>
+    public bool Available => _duplication != null;
+
+    public bool TryAcquire(out ID3D11Texture2D? texture, out OutduplFrameInfo info, int timeoutMs = 0)
     {
         texture = null;
         info = default;
@@ -136,7 +139,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
 
         try
         {
-            var result = _duplication.AcquireNextFrame(0, out info, out var resource);
+            var result = _duplication.AcquireNextFrame((uint)Math.Max(0, timeoutMs), out info, out var resource);
             if (result.Failure || resource == null)
             {
                 // WAIT_TIMEOUT 是常态（桌面没变化），不是错误

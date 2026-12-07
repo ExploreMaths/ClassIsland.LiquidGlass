@@ -6,7 +6,7 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 /// <c>GlassRenderer.PrepareContent</c>（色控 + 模糊，含「全透明材质直通原图」）。
 /// 条带可多条（最多 8），按顺序层叠。
 /// </summary>
-internal static class GlassEffectHlsl
+internal static class BackdropShaders
 {
     /// <summary>
     /// 常量缓冲：72 个 float（288 字节，16 的倍数）。标量 + 8 个 Vector4 + 8 个半径，

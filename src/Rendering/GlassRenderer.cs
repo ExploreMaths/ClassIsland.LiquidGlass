@@ -9,10 +9,10 @@ namespace ClassIsland.LiquidGlass.Rendering;
 /// <summary>
 /// 边光样式，与上游 HighlightStyle 一一对应。
 /// </summary>
-internal enum GlassHighlightStyle
+internal enum HighlightStyle
 {
     /// <summary>上游 HighlightStyle.Default：沿 45° 方向、正负两侧对称发亮。</summary>
-    Directional = 0,
+    Default = 0,
 
     /// <summary>上游 HighlightStyle.Ambient：只取正半边，整圈边缘均匀。</summary>
     Ambient = 1,
@@ -46,7 +46,7 @@ internal sealed class GlassStyle
     public double HighlightOpacity { get; set; } = 1.0;
 
     /// <summary>边光样式，对应上游 HighlightStyle 的三种实现。</summary>
-    public GlassHighlightStyle HighlightStyle { get; set; } = GlassHighlightStyle.Directional;
+    public HighlightStyle HighlightStyle { get; set; } = HighlightStyle.Default;
     public double InnerShadowOpacity { get; set; } = 0.15;
     public double ShadowRadius { get; set; } = 24;
     public bool DepthEffect { get; set; } = true;

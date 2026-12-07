@@ -37,9 +37,9 @@ internal static class OfflineDemoRenderer
             HighlightOpacity = settings.HighlightOpacity,
             HighlightStyle = settings.ActiveHighlightStyle switch
             {
-                "ambient" => GlassHighlightStyle.Ambient,
-                "plain" => GlassHighlightStyle.Plain,
-                _ => GlassHighlightStyle.Directional
+                "ambient" => HighlightStyle.Ambient,
+                "plain" => HighlightStyle.Plain,
+                _ => HighlightStyle.Default
             },
             InnerShadowOpacity = settings.InnerShadowOpacity,
             DepthEffect = settings.DepthEffect,
