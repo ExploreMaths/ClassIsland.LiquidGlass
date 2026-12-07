@@ -11,14 +11,14 @@ internal static class Program
     private static void Main(string[] args)
     {
         var outPath = args.Length > 0 ? args[0] : "legacy-layer.png";
-        const int W = 900, H = 400;
+        const int W = 1600, H = 720;
         const float scale = 1.0f;
-        var band = new GlassRect(40, 60, 600, 160, 32);   // 逻辑坐标
+        var band = new GlassRect(125, 150, 1157, 210, 32);   // 逻辑坐标
         var surfaceOrigin = new SKPointI(0, 0);
 
         var style = new GlassStyle
         {
-            RefractionHeight = 12, RefractionAmount = 24, BlurRadius = 0,
+            RefractionHeight = 19.2f, RefractionAmount = 38.4f, BlurRadius = 0,
             Saturation = 1.0, Brightness = 0, Contrast = 1,
             SurfaceOpacity = 0, HighlightOpacity = 1, InnerShadowOpacity = 0,
             ShadowRadius = 0, DepthEffect = true, ChromaticAberration = true,
@@ -46,25 +46,20 @@ internal static class Program
     {
         using var surface = SKSurface.Create(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul));
         var c = surface.Canvas;
-        c.Clear(new SKColor(20, 20, 24));
-        // 竖条彩带：宽度不规则，避免与折射带周期重合
-        var colors = new[]
+        var palette = new[]
         {
-            new SKColor(230, 40, 60), new SKColor(40, 190, 90), new SKColor(50, 90, 230),
-            new SKColor(240, 200, 40), new SKColor(30, 210, 210), new SKColor(220, 60, 200)
+            new SKColor(220, 40, 60), new SKColor(40, 180, 90), new SKColor(50, 90, 230),
+            new SKColor(240, 200, 40), new SKColor(30, 200, 200), new SKColor(210, 60, 200),
+            new SKColor(250, 120, 30)
         };
-        var x = -20;
-        var i = 0;
-        while (x < w)
+        var edges = new[] { 0, 120, 240, 360, 480, 600, 720, 840, 960, 1080, 1200, 1320, 1440, 1600 };
+        for (var i = 0; i + 1 < edges.Length; i++)
         {
-            var bw = 40 + (i * 37) % 90;
-            using var paint = new SKPaint { Color = colors[i % colors.Length] };
-            c.DrawRect(new SKRect(x, 0, x + bw, h), paint);
-            x += bw; i++;
+            using var paint = new SKPaint { Color = palette[i % palette.Length] };
+            c.DrawRect(new SKRect(edges[i], 0, edges[i + 1], h), paint);
         }
-        // 几条白色细线，便于看位移与色散
-        using var white = new SKPaint { Color = SKColors.White, StrokeWidth = 3 };
-        for (var y = 30; y < h; y += 55) c.DrawLine(0, y, w, y, white);
+        using var white = new SKPaint { Color = new SKColor(245, 245, 245) };
+        for (var y = 40; y < h; y += 64) c.DrawRect(new SKRect(0, y, w, y + 3), white);
         return surface.Snapshot();
     }
 }

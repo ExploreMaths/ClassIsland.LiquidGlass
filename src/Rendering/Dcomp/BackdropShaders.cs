@@ -224,11 +224,24 @@ internal static class BackdropShaders
         // 单次折射采样：坐标 = coord + d*(1+factor*intensity)*gradNormalized。
         // 旧路径取的是「正好一条玻璃带」的裁剪图，位移采到图外就是透明（不做 clamp），
         // 边缘因此有一圈半透明的过渡；这里必须同样处理，否则边角会多出旧路径没有的彩色环。
+        float2 TapCoord(float2 coord, float2 gradNorm, float d, float factor, float intensity)
+        {
+            return coord + d * (1.0 + factor * intensity) * gradNorm;
+        }
+
+        // 旧路径里每个 tap 都是一张「越界即透明」的图层，用 Plus 叠加：
+        // 越界的 tap 不加颜色，但只要还有一个 tap 落在图内，整层 alpha 就是 1。
+        // 所以这里不能把颜色归一化回去——边沿那圈暗色正是缺掉的那几份颜色。
+        float TapIn(float2 p, float2 lo, float2 hi)
+        {
+            return (p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y) ? 0.0 : 1.0;
+        }
+
         float4 SampleTap(float2 coord, float2 gradNorm, float d, float factor, float intensity,
                          float2 lo, float2 hi, float2 winSize)
         {
-            float2 p = coord + d * (1.0 + factor * intensity) * gradNorm;
-            if (p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y) return float4(0, 0, 0, 0);
+            float2 p = TapCoord(coord, gradNorm, d, factor, intensity);
+            if (TapIn(p, lo, hi) < 0.5) return float4(0, 0, 0, 0);
             return SampleSrc(p);
         }
 
@@ -282,35 +295,36 @@ internal static class BackdropShaders
                     float2 hi = b.xy + b.zw + RefractionPad - 0.5;
                     float intensity = Chromatic > 0.5 ? (c.x * c.y) / (halfSize.x * halfSize.y) : 0.0;
 
+                    float anyIn = 0.0;
                     if (Chromatic > 0.5)
                     {
-                        // 七次采样，每次把 d 乘上 (1 + factor*intensity)，只累加自己的通道；
-                        // 同时按旧路径累 alpha（每次 1/7），采样落到裁剪图外时那一份就是透明。
+                        // 七次采样，每次把 d 乘上 (1 + factor*intensity)，只累加自己的通道。
+                        // 权重与 refraction.sksl 一致：R 1/3.5*3+1/7、G 1/7+1/3.5*3、B 1/3*3。
                         float3 acc = 0;
                         float4 smp;
-                        float accA = 0;
                         smp = SampleTap(coord, gradNorm, d, 1.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; accA += smp.a / 7.0;
+                        acc.r += smp.r / 3.5; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 1.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, 2.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0; accA += smp.a / 7.0;
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 2.0 / 3.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, 1.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5; accA += smp.a / 7.0;
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 1.0 / 3.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, 0.0, intensity, lo, hi, winSize);
-                        acc.g += smp.g / 3.5; accA += smp.a / 7.0;
+                        acc.g += smp.g / 3.5; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 0.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, -1.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0; accA += smp.a / 7.0;
+                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -1.0 / 3.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, -2.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.b += smp.b / 3.0; accA += smp.a / 7.0;
+                        acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -2.0 / 3.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, -1.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0; accA += smp.a / 7.0;
-                        coverage = saturate(accA);
-                        col = acc / max(coverage, 1e-3);
+                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -1.0, intensity), lo, hi));
+                        // 不归一化：越界的 tap 就是少一份颜色（旧路径边沿的暗色来自这里）
+                        col = acc;
+                        coverage = anyIn;
                     }
                     else
                     {
-                        float4 smp = SampleTap(coord, gradNorm, d, 0.0, 0.0, lo, hi, winSize);
-                        coverage = smp.a;
-                        col = smp.a > 1e-4 ? smp.rgb / smp.a : 0.0.xxx;
+                        float2 p = TapCoord(coord, gradNorm, d, 0.0, 0.0);
+                        coverage = TapIn(p, lo, hi);
+                        col = SampleSrc(p).rgb;
                     }
                 }
 
