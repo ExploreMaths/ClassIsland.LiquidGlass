@@ -18,7 +18,7 @@ internal static class Program
 
         var style = new GlassStyle
         {
-            RefractionHeight = 12, RefractionAmount = 0, BlurRadius = 0,
+            RefractionHeight = 12, RefractionAmount = 24, BlurRadius = 0,
             Saturation = 1.0, Brightness = 0, Contrast = 1,
             SurfaceOpacity = 0, HighlightOpacity = 1, InnerShadowOpacity = 0,
             ShadowRadius = 0, DepthEffect = true, ChromaticAberration = true,
@@ -26,6 +26,7 @@ internal static class Program
         };
 
         using var bg = MakeBackground(W, H);
+        using (var d = bg.Encode(SKEncodedImageFormat.Png, 100)) { File.WriteAllBytes("/tmp/legacy-bg.png", d.ToArray()); }
         using var frame = new BackdropFrame(bg, new SKRectI(0, 0, W, H), scale);
         using var surface = SKSurface.Create(new SKImageInfo(W, H, SKColorType.Rgba8888, SKAlphaType.Premul));
         var canvas = surface.Canvas;
@@ -34,7 +35,6 @@ internal static class Program
         using var renderer = new LegacyGlassRenderer();
         renderer.Draw(canvas, new[] { band }, frame, scale, surfaceOrigin, style);
 
-        using (var snap = surface.Snapshot()) { using var d = snap.Encode(SKEncodedImageFormat.Png, 100); File.WriteAllBytes("/tmp/legacy-bg.png", d.ToArray()); }
         using var image = surface.Snapshot();
         using var data = image.Encode(SKEncodedImageFormat.Png, 100);
         using var fs = File.Create(outPath);

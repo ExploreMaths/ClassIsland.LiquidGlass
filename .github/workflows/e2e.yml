@@ -42,29 +42,31 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      # windows-latest 是 Server 版，默认不带中文字体，界面里的汉字会变成方块。
-      # 装 Noto Sans CJK SC（含粗体）并注册到本次会话，截图才和真机一致。
-      - name: Install CJK fonts
+      # 仓库里 hisdata/Settings.json 的 MainWindowFont 是「华文中宋」，Server 版镜像没有这个字体，
+      # 界面会落到默认无衬线、汉字还可能变方块。这里用开源的 Noto Serif SC 把家族名改成「华文中宋」
+      # 再安装——字形是宋体，族名对得上 ClassIsland 的请求，截图才和真机一致。
+      - name: Install Huawen Zhongsong (serif)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $dst = "$env:WINDIR\Fonts"
-          $base = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese'
-          foreach ($f in @('NotoSansCJKsc-Regular.otf', 'NotoSansCJKsc-Bold.otf')) {
-            $out = Join-Path $dst $f
-            if (-not (Test-Path $out)) {
-              Invoke-WebRequest -Uri "$base/$f" -OutFile $out -UseBasicParsing
-            }
+          python -m pip install --quiet fonttools
+          $base = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Serif/OTF/SimplifiedChinese'
+          $tmp = $env:TEMP
+          foreach ($f in @('NotoSerifCJKsc-Regular.otf', 'NotoSerifCJKsc-Bold.otf')) {
+            Invoke-WebRequest -Uri "$base/$f" -OutFile (Join-Path $tmp $f) -UseBasicParsing
           }
+          $dst = "$env:WINDIR\Fonts"
+          $rename = "import sys; from fontTools.ttLib import TTFont; f=TTFont(sys.argv[1]); [setattr(r,'string',('华文中宋' if r.nameID in (1,4,16) else sys.argv[3])) for r in f['name'].names if r.nameID in (1,2,4,16,17)]; f.save(sys.argv[2])"
+          python -c $rename (Join-Path $tmp 'NotoSerifCJKsc-Regular.otf') (Join-Path $dst 'STZHONGS.otf') 'Regular'
+          python -c $rename (Join-Path $tmp 'NotoSerifCJKsc-Bold.otf') (Join-Path $dst 'STZHONGSBD.otf') 'Bold'
           Add-Type -Name Gdi32Font -Namespace Win32 -MemberDefinition '[DllImport("gdi32.dll", CharSet=CharSet.Unicode)] public static extern int AddFontResource(string lpFileName);'
-          foreach ($f in @('NotoSansCJKsc-Regular.otf', 'NotoSansCJKsc-Bold.otf')) {
+          foreach ($f in @('STZHONGS.otf', 'STZHONGSBD.otf')) {
             $n = [Win32.Gdi32Font]::AddFontResource((Join-Path $dst $f))
             Write-Host "AddFontResource $f -> $n"
           }
-          # 通知已启动的进程字体表有变化
           Add-Type -Namespace Win32 -Name FontBroadcast -MemberDefinition '[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);'
           [Win32.FontBroadcast]::SendMessage([IntPtr]0xffff, 0x001D, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
-          Get-ChildItem $dst -Filter 'NotoSansCJK*' | Select-Object Name, Length
+          Get-ChildItem $dst -Filter 'STZHONGS*' | Select-Object Name, Length
 
       - name: Clone ClassIsland SDK (sibling checkout required by csproj)
         shell: pwsh
