@@ -92,6 +92,7 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool GetWindowDisplayAffinity(IntPtr hwnd, out uint affinity);
     private delegate bool EnumChildProc(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr param);
+    [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
@@ -102,6 +103,13 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeRect
+    {
+        public int Left, Top, Right, Bottom;
+    }
     [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
@@ -293,7 +301,10 @@ internal sealed class BackdropWindow : IDisposable
                 // 旧路径由 MagnificationBackdropSource 负责，DComp 路径没有那个源，得自己做。
                 if (Environment.GetEnvironmentVariable("LG_NO_EXCLUDE") != "1")
                 {
-                    var count = ExcludeProcessWindowsFromCapture();
+                    GetWindowRect(below, out var hostNative);
+                    var hostRect = new Rectangle(hostNative.Left, hostNative.Top,
+                        hostNative.Right - hostNative.Left, hostNative.Bottom - hostNative.Top);
+                    var count = ExcludeProcessWindowsFromCapture(hostRect);
                     Diagnostics.Log($"[DComp] 已排除本进程 {count} 个可见窗口（含宿主 {below}）");
                 }
             }
@@ -766,21 +777,28 @@ internal sealed class BackdropWindow : IDisposable
     /// 只排除宿主主窗口不够：ClassIsland 的文字有可能画在另一个顶层窗口上，
     /// 那种情况下 DD 仍会抓到文字，玻璃再糊一遍贴回去就成了「重影」。
     /// </summary>
-    private static int ExcludeProcessWindowsFromCapture()
+    private static int ExcludeProcessWindowsFromCapture(Rectangle glassRect)
     {
         var pid = GetCurrentProcessId();
         var count = 0;
-        EnumWindows((hwnd, _) =>
+        // EnumWindows 只有顶层窗口，而岛的绘制窗口往往是某个顶层窗口的子/孙窗口，
+        // 只扫顶层会漏掉它 —— 漏掉就会被 DD 抓进玻璃里，形成「文字重影 + 自家底色被折射」。
+        // 这里从桌面枚举全部后代窗口，只挑「属于本进程、可见、且与玻璃窗口相交」的那些：
+        // 相交判断是为了不误伤设置窗口等与玻璃无关的窗口（它们仍应出现在用户截图里）。
+        EnumChildWindows(GetDesktopWindow(), (hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var owner);
-            if (owner == pid && IsWindowVisible(hwnd))
-            {
-                if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) count++;
-            }
-
+            if (owner != pid || !IsWindowVisible(hwnd) || IsExcluded(hwnd)) return true;
+            if (!GetWindowRect(hwnd, out var r)) return true;
+            var w = r.Right - r.Left;
+            var h = r.Bottom - r.Top;
+            if (w <= 0 || h <= 0) return true;
+            var other = new Rectangle(r.Left, r.Top, w, h);
+            var inter = Rectangle.Intersect(glassRect, other);
+            if (inter.Width <= 0 || inter.Height <= 0) return true;
+            if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) count++;
             return true;
         }, IntPtr.Zero);
-
         return count;
     }
 
@@ -811,12 +829,12 @@ internal sealed class BackdropWindow : IDisposable
     {
         // 调试档（LG_DCOMP_NO_EXCLUDE=1）要能被系统截图看见，此时不排除。
         if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
-        if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
+        if (Environment.TickCount64 - _lastExcludeCheck < 150) return;
         _lastExcludeCheck = Environment.TickCount64;
 
         // 只认启动时那一个句柄不够：ClassIsland 换布局/应用设置时会重建岛窗口，
         // 新 HWND 没有排除，DD 就会把岛的文字一起抓进来。这里每 0.5s 重新扫一遍本进程。
-        var reapplied = ExcludeProcessWindowsFromCapture();
+        var reapplied = ExcludeProcessWindowsFromCapture(_rect);
 
         // 排除必须真的生效：宿主窗口（岛）一旦没被排除，DD 就会把岛自己的文字抓进来，
         // 玻璃里出现「文字重影 + 自己背景被折射」。这里逐窗口回读校验，连续失败就停用本路径。
