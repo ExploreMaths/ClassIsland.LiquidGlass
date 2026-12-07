@@ -398,6 +398,13 @@ internal sealed class BackdropWindow : IDisposable
         _wake.Set();
     }
 
+    /// <summary>等下一次合成器节拍；签名取自 dcomp.h：DWORD DCompositionWaitForCompositorClock(UINT, const HANDLE*, DWORD)。</summary>
+    [DllImport("dcomp.dll", ExactSpelling = true)]
+    private static extern uint DCompositionWaitForCompositorClock(uint count, IntPtr handles, uint timeoutInMs);
+
+    private static void WaitCompositorClock(uint timeoutMs) =>
+        DCompositionWaitForCompositorClock(1u, IntPtr.Zero, timeoutMs);
+
     private void Loop()
     {
         var sincePresent = Stopwatch.StartNew();
@@ -469,6 +476,7 @@ internal sealed class BackdropWindow : IDisposable
                     if (!gotFrame && _screenSrv != null) Draw(rect, bands, p);
                     if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
                     DumpBackBuffer(rect);
+                    if (_clockAlign) WaitCompositorClock(8);
                     _swapChain!.Present(0, PresentFlags.None);
                     sincePresent.Restart();
 
@@ -816,6 +824,9 @@ internal sealed class BackdropWindow : IDisposable
     private int _presentLogged;
     private int _belowLogged;
     private readonly Stopwatch _latClock = Stopwatch.StartNew();
+    // 可选：把 Present 对齐到合成器节拍。默认关闭——DD 抓帧本身已贴着合成走，
+    // 多做一次「等节拍」可能反而把帧压后一个周期，因此只在 LG_DCOMP_CLOCK=1 时启用，供 A/B。
+    private readonly bool _clockAlign = Environment.GetEnvironmentVariable("LG_DCOMP_CLOCK") == "1";
     private double _latSum;
     private double _latMax;
     private int _latCount;
