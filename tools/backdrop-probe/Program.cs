@@ -74,15 +74,24 @@ internal static class Program
     {
         // 系统 WUC 的 Compositor 要求线程上有 DispatcherQueue；19041 只提供专用线程版本。
         _dqc = Windows.System.DispatcherQueueController.CreateOnDedicatedThread();
-        _dqc.DispatcherQueue.TryEnqueue(Run);
-        if (!Done.Wait(TimeSpan.FromSeconds(90)))
+        _dqc.DispatcherQueue.TryEnqueue(() => { Create(); Done.Set(); });
+        if (!Done.Wait(TimeSpan.FromSeconds(30)))
         {
-            Log("超时退出");
+            Log("创建超时");
+            return;
         }
+
+        // 截屏必须在主线程：Compositor 的提交要在它自己的 DispatcherQueue 上跑完
+        Thread.Sleep(2500);
+        Shot(0);
+        Thread.Sleep(1200);
+        Shot(1);
+        Thread.Sleep(1200);
+        Shot(2);
         Log("结束");
     }
 
-    private static void Run()
+    private static void Create()
     {
         try
         {
@@ -140,21 +149,10 @@ internal static class Program
             ShowWindow(_hwnd, SW_SHOW);
             SetWindowPos(_hwnd, IntPtr.Zero, 40, 140, W, H, 0x0040);
             Log("窗口已显示");
-
-            Thread.Sleep(2500);
-            Shot(0);
-            Thread.Sleep(1200);
-            Shot(1);
-            Thread.Sleep(1200);
-            Shot(2);
         }
         catch (Exception ex)
         {
             Log("失败：" + ex);
-        }
-        finally
-        {
-            Done.Set();
         }
     }
 
