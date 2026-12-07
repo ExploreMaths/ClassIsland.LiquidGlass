@@ -206,21 +206,15 @@ internal static class Program
             root.Children.InsertAtTop(b);
             Log("B 面板缩放 1.12 已挂");
 
-            // C：backdrop + 线性渐变遮罩（软边，验证 MaskBrush 能否吃 backdrop）
+            // C：backdrop + 1.30 倍缩放（强一点，便于量）
             var c = compositor.CreateSpriteVisual();
             c.Size = new System.Numerics.Vector2(220, 160);
             c.Offset = new System.Numerics.Vector3(620, 70, 0);
-            var ramp = compositor.CreateLinearGradientBrush();
-            ramp.StartPoint = new System.Numerics.Vector2(0f, 0.5f);
-            ramp.EndPoint = new System.Numerics.Vector2(1f, 0.5f);
-            ramp.ColorStops.Add(compositor.CreateColorGradientStop(0f, Windows.UI.Color.FromArgb(255, 255, 255, 255)));
-            ramp.ColorStops.Add(compositor.CreateColorGradientStop(1f, Windows.UI.Color.FromArgb(0, 255, 255, 255)));
-            var mb = compositor.CreateMaskBrush();
-            mb.Source = compositor.CreateBackdropBrush();
-            mb.Mask = ramp;
-            c.Brush = mb;
+            c.CenterPoint = new System.Numerics.Vector3(110, 80, 0);
+            c.Scale = new System.Numerics.Vector3(1.30f, 1.30f, 1f);
+            c.Brush = compositor.CreateBackdropBrush();
             root.Children.InsertAtTop(c);
-            Log("C 面板线性遮罩已挂");
+            Log("C 面板缩放 1.30 已挂");
 
             ShowWindow(_hwnd, SW_SHOW);
             SetWindowPos(_hwnd, IntPtr.Zero, 40, 140, W, H, 0x0040);
