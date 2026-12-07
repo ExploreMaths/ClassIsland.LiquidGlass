@@ -167,87 +167,60 @@ internal static class Program
             Log($"hwnd={_hwnd} lastError={Marshal.GetLastWin32Error()}");
             if (_hwnd == IntPtr.Zero) return;
 
-            RegisterWin2D();
             var compositor = new Compositor();
-            Log("compositor ok");
-
             var interop = WinRT.CastExtensions.As<ICompositorDesktopInterop>(compositor);
             interop.CreateDesktopWindowTarget(_hwnd, true, out var targetPtr);
             var target = WinRT.MarshalInspectable<DesktopWindowTarget>.FromAbi(targetPtr);
-            Log("DesktopWindowTarget ok");
-
             var root = compositor.CreateContainerVisual();
             root.RelativeSizeAdjustment = System.Numerics.Vector2.One;
             target.Root = root;
+            Log("compositor + target ok");
 
-            var colors = new[]
-            {
-                Color.FromArgb(230, 30, 30), Color.FromArgb(30, 200, 30), Color.FromArgb(30, 30, 230),
-                Color.FromArgb(240, 210, 20), Color.FromArgb(30, 200, 200), Color.FromArgb(220, 30, 180),
-                Color.FromArgb(230, 30, 30), Color.FromArgb(30, 200, 30), Color.FromArgb(30, 30, 230),
-                Color.FromArgb(240, 210, 20), Color.FromArgb(30, 200, 200), Color.FromArgb(220, 30, 180)
-            };
-            var barW = 450f / colors.Length;
-            for (var i = 0; i < colors.Length; i++)
+            // 底层：8px 竖条纹，用来量缩放
+            for (var x = 0; x < W; x += 8)
             {
                 var v = compositor.CreateSpriteVisual();
-                v.Size = new System.Numerics.Vector2(barW, H);
-                v.Offset = new System.Numerics.Vector3(i * barW, 0, 0);
-                var c = colors[i];
-                v.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(255, c.R, c.G, c.B));
+                v.Size = new System.Numerics.Vector2(8, H);
+                v.Offset = new System.Numerics.Vector3(x, 0, 0);
+                v.Brush = compositor.CreateColorBrush(((x / 8) & 1) == 0
+                    ? Windows.UI.Color.FromArgb(255, 255, 255, 255)
+                    : Windows.UI.Color.FromArgb(255, 10, 10, 10));
                 root.Children.InsertAtTop(v);
             }
-            Log("底层色条 ok（x∈[0,450)）");
+            Log("条纹底层 ok（周期 8px）");
 
-            // 玻璃层：backdrop 直接喂位移图，横跨到无内容的右半边
-            var glass = compositor.CreateSpriteVisual();
-            glass.Size = new System.Numerics.Vector2(700, 160);
-            glass.Offset = new System.Numerics.Vector3(100, 70, 0);
+            // A：原样 backdrop
+            var a = compositor.CreateSpriteVisual();
+            a.Size = new System.Numerics.Vector2(220, 160);
+            a.Offset = new System.Numerics.Vector3(60, 70, 0);
+            a.Brush = compositor.CreateBackdropBrush();
+            root.Children.InsertAtTop(a);
 
-            var device = CanvasDevice.GetSharedDevice();
-            Log("CanvasDevice ok");
-            var mapBytes = LensMap(256, 0.09f);
-            using var map = CanvasBitmap.CreateFromBytes(device, mapBytes, 256, 256,
-                DirectXPixelFormat.B8G8R8A8UIntNormalized, 96);
-            Log("位移图 ok（256×256）");
+            // B：backdrop + 1.12 倍缩放（中心不动）
+            var b = compositor.CreateSpriteVisual();
+            b.Size = new System.Numerics.Vector2(220, 160);
+            b.Offset = new System.Numerics.Vector3(340, 70, 0);
+            b.CenterPoint = new System.Numerics.Vector3(110, 80, 0);
+            b.Scale = new System.Numerics.Vector3(1.12f, 1.12f, 1f);
+            b.Brush = compositor.CreateBackdropBrush();
+            root.Children.InsertAtTop(b);
+            Log("B 面板缩放 1.12 已挂");
 
-            try
-            {
-                var effect = new DisplacementMapEffect
-                {
-                    Source = new CompositionEffectSourceParameter("Backdrop"),
-                    Displacement = map,
-                    Amount = 26f
-                };
-                var factory = compositor.CreateEffectFactory(effect);
-                Log("位移效果工厂 ok");
-                var brush = factory.CreateBrush();
-                brush.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
-                glass.Brush = brush;
-            }
-            catch (Exception ex)
-            {
-                Log("位移被拒：" + ex.Message.Replace("\n", " ").Trim());
-                var blur = new GaussianBlurEffect
-                {
-                    Source = new CompositionEffectSourceParameter("Backdrop"),
-                    BlurAmount = 14f
-                };
-                var factory = compositor.CreateEffectFactory(blur);
-                var brush = factory.CreateBrush();
-                brush.SetSourceParameter("Backdrop", compositor.CreateBackdropBrush());
-                glass.Brush = brush;
-                Log("对照：backdrop → 模糊 已接上");
-            }
-            root.Children.InsertAtTop(glass);
-            Log("backdrop → DisplacementMap → glass 已接上");
-
-            var tint = compositor.CreateSpriteVisual();
-            tint.Size = glass.Size;
-            tint.Offset = glass.Offset;
-            tint.Brush = compositor.CreateColorBrush(Windows.UI.Color.FromArgb(40, 255, 255, 255));
-            root.Children.InsertAtTop(tint);
-            Log("白色边界层 ok");
+            // C：backdrop + 线性渐变遮罩（软边，验证 MaskBrush 能否吃 backdrop）
+            var c = compositor.CreateSpriteVisual();
+            c.Size = new System.Numerics.Vector2(220, 160);
+            c.Offset = new System.Numerics.Vector3(620, 70, 0);
+            var ramp = compositor.CreateLinearGradientBrush();
+            ramp.StartPoint = new System.Numerics.Vector2(0f, 0.5f);
+            ramp.EndPoint = new System.Numerics.Vector2(1f, 0.5f);
+            ramp.ColorStops.Add(compositor.CreateColorGradientStop(0f, Windows.UI.Color.FromArgb(255, 255, 255, 255)));
+            ramp.ColorStops.Add(compositor.CreateColorGradientStop(1f, Windows.UI.Color.FromArgb(0, 255, 255, 255)));
+            var mb = compositor.CreateMaskBrush();
+            mb.Source = compositor.CreateBackdropBrush();
+            mb.Mask = ramp;
+            c.Brush = mb;
+            root.Children.InsertAtTop(c);
+            Log("C 面板线性遮罩已挂");
 
             ShowWindow(_hwnd, SW_SHOW);
             SetWindowPos(_hwnd, IntPtr.Zero, 40, 140, W, H, 0x0040);
@@ -255,7 +228,7 @@ internal static class Program
         }
         catch (Exception ex)
         {
-            Log("失败：" + ex);
+            Log("失败：" + ex.Message.Replace("\n", " ").Trim());
         }
     }
 
