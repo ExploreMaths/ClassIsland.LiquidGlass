@@ -24,7 +24,7 @@ internal enum HighlightStyle
 /// <summary>
 /// 一块玻璃面板的几何参数（坐标相对于绘制表面，单位为 DIP）。
 /// </summary>
-internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius);
+internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0);
 
 /// <summary>
 /// 一帧玻璃的材质参数。默认值对应 AndroidLiquidGlass 的
@@ -145,7 +145,23 @@ internal sealed class GlassRenderer : IDisposable
 
             canvas.Save();
             canvas.Translate((float)rect.X, (float)rect.Y);
-            DrawSingle(canvas, rect, frame, content, scale, surfaceOrigin, style);
+            // 行自身的透明度直接压在这块玻璃上（旧路径与 DComp 必须一致）
+            var opacity = Math.Clamp(rect.Opacity, 0, 1);
+            if (opacity < 0.999)
+            {
+                using var layerPaint = new SKPaint
+                {
+                    Color = new SKColor(0, 0, 0, (byte)Math.Round(opacity * 255))
+                };
+                canvas.SaveLayer(layerPaint);
+                DrawSingle(canvas, rect, frame, content, scale, surfaceOrigin, style);
+                canvas.Restore();
+            }
+            else
+            {
+                DrawSingle(canvas, rect, frame, content, scale, surfaceOrigin, style);
+            }
+
             canvas.Restore();
         }
     }

@@ -33,7 +33,7 @@ internal readonly record struct BackdropStyle(
     HighlightStyle HighlightStyle);
 
 /// <summary>一条玻璃带：控件局部坐标换算到窗口像素后的矩形 + 圆角半径。</summary>
-internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius);
+internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, double Opacity = 1.0);
 
 /// <summary>
 /// DirectComposition 版液态玻璃：独立的分层窗口，内容由 D3D11 直接交给合成器。
@@ -146,6 +146,7 @@ internal sealed class BackdropWindow : IDisposable
         public float ApplyColor;
         public float Pad1;
         public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7;
+        public Vector4 BandO0, BandO1;   // 每条带子的不透明度（沿用行自身设置）
         public float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7;
     }
 
@@ -1095,7 +1096,9 @@ internal sealed class BackdropWindow : IDisposable
             Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
             Band4 = Band(4), Band5 = Band(5), Band6 = Band(6), Band7 = Band(7),
             BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
-            BR4 = BandR(4), BR5 = BandR(5), BR6 = BandR(6), BR7 = BandR(7)
+            BR4 = BandR(4), BR5 = BandR(5), BR6 = BandR(6), BR7 = BandR(7),
+            BandO0 = new Vector4(BandO(0), BandO(1), BandO(2), BandO(3)),
+            BandO1 = new Vector4(BandO(4), BandO(5), BandO(6), BandO(7))
         };
 
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
@@ -1113,6 +1116,7 @@ internal sealed class BackdropWindow : IDisposable
             : Vector4.Zero;
 
         float BandR(int i) => i < bands.Length ? (float)Math.Max(1, bands[i].CornerRadius) : 0;
+        float BandO(int i) => i < bands.Length ? (float)Math.Clamp(bands[i].Opacity, 0, 1) : 1;
     }
 
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)

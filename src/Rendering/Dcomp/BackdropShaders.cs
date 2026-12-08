@@ -50,6 +50,8 @@ internal static class BackdropShaders
             float4 Band5;
             float4 Band6;
             float4 Band7;
+            float4 BandO0;             // 每条带子自身的不透明度（x=band0 .. w=band3）
+            float4 BandO1;             // x=band4 .. w=band7
             float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7; // 各条带圆角半径（像素）
         };
 
@@ -93,6 +95,18 @@ internal static class BackdropShaders
             if (i == 5) return Band5;
             if (i == 6) return Band6;
             return Band7;
+        }
+
+        float BandOpacityOf(int i)
+        {
+            if (i == 0) return BandO0.x;
+            if (i == 1) return BandO0.y;
+            if (i == 2) return BandO0.z;
+            if (i == 3) return BandO0.w;
+            if (i == 4) return BandO1.x;
+            if (i == 5) return BandO1.y;
+            if (i == 6) return BandO1.z;
+            return BandO1.w;
         }
 
         float BandRadiusOf(int i)
@@ -265,6 +279,8 @@ internal static class BackdropShaders
                 float radius = min(BandRadiusOf(k), min(halfSize.x, halfSize.y));
                 float sd = sdRoundedRect(c, halfSize, radius);
                 float alpha = saturate(0.5 - sd);
+                // 每一行在界面里设置的透明度直接作用在这块玻璃上：0 就是没有岛，0.6 就是半透明
+                alpha *= saturate(BandOpacityOf(k));
                 if (alpha <= 0.0) continue;
 
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样

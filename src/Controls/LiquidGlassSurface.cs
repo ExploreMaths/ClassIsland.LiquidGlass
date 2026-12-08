@@ -744,7 +744,7 @@ public sealed class LiquidGlassSurface : Control
                     var bm = border.TransformToVisual(this);
                     var br = new Rect(0, 0, border.Bounds.Width, border.Bounds.Height)
                         .TransformToAABB(bm ?? default);
-                    Diagnostics.Log($"[GEOM]   行底边框 局部=({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 可见={IsRowVisible(border)} 背景={border.Background}");
+                    Diagnostics.Log($"[GEOM]   行底边框 局部=({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 透明度={RowOpacity(border):0.00} 背景={border.Background}");
                 }
                 if (!border.IsEffectivelyVisible || border.Bounds.Width < 8 || border.Bounds.Height < 4)
                 {
@@ -755,11 +755,10 @@ public sealed class LiquidGlassSurface : Control
                 // 并没有可见的岛屿。透明度可能写在边框上，也可能写在外层容器甚至行元素上，
                 // 因此按祖先链累乘后的实际不透明度判断；只看边框自身会把看不见的行也算进来，
                 // 多行合并后玻璃就会被撑大或整体下移。
-                // 主题里有些行的「背景边框」本身被设为 Opacity=0（透明行的岛屿由插件画），
-                // 但这一行确实有文字要显示。只看边框透明度会把这一行整个丢掉，玻璃就只剩上一行，
-                // 文字看起来悬在岛外、像「文本偏下」。所以：边框不透明 → 照常算；
-                // 边框透明时只有在这一行没有任何可见文字的情况才跳过。
-                if (!IsRowVisible(border) && !RowHasVisibleText(container))
+                // 每一行在界面里自己设置的透明度要如实带到玻璃上：Opacity=0 表示这行没有岛，
+                // 半透明就画半透明的玻璃。累乘祖先链拿到实际不透明度，全透明的行不产生岛。
+                var rowOpacity = RowOpacity(border);
+                if (rowOpacity < 0.02)
                 {
                     continue;
                 }
@@ -781,7 +780,7 @@ public sealed class LiquidGlassSurface : Control
                     null => "null",
                     _ => bg.ToString()
                 };
-                shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius));
+                shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, rowOpacity));
             }
 
             if (shapes.Count > 0)
@@ -802,66 +801,38 @@ public sealed class LiquidGlassSurface : Control
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
         }
 
-        if (!separated && list.Count > 1)
+        // 合并成整岛只看真的会画出来的行；Opacity=0 的行没有岛，不能把它也并进来撑大玻璃
+        var visible = list.FindAll(r => r.Opacity >= 0.02);
+        if (visible.Count == 0)
         {
-            var union = Union(list);
+            return new List<GlassRect>();
+        }
+
+        if (!separated && visible.Count > 1)
+        {
+            var union = Union(visible);
+            var unionOpacity = visible.Max(r => r.Opacity);
             return new List<GlassRect>
             {
-                new(union.X, union.Y, union.Width, union.Height, radius)
+                new(union.X, union.Y, union.Width, union.Height, radius, unionOpacity)
             };
         }
 
-        return list;
+        return visible;
     }
 
-    /// <summary>这一行里是否有真正会被画出来的文字（副行只有文字、没有底色时靠它判断）。</summary>
-    private bool RowHasVisibleText(Visual container)
-    {
-        foreach (var tb in container.GetVisualDescendants().OfType<TextBlock>())
-        {
-            if (string.IsNullOrWhiteSpace(tb.Text))
-            {
-                continue;
-            }
-
-            var opacity = 1.0;
-            Visual? current = tb;
-            while (current != null && !ReferenceEquals(current, this))
-            {
-                opacity *= current.Opacity;
-                current = current.GetVisualParent();
-            }
-
-            if (opacity >= 0.02 && tb.IsEffectivelyVisible)
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// 这一行在界面上是否真的可见：把边框自身与祖先的 Opacity 累乘，
-    /// 任一环节接近全透明都视为没有岛屿。只看边框自身的 Opacity 会漏掉
-    /// 透明度写在外层容器上的情况。
-    /// </summary>
-    private bool IsRowVisible(Border border)
+    /// <summary>这一行（含祖先链）实际的不透明度，玻璃按它上色：0 即没有岛。</summary>
+    private double RowOpacity(Visual visual)
     {
         var opacity = 1.0;
-        Visual? current = border;
+        Visual? current = visual;
         while (current != null && !ReferenceEquals(current, this))
         {
             opacity *= current.Opacity;
-            if (opacity < 0.02)
-            {
-                return false;
-            }
-
             current = current.GetVisualParent();
         }
 
-        return opacity >= 0.02;
+        return Math.Clamp(opacity, 0.0, 1.0);
     }
 
     /// <summary>
@@ -927,7 +898,7 @@ public sealed class LiquidGlassSurface : Control
             var w = rect.Width * factorX;
             var h = rect.Height * factorY;
             result.Add(new GlassRect(cx - w / 2, cy - h / 2, w, h,
-                Math.Min(rect.Radius, Math.Min(w, h) / 2)));
+                Math.Min(rect.Radius, Math.Min(w, h) / 2), rect.Opacity));
         }
         return result;
     }
@@ -1739,7 +1710,8 @@ public sealed class LiquidGlassSurface : Control
                     new System.Drawing.Rectangle(
                         (int)Math.Round(r.X * scale), (int)Math.Round(r.Y * scale),
                         (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
-                    r.Radius * scale));
+                    r.Radius * scale,
+                    r.Opacity));
             }
 
             if (bands.Count == 0) return;
@@ -1747,7 +1719,7 @@ public sealed class LiquidGlassSurface : Control
             if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
             {
                 var sb = new System.Text.StringBuilder();
-                foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height}；");
+                foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}；");
                 Diagnostics.Log($"[GEOM] 控件=({Bounds.Width:F0}×{Bounds.Height:F0}) pxI={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 玻璃带={sb.ToString().TrimEnd('；')}");
             }
 
