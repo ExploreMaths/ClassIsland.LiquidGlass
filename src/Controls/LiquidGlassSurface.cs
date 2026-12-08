@@ -246,7 +246,14 @@ public sealed class LiquidGlassSurface : Control
                 var brush = tb.Foreground as ISolidColorBrush;
                 var fg = brush == null ? "-" : $"#{brush.Color.A:X2}{brush.Color.R:X2}{brush.Color.G:X2}{brush.Color.B:X2}";
                 var inherit = tb.Foreground == null ? "继承" : "本地";
-                Diagnostics.Log($"文字 [{count}]「{tb.Text!.Trim()}」颜色={fg} {inherit} 透明度={tb.Opacity:0.00} 可用={(tb.IsEnabled ? "是" : "否")} 父级={tb.Parent?.GetType().Name}");
+                string where = "-";
+                var tm = tb.TransformToVisual(this);
+                if (tm != null)
+                {
+                    var tr = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
+                    where = $"({tr.X:F1},{tr.Y:F1}) {tr.Width:F1}×{tr.Height:F1}";
+                }
+                Diagnostics.Log($"文字 [{count}]「{tb.Text!.Trim()}」颜色={fg} {inherit} 透明度={tb.Opacity:0.00} 可用={(tb.IsEnabled ? "是" : "否")} 控件内={where} 父级={tb.Parent?.GetType().Name}");
             }
 
             Diagnostics.Log($"文字导出完成，共 {count} 条");
@@ -1757,6 +1764,10 @@ public sealed class LiquidGlassSurface : Control
         if (!(winX > 0)) winX = 1;
         if (!(winY > 0)) winY = 1;
 
+        if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
+        {
+            Diagnostics.Log($"[GEOM] 窗口={wrc.Left},{wrc.Top} {wrc.Right - wrc.Left}×{wrc.Bottom - wrc.Top} top={top.Bounds.Width:F1}×{top.Bounds.Height:F1} 控件原点=({tl0.X:F1},{tl0.Y:F1}) winScale=({winX:F2},{winY:F2})");
+        }
         var x = wrc.Left + tl0.X * winX;
         var y = wrc.Top + tl0.Y * winY;
         var w = Bounds.Width * layoutX * winX;
