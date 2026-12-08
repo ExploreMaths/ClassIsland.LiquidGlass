@@ -598,10 +598,13 @@ internal sealed class BackdropWindow : IDisposable
             var mapped = _context.Map(staging, 0, MapMode.Read);
             try
             {
-                using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, (int)desc.Height,
+                // 只留顶部那条带子（岛 + 滑窗所在的区域），整屏 1080p 的 JPEG 编码太慢，
+                // 会把这个演示的帧率压到 15fps 以下，反而看不出延迟。
+                var rows = Math.Min((int)desc.Height, 400);
+                using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, rows,
                     SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
                 var dst = (byte*)bmp.GetPixels().ToPointer();
-                for (var y = 0; y < desc.Height; y++)
+                for (var y = 0; y < rows; y++)
                 {
                     var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
                     Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, desc.Width * 4);
@@ -661,21 +664,18 @@ internal sealed class BackdropWindow : IDisposable
             var mapped = _context.Map(staging, 0, MapMode.Read);
             try
             {
-                using var bmp = new SkiaSharp.SKBitmap(rect.Width, rect.Height,
-                    SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
-                var dst = (byte*)bmp.GetPixels().ToPointer();
+                // 玻璃帧直接存原始 BGRA（预乘 alpha），编码 PNG 每帧要 20ms+，会把帧率拖死；
+                // 原始 2022×174 只有 1.4MB，离线再交给 Python 合成。
+                var dir = string.IsNullOrEmpty(_recordDir) ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : _recordDir;
+                Directory.CreateDirectory(dir);
+                var rowBytes = rect.Width * 4;
+                var buf = new byte[rowBytes * rect.Height];
                 for (var y = 0; y < rect.Height; y++)
                 {
                     var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
-                    Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, rect.Width * 4);
+                    System.Runtime.InteropServices.Marshal.Copy((IntPtr)src, buf, y * rowBytes, rowBytes);
                 }
-
-                var dir = string.IsNullOrEmpty(_recordDir) ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : _recordDir;
-                Directory.CreateDirectory(dir);
-                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
-                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);   // 保留 alpha，合成时按预乘叠上去
-                using var fs = File.Create(Path.Combine(dir, $"g_{_recordPendingIndex:D4}.png"));
-                data.SaveTo(fs);
+                File.WriteAllBytes(Path.Combine(dir, $"g_{_recordPendingIndex:D4}.bin"), buf);
             }
             finally
             {
@@ -728,10 +728,13 @@ internal sealed class BackdropWindow : IDisposable
             var mapped = _context.Map(staging, 0, MapMode.Read);
             try
             {
-                using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, (int)desc.Height,
+                // 只留顶部那条带子（岛 + 滑窗所在的区域），整屏 1080p 的 JPEG 编码太慢，
+                // 会把这个演示的帧率压到 15fps 以下，反而看不出延迟。
+                var rows = Math.Min((int)desc.Height, 400);
+                using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, rows,
                     SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
                 var dst = (byte*)bmp.GetPixels().ToPointer();
-                for (var y = 0; y < desc.Height; y++)
+                for (var y = 0; y < rows; y++)
                 {
                     var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
                     Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, desc.Width * 4);

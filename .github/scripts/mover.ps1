@@ -34,7 +34,7 @@ $f.Show()
 
 # 500 px/s：16ms 走 8px，一帧滞后就是 8px，肉眼在玻璃边缘能看出来。
 $x = -520.0
-$deadline = [DateTime]::Now.AddSeconds(14)
+$deadline = [DateTime]::Now.AddSeconds(45)
 while ([DateTime]::Now -lt $deadline) {
     $x += 8
     if ($x -gt 1920) { $x = -520 }

@@ -253,8 +253,8 @@ jobs:
           if ($doRecord) {
             $env:LG_RECORD = '1'
             $env:LG_RECORD_DIR = (Join-Path $outPath 'rec')
-            $env:LG_RECORD_MAX = '120'
-            $env:LG_RECORD_INTERVAL = '16'
+            $env:LG_RECORD_MAX = '180'
+            $env:LG_RECORD_INTERVAL = '8'
             Remove-Item $env:LG_RECORD_DIR -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force $env:LG_RECORD_DIR | Out-Null
             $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/mover.ps1").Path) -PassThru -WindowStyle Hidden
@@ -317,7 +317,7 @@ jobs:
             Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq '' } | Out-Null
           }
           if ($doRecord) {
-            $n = (Get-ChildItem "$outPath/rec" -Filter 'g_*.png' -ErrorAction SilentlyContinue).Count
+            $n = (Get-ChildItem "$outPath/rec" -Filter 'g_*.bin' -ErrorAction SilentlyContinue).Count
             Write-Host "录制帧数 g=$n"
           }
 
