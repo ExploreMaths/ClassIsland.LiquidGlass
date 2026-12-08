@@ -755,7 +755,11 @@ public sealed class LiquidGlassSurface : Control
                 // 并没有可见的岛屿。透明度可能写在边框上，也可能写在外层容器甚至行元素上，
                 // 因此按祖先链累乘后的实际不透明度判断；只看边框自身会把看不见的行也算进来，
                 // 多行合并后玻璃就会被撑大或整体下移。
-                if (!IsRowVisible(border))
+                // 主题里有些行的「背景边框」本身被设为 Opacity=0（透明行的岛屿由插件画），
+                // 但这一行确实有文字要显示。只看边框透明度会把这一行整个丢掉，玻璃就只剩上一行，
+                // 文字看起来悬在岛外、像「文本偏下」。所以：边框不透明 → 照常算；
+                // 边框透明时只有在这一行没有任何可见文字的情况才跳过。
+                if (!IsRowVisible(border) && !RowHasVisibleText(container))
                 {
                     continue;
                 }
@@ -808,6 +812,33 @@ public sealed class LiquidGlassSurface : Control
         }
 
         return list;
+    }
+
+    /// <summary>这一行里是否有真正会被画出来的文字（副行只有文字、没有底色时靠它判断）。</summary>
+    private bool RowHasVisibleText(Visual container)
+    {
+        foreach (var tb in container.GetVisualDescendants().OfType<TextBlock>())
+        {
+            if (string.IsNullOrWhiteSpace(tb.Text))
+            {
+                continue;
+            }
+
+            var opacity = 1.0;
+            Visual? current = tb;
+            while (current != null && !ReferenceEquals(current, this))
+            {
+                opacity *= current.Opacity;
+                current = current.GetVisualParent();
+            }
+
+            if (opacity >= 0.02 && tb.IsEffectivelyVisible)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
