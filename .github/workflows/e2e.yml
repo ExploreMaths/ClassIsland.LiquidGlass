@@ -175,26 +175,26 @@ jobs:
           Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
           Copy-Item ci/data/Config/ComponentLayouts/Default.json out/his-ComponentLayout.json -Force
 
-      # 高对比竖条纹壁纸：折射位移在条纹边界上肉眼可查（测「反射假/边缘色带」）
-      - name: Draw striped wallpaper and set it
+      # 等宽字体基础字符铺满整屏：字形有笔直的竖/横笔画，折射位移在笔画上肉眼可查，
+      # 色散在黑白边界上会直接显成红/蓝细边
+      - name: Draw monospace glyph wallpaper and set it
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Drawing
-          $w, $h = 1024, 768
+          $w, $h = 1920, 1080
           $bmp = New-Object System.Drawing.Bitmap $w, $h
           $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $colors = @([System.Drawing.Color]::FromArgb(230,30,30), [System.Drawing.Color]::FromArgb(30,200,30),
-                      [System.Drawing.Color]::FromArgb(40,80,255), [System.Drawing.Color]::FromArgb(250,230,20),
-                      [System.Drawing.Color]::FromArgb(20,220,220), [System.Drawing.Color]::FromArgb(230,30,200))
-          $stripe = 48
-          for ($x = 0; $x -lt $w; $x += $stripe) {
-              $c = $colors[($x / $stripe) % $colors.Count]
-              $g.FillRectangle((New-Object System.Drawing.SolidBrush $c), $x, 0, $stripe, $h)
+          $g.Clear([System.Drawing.Color]::White)
+          $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+          $font = New-Object System.Drawing.Font('Consolas', 18, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+          $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz+-*/=<>'
+          $line = ($chars * 4)
+          for ($y = 0; $y -lt $h; $y += 22) {
+              $g.DrawString($line, $font, [System.Drawing.Brushes]::Black, 0, $y)
           }
-          $g.FillRectangle([System.Drawing.Brushes]::Black, 0, ($h*0.62), $w, 40)
-          $g.FillRectangle([System.Drawing.Brushes]::White, 0, ($h*0.82), $w, 40)
+          $g.Dispose(); $font.Dispose()
           $bmp.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          $g.Dispose(); $bmp.Dispose()
+          $bmp.Dispose()
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
