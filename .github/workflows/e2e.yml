@@ -72,6 +72,53 @@ jobs:
           [Win32.FontBroadcast]::SendMessage([IntPtr]0xffff, 0x001D, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null
           Get-ChildItem $dst -Filter 'STZHONGS*' | Select-Object Name, Length
 
+      # 跑在 1024×768 的虚拟屏上时，岛（1156 设备像素宽）会被裁掉一截，截图不好看。
+      # 先把分辨率拉高；有 Set-DisplayResolution 就用，没有再走 ChangeDisplaySettings。
+      - name: Set display 1920x1080
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $ok = $false
+          try {
+            Set-DisplayResolution -Width 1920 -Height 1080 -Force
+            Write-Host "Set-DisplayResolution ok"
+            $ok = $true
+          } catch {
+            Write-Host "Set-DisplayResolution 不可用：$($_.Exception.Message)"
+          }
+          if (-not $ok) {
+            $code = @(
+              'using System;',
+              'using System.Runtime.InteropServices;',
+              '[StructLayout(LayoutKind.Sequential, CharSet=CharSet.Ansi)]',
+              'public struct DEVMODE {',
+              '  [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmDeviceName;',
+              '  public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;',
+              '  public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;',
+              '  public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex; public short dmYResolution;',
+              '  public short dmTTOption; public short dmCollate;',
+              '  [MarshalAs(UnmanagedType.ByValTStr, SizeConst=32)] public string dmFormName;',
+              '  public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;',
+              '  public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent;',
+              '  public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2;',
+              '  public int dmPanningWidth; public int dmPanningHeight;',
+              '}',
+              'public class Disp {',
+              '  [DllImport("user32.dll", CharSet=CharSet.Ansi)] public static extern int EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);',
+              '  [DllImport("user32.dll")] public static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);',
+              '}'
+            ) -join [Environment]::NewLine
+            Add-Type -TypeDefinition $code
+            $dm = New-Object DEVMODE
+            [void][Disp]::EnumDisplaySettings($null, -1, [ref]$dm)
+            $dm.dmPelsWidth = 1920
+            $dm.dmPelsHeight = 1080
+            $dm.dmFields = 0x80000 -bor 0x100000
+            $r = [Disp]::ChangeDisplaySettings([ref]$dm, 0)
+            Write-Host "ChangeDisplaySettings -> $r"
+          }
+          Get-CimInstance Win32_VideoController | Select-Object CurrentHorizontalResolution, CurrentVerticalResolution | Format-Table
+
       - name: Clone ClassIsland SDK (sibling checkout required by csproj)
         shell: pwsh
         run: |
