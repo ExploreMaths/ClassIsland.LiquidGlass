@@ -439,7 +439,8 @@ public sealed class LiquidGlassSurface : Control
 
             ApplyPendingForegroundIfPresented();
             SyncTextForeground();
-            SetTickInterval(false, idle: true);
+            // 有挂起的文字反色时要逐帧盯 Present 回执，不能退到 250ms 的巡检节奏
+            SetTickInterval(false, idle: _pendingGray < 0);
             return;
         }
 
@@ -1269,7 +1270,7 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>
     /// 挂起的文字反色：等带新参数的玻璃帧真正上屏后再落地。
-    /// 超时 150ms 兜底（抓帧一直落空时也不能让文字永远不变）。
+    /// 超时 50ms（≈3 帧）兜底：循环真卡住时也不能让文字永远不变。
     /// </summary>
     private void ApplyPendingForegroundIfPresented()
     {
@@ -1281,7 +1282,7 @@ public sealed class LiquidGlassSurface : Control
         var waited = (DateTime.UtcNow - _pendingSince).TotalMilliseconds;
         if (_backdrop != null && _pendingAckVersion > 0 &&
             _backdrop.PresentedVersion < _pendingAckVersion &&
-            waited < 150)
+            waited < 50)
         {
             return;
         }
