@@ -960,7 +960,7 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var lum = sum / 64.0;
-                if (_lumLogged < 60)
+                if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
                 {
                     Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
                 }
