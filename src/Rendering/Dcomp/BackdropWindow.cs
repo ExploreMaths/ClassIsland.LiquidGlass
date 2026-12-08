@@ -891,6 +891,7 @@ internal sealed class BackdropWindow : IDisposable
 
     private bool _settingsAdaptive;
     private long _lastLumAt;
+    private int _lumLogged;
 
     private unsafe void SampleLuminance(Rectangle rect, BackdropStyle p)
     {
@@ -954,7 +955,13 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
-                Luminance?.Invoke(sum / 64.0);
+                var lum = sum / 64.0;
+                if (_lumLogged < 5 || _lumLogged % 40 == 0)
+                {
+                    Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
+                }
+                _lumLogged++;
+                Luminance?.Invoke(lum);
             }
             finally
             {
