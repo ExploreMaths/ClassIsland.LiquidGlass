@@ -698,11 +698,20 @@ public sealed class LiquidGlassSurface : Control
         var radius = ReadAppSetting<double>("RadiusX", 8);
         var separated = ReadAppSetting("IsIslandSeperated", false);
 
+        var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1";
         foreach (var container in items.GetRealizedContainers())
         {
             if (!container.IsEffectivelyVisible || container.Bounds.Width < 1 || container.Bounds.Height < 1)
             {
                 continue;
+            }
+
+            if (dumpGeom)
+            {
+                var cm = container.TransformToVisual(this);
+                var cr = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
+                    .TransformToAABB(cm ?? default);
+                Diagnostics.Log($"[GEOM] 行容器 {container.GetType().Name} 局部=({container.Bounds.X:F1},{container.Bounds.Y:F1}) {container.Bounds.Width:F1}×{container.Bounds.Height:F1} 控件内=({cr.X:F1},{cr.Y:F1}) {cr.Width:F1}×{cr.Height:F1}");
             }
 
             var matrix = container.TransformToVisual(this);
@@ -723,6 +732,13 @@ public sealed class LiquidGlassSurface : Control
                 }
 
                 anyLineBorder = true;
+                if (dumpGeom)
+                {
+                    var bm = border.TransformToVisual(this);
+                    var br = new Rect(0, 0, border.Bounds.Width, border.Bounds.Height)
+                        .TransformToAABB(bm ?? default);
+                    Diagnostics.Log($"[GEOM]   行底边框 局部=({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 可见={IsRowVisible(border)} 背景={border.Background}");
+                }
                 if (!border.IsEffectivelyVisible || border.Bounds.Width < 8 || border.Bounds.Height < 4)
                 {
                     continue;
@@ -1689,6 +1705,13 @@ public sealed class LiquidGlassSurface : Control
             }
 
             if (bands.Count == 0) return;
+
+            if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
+            {
+                var sb = new System.Text.StringBuilder();
+                foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height}；");
+                Diagnostics.Log($"[GEOM] 控件=({Bounds.Width:F0}×{Bounds.Height:F0}) pxI={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 玻璃带={sb.ToString().TrimEnd('；')}");
+            }
 
             _backdrop!.Update(pxI, bands, new BackdropStyle(
                 CornerRadius: rects[0].Radius * scale,

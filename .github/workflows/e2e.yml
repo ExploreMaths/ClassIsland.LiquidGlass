@@ -223,6 +223,7 @@ jobs:
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
+          $env:LG_DUMP_GEOM = '1'
           # 旧路径烘焙图层也导出，与 DComp 交换链导出图同尺寸同坐标，可逐像素比
           $env:LG_LEGACY_DUMP = '1'
           $env:LG_DUMP_DIR = "$env:LOCALAPPDATA\ClassIsland"
