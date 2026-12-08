@@ -498,6 +498,7 @@ internal sealed class BackdropWindow : IDisposable
                             _rawDumped++;
                         }
                         Draw(rect, bands, p);
+                        if (_record) TryRecordBackground(tex);
                         gotFrame = true;
                     }
                     finally
@@ -516,6 +517,7 @@ internal sealed class BackdropWindow : IDisposable
                     DumpBackBuffer(rect);
                     if (_clockAlign) WaitCompositorClock(8);
                     _swapChain!.Present(0, PresentFlags.None);
+                    if (_record && _recordBgPending) TryRecordGlass(rect);
                     sincePresent.Restart();
 
                     // [LG-LAT] 桌面变化抵达 → 玻璃帧提交的真实耗时（不含 DWM 合成与扫描输出）
@@ -567,6 +569,143 @@ internal sealed class BackdropWindow : IDisposable
     private int _rawDumped;
 
     /// <summary>调试：把 DD 原始帧整屏存下来，用来区分「帧里就有残影」还是「我们自己画错了」。</summary>
+    /// <summary>录制：背景帧（DD 拿到的是「没有玻璃」的桌面），与玻璃帧同一序号。</summary>
+    private unsafe void TryRecordBackground(ID3D11Texture2D tex)
+    {
+        try
+        {
+            var now = Environment.TickCount64;
+            if (_recordStartAt < 0) _recordStartAt = now;
+            if (now - _recordStartAt < 2500) return;                    // 等界面稳定
+            if (_recordMax > 0 && _recordIndex >= _recordMax) return;
+            if (now - _recordLastAt < _recordInterval) return;
+
+            var desc = tex.Description;
+            using var staging = _device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = desc.Width,
+                Height = desc.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = desc.Format,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read,
+                BindFlags = BindFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+            _context.CopyResource(staging, tex);
+            var mapped = _context.Map(staging, 0, MapMode.Read);
+            try
+            {
+                using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, (int)desc.Height,
+                    SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
+                var dst = (byte*)bmp.GetPixels().ToPointer();
+                for (var y = 0; y < desc.Height; y++)
+                {
+                    var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                    Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, desc.Width * 4);
+                }
+
+                var dir = string.IsNullOrEmpty(_recordDir) ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : _recordDir;
+                Directory.CreateDirectory(dir);
+                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 92);
+                using var fs = File.Create(Path.Combine(dir, $"b_{_recordIndex:D4}.jpg"));
+                data.SaveTo(fs);
+            }
+            finally
+            {
+                _context.Unmap(staging, 0);
+            }
+
+            _recordLastAt = now;
+            _recordPendingIndex = _recordIndex;
+            _recordBgPending = true;
+            _recordFrameMeta = new int[] { _rect.X, _rect.Y, _rect.Width, _rect.Height };
+            if (_recordIndex == 0)
+            {
+                Diagnostics.Log($"[REC] 开始录制 玻璃窗口=({_rect.X},{_rect.Y}) {_rect.Width}×{_rect.Height} 背景={desc.Width}×{desc.Height}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[REC] 背景帧失败：" + ex.Message);
+            _record = false;
+        }
+    }
+
+    private int[] _recordFrameMeta = Array.Empty<int>();
+    private readonly List<int[]> _recordMeta = new();
+
+    /// <summary>录制：玻璃帧（交换链本身），合成视频时贴回背景帧上。</summary>
+    private unsafe void TryRecordGlass(Rectangle rect)
+    {
+        try
+        {
+            using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
+            using var staging = _device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = (uint)rect.Width,
+                Height = (uint)rect.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read,
+                BindFlags = BindFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+            _context.CopyResource(staging, backBuffer);
+            var mapped = _context.Map(staging, 0, MapMode.Read);
+            try
+            {
+                using var bmp = new SkiaSharp.SKBitmap(rect.Width, rect.Height,
+                    SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                var dst = (byte*)bmp.GetPixels().ToPointer();
+                for (var y = 0; y < rect.Height; y++)
+                {
+                    var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                    Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, rect.Width * 4);
+                }
+
+                var dir = string.IsNullOrEmpty(_recordDir) ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : _recordDir;
+                Directory.CreateDirectory(dir);
+                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);   // 保留 alpha，合成时按预乘叠上去
+                using var fs = File.Create(Path.Combine(dir, $"g_{_recordPendingIndex:D4}.png"));
+                data.SaveTo(fs);
+            }
+            finally
+            {
+                _context.Unmap(staging, 0);
+            }
+
+            _recordMeta.Add((int[])_recordFrameMeta.Clone());
+            using (var fs = File.Create(Path.Combine(
+                       string.IsNullOrEmpty(_recordDir) ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : _recordDir,
+                       "meta.csv")))
+            using (var sw = new StreamWriter(fs))
+            {
+                foreach (var m in _recordMeta)
+                {
+                    sw.WriteLine($"{m[0]},{m[1]},{m[2]},{m[3]}");
+                }
+            }
+
+            _recordBgPending = false;
+            _recordIndex++;
+            if (_recordIndex % 20 == 0) Diagnostics.Log($"[REC] 已录 {_recordIndex} 帧");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[REC] 玻璃帧失败：" + ex.Message);
+            _recordBgPending = false;
+            _record = false;
+        }
+    }
+
     private unsafe void DumpRawScreen(ID3D11Texture2D tex, string fileName = "liquidglass-dcomp-raw.png")
     {
         try
@@ -618,6 +757,19 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private readonly bool _dumpAlpha = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP_ALPHA") == "1";
+
+    // ── 录制：把「屏幕上看到的画面」按帧存下来（背景来自 DD，玻璃来自交换链），
+    // 离线再合成成视频。玻璃窗口本身被排除在捕获外，单靠录屏永远拍不到它。
+    private bool _record = Environment.GetEnvironmentVariable("LG_RECORD") == "1";
+    private readonly string _recordDir = Environment.GetEnvironmentVariable("LG_RECORD_DIR") ?? "";
+    private readonly int _recordMax = int.TryParse(Environment.GetEnvironmentVariable("LG_RECORD_MAX"), out var rm) ? rm : 0;
+    private readonly int _recordInterval = Math.Max(8,
+        int.TryParse(Environment.GetEnvironmentVariable("LG_RECORD_INTERVAL"), out var ri) ? ri : 16);
+    private int _recordIndex;
+    private long _recordStartAt = -1;
+    private long _recordLastAt;
+    private bool _recordBgPending;
+    private int _recordPendingIndex;
 
     private unsafe void DumpBackBuffer(Rectangle rect)
     {

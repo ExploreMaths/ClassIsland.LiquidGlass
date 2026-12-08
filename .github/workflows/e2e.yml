@@ -31,6 +31,10 @@ on:
         description: '截图保持秒数（解除排除并冻结玻璃，截图能看到玻璃+文字）'
         type: string
         default: '0'
+      record:
+        description: '录制滑窗视频（1=开）：玻璃帧来自交换链、背景帧来自 DD，离线合成'
+        type: string
+        default: '0'
   push:
     tags:
       - 'v*'
@@ -243,6 +247,21 @@ jobs:
           }
           Start-Sleep -Milliseconds 800
 
+          $outPath = (Resolve-Path "out").Path
+          $doRecord = '${{ github.event.inputs.record }}' -eq '1'
+          $moverProc = $null
+          if ($doRecord) {
+            $env:LG_RECORD = '1'
+            $env:LG_RECORD_DIR = (Join-Path $outPath 'rec')
+            $env:LG_RECORD_MAX = '120'
+            $env:LG_RECORD_INTERVAL = '16'
+            Remove-Item $env:LG_RECORD_DIR -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force $env:LG_RECORD_DIR | Out-Null
+            $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/mover.ps1").Path) -PassThru -WindowStyle Hidden
+            Write-Host "滑窗进程 pid=$($moverProc.Id)"
+            Start-Sleep -Milliseconds 600
+          }
+
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
@@ -293,6 +312,14 @@ jobs:
           Start-Sleep 1; RaiseCiWindow; Shot "shot-m4-restore-fast.png"
           Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
           if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
+          if ($moverProc) {
+            Stop-Process -Id $moverProc.Id -Force -ErrorAction SilentlyContinue
+            Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq '' } | Out-Null
+          }
+          if ($doRecord) {
+            $n = (Get-ChildItem "$outPath/rec" -Filter 'g_*.png' -ErrorAction SilentlyContinue).Count
+            Write-Host "录制帧数 g=$n"
+          }
 
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
