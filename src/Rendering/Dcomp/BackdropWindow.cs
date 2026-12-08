@@ -395,6 +395,9 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>已经通过 Present 上屏的参数版本（单调不减）。</summary>
     public int PresentedVersion => _presentedVersion;
 
+    /// <summary>每 Present 一帧就在循环线程上回调一次（参数版本号）。UI 线程据此立刻放行文字反色。</summary>
+    public event Action<int>? Presented;
+
     /// <summary>提交一次参数，返回本次提交的参数版本号（供 UI 线程做同帧门控）。</summary>
     public int Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters)
     {
@@ -535,6 +538,7 @@ internal sealed class BackdropWindow : IDisposable
                     _swapChain!.Present(0, PresentFlags.None);
                     // 这一帧是用 version 号那套参数画的，上屏后 UI 线程才允许把文字翻过来
                     if (version > _presentedVersion) _presentedVersion = version;
+                    Presented?.Invoke(version);
                     if (_record && _recordBgPending) TryRecordGlass(rect);
                     sincePresent.Restart();
 

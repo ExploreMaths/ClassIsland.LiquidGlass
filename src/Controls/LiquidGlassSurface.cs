@@ -648,12 +648,15 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        // 有挂起的文字反色时按 8ms 跑，等 Present 回执的窗口越短越好
         // idle：没有可见行时的低频巡检，只用来等行重新出现
-        var want = idle
-            ? 250.0
-            : animating
-                ? 16.0
-                : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
+        var want = _pendingGray >= 0
+            ? 8.0
+            : idle
+                ? 250.0
+                : animating
+                    ? 16.0
+                    : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
         if (Math.Abs(_timer.Interval.TotalMilliseconds - want) > 1)
         {
             _timer.Interval = TimeSpan.FromMilliseconds(want);
@@ -1761,6 +1764,14 @@ public sealed class LiquidGlassSurface : Control
                 {
                     _luminanceTarget = (float)v;
                     _luminanceMeasured = true;
+                };
+                // 上屏回执一到就把挂起的文字反色丢回 UI 线程，不再等下一个 16ms tick
+                _backdrop.Presented += v =>
+                {
+                    if (_pendingGray >= 0 && _pendingAckVersion > 0 && v >= _pendingAckVersion)
+                    {
+                        Avalonia.Threading.Dispatcher.UIThread.Post(ApplyPendingForegroundIfPresented);
+                    }
                 };
                 Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
             }
