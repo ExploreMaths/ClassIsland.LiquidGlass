@@ -59,6 +59,7 @@ internal sealed class BackdropWindow : IDisposable
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_NOOWNERZORDER = 0x0200;
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
+    private const uint WDA_NONE = 0x00000000;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WNDCLASSEX
@@ -207,6 +208,13 @@ internal sealed class BackdropWindow : IDisposable
     private GlassLayer[] _bands = Array.Empty<GlassLayer>();
     private bool _dirty = true;
     private volatile bool _stop;
+
+    // 截图保持：跑满 LG_DCOMP_HOLD 秒后解除捕获排除并冻结画面。
+    // 冻结是为了让系统截图能同时看到「玻璃 + 岛自己的文字」——
+    // 不冻结的话，解除排除的瞬间 DD 就会把岛抓进玻璃，出现重影。
+    private readonly double _holdSeconds = ParseHoldSeconds();
+    private volatile bool _hold;
+    private readonly Stopwatch _loopClock = Stopwatch.StartNew();
 
     private BackdropWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
         IDCompositionDevice dcomp, IDCompositionTarget target, IDCompositionVisual visual,
@@ -421,6 +429,16 @@ internal sealed class BackdropWindow : IDisposable
         var sincePresent = Stopwatch.StartNew();
         while (!_stop)
         {
+            if (_holdSeconds > 0 && !_hold && _loopClock.Elapsed.TotalSeconds >= _holdSeconds)
+            {
+                _hold = true;
+                var released = ReleaseCaptureExclusion();
+                Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
+            }
+
+            // 保持阶段不再抓帧、不再提交：屏幕上留着最后一帧玻璃，截图就能拍到「玻璃 + 文字」。
+            if (_hold) { _wake.Wait(20); continue; }
+
             Rectangle rect;
             BackdropStyle p;
             GlassLayer[] bands;
@@ -825,10 +843,33 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>帧循环是否已因致命原因（捕获排除失败等）停止；宿主据此回落旧路径。</summary>
     public bool HasStopped => _stop;
 
+    private static double ParseHoldSeconds()
+    {
+        var raw = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD");
+        return raw != null && double.TryParse(raw, out var v) && v > 0 ? v : 0;
+    }
+
+    /// <summary>解除本进程全部窗口的捕获排除（截图保持阶段用）。</summary>
+    private static int ReleaseCaptureExclusion()
+    {
+        var pid = GetCurrentProcessId();
+        var count = 0;
+        EnumChildWindows(GetDesktopWindow(), (hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var owner);
+            if (owner != pid || !IsExcluded(hwnd)) return true;
+            if (SetWindowDisplayAffinity(hwnd, WDA_NONE)) count++;
+            return true;
+        }, IntPtr.Zero);
+        return count;
+    }
+
     private void EnsureCaptureExclusion()
     {
         // 调试档（LG_DCOMP_NO_EXCLUDE=1）要能被系统截图看见，此时不排除。
         if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
+        // 截图保持阶段已经主动解除排除，不能再重新加上去。
+        if (_hold) return;
         if (Environment.TickCount64 - _lastExcludeCheck < 150) return;
         _lastExcludeCheck = Environment.TickCount64;
 
