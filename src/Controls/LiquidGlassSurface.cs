@@ -93,6 +93,13 @@ public sealed class LiquidGlassSurface : Control
     private float _luminanceCurrent = 0.5f;
     private bool _luminanceMeasured;
 
+    // 文字反色的「同帧门控」：亮度算出要翻档时先挂起，等 DComp 循环把带新参数的那一帧
+    // Present 上屏（PresentedVersion ≥ 提交时的参数版本）之后，才在同一个 UI tick 里改文字，
+    // 这样眼睛看到的是「这一帧玻璃的明暗」和「这一帧文字的颜色」同时变。
+    private double _pendingGray = -1;
+    private int _pendingAckVersion;
+    private DateTime _pendingSince;
+
     // 主界面里有少数文本把颜色写成了本地值（例如「无作业日」和课表汇总），
     // 宿主切换前景色时不会带着它们走，这里单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
@@ -423,7 +430,15 @@ public sealed class LiquidGlassSurface : Control
                 StepAdaptiveBackground(dt);
             }
 
-            ForwardToBackdrop(rects);
+            var ver = ForwardToBackdrop(rects);
+            // 新参数已经提交进循环：把版本号记到挂起的文字反色上，等它上屏再翻
+            if (_pendingGray >= 0 && _pendingAckVersion <= 0 && ver > 0)
+            {
+                _pendingAckVersion = ver;
+            }
+
+            ApplyPendingForegroundIfPresented();
+            SyncTextForeground();
             SetTickInterval(false, idle: true);
             return;
         }
@@ -519,6 +534,7 @@ public sealed class LiquidGlassSurface : Control
         SyncNotificationForeground();
         StepAdaptiveForeground(dt);
         StepAdaptiveBackground(dt);
+        ApplyPendingForegroundIfPresented();
 
         if (geometryChanged || wobbling)
         {
@@ -1203,8 +1219,32 @@ public sealed class LiquidGlassSurface : Control
 
         if (Math.Abs(level - _appliedGray) < 0.001)
         {
+            // 已经是对的档位：撤销没落地的挂起
+            _pendingGray = -1;
+            _pendingAckVersion = 0;
             return;
         }
+
+        // 旧抓屏烘焙路径没有 DComp 交换链可等，直接落地；DComp 路径挂起到 ack 再翻
+        if (_backdrop == null)
+        {
+            ApplyForegroundLevel(level);
+            return;
+        }
+
+        if (Math.Abs(_pendingGray - level) > 0.001)
+        {
+            _pendingGray = level;
+            _pendingAckVersion = 0;     // ForwardToBackdrop 提交后填真实版本号
+            _pendingSince = DateTime.UtcNow;
+        }
+    }
+
+    /// <summary>把文字真正翻到某一档（写宿主前景色 + 记录档位，SyncTextForeground 随之重刷）。</summary>
+    private void ApplyForegroundLevel(double level)
+    {
+        _pendingGray = -1;
+        _pendingAckVersion = 0;
 
         var v = (byte)Math.Round(level * 255);
         try
@@ -1225,6 +1265,34 @@ public sealed class LiquidGlassSurface : Control
         {
             // 宿主设置拿不到就算了，不影响玻璃本身
         }
+    }
+
+    /// <summary>
+    /// 挂起的文字反色：等带新参数的玻璃帧真正上屏后再落地。
+    /// 超时 150ms 兜底（抓帧一直落空时也不能让文字永远不变）。
+    /// </summary>
+    private void ApplyPendingForegroundIfPresented()
+    {
+        if (_pendingGray < 0)
+        {
+            return;
+        }
+
+        var waited = (DateTime.UtcNow - _pendingSince).TotalMilliseconds;
+        if (_backdrop != null && _pendingAckVersion > 0 &&
+            _backdrop.PresentedVersion < _pendingAckVersion &&
+            waited < 150)
+        {
+            return;
+        }
+
+        if (_backdrop != null)
+        {
+            Diagnostics.Log($"[SYNC] 文字反色→{(_pendingGray >= 0.5 ? "白" : "黑")} " +
+                            $"挂起 {waited:F0}ms 玻璃版本 v={_pendingAckVersion} 已上屏={_backdrop.PresentedVersion}");
+        }
+
+        ApplyForegroundLevel(_pendingGray);
     }
 
     /// <summary>
@@ -1694,13 +1762,13 @@ public sealed class LiquidGlassSurface : Control
     /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds），
     /// 不能用 PointToScreen，它的缩放链在岛窗口上是错的。
     /// </summary>
-    private void ForwardToBackdrop(List<GlassRect> rects)
+    private int ForwardToBackdrop(List<GlassRect> rects)
     {
         try
         {
             if (!TryGetScreenRect(out var px))
             {
-                return;
+                return 0;
             }
 
             var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
@@ -1723,7 +1791,7 @@ public sealed class LiquidGlassSurface : Control
                     r.Opacity));
             }
 
-            if (bands.Count == 0) return;
+            if (bands.Count == 0) return 0;
 
             if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
             {
@@ -1732,7 +1800,7 @@ public sealed class LiquidGlassSurface : Control
                 Diagnostics.Log($"[GEOM] 控件=({Bounds.Width:F0}×{Bounds.Height:F0}) pxI={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 玻璃带={sb.ToString().TrimEnd('；')}");
             }
 
-            _backdrop!.Update(pxI, bands, new BackdropStyle(
+            return _backdrop!.Update(pxI, bands, new BackdropStyle(
                 CornerRadius: rects[0].Radius * scale,
                 RefractionHeight: style.RefractionHeight * scale,
                 RefractionAmount: style.RefractionAmount * scale,
@@ -1753,6 +1821,8 @@ public sealed class LiquidGlassSurface : Control
         {
             Diagnostics.Log("[DComp] 转发参数失败：" + ex.Message);
         }
+
+        return 0;
     }
 
     private bool TryGetScreenRect(out Avalonia.Rect rect)

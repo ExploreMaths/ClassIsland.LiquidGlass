@@ -210,6 +210,11 @@ internal sealed class BackdropWindow : IDisposable
     private bool _dirty = true;
     private volatile bool _stop;
 
+    // 参数版本 / 已上屏版本：Update 每次改参数就自增，Present 成功后把「这一帧用的版本」
+    // 回写到 PresentedVersion，UI 线程据此把文字反色卡在同一帧上屏（严格同帧）。
+    private int _paramVersion;
+    private volatile int _presentedVersion;
+
     // 截图保持：跑满 LG_DCOMP_HOLD 秒后解除捕获排除并冻结画面。
     // 冻结是为了让系统截图能同时看到「玻璃 + 岛自己的文字」——
     // 不冻结的话，解除排除的瞬间 DD 就会把岛抓进玻璃，出现重影。
@@ -387,13 +392,18 @@ internal sealed class BackdropWindow : IDisposable
     public event Action<double>? Luminance;
 
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
-    public void Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters)
+    /// <summary>已经通过 Present 上屏的参数版本（单调不减）。</summary>
+    public int PresentedVersion => _presentedVersion;
+
+    /// <summary>提交一次参数，返回本次提交的参数版本号（供 UI 线程做同帧门控）。</summary>
+    public int Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters)
     {
         if (_paramsLogged++ == 0)
         {
             Diagnostics.Log($"[DComp] 参数 r={parameters.CornerRadius:F1} 折射高={parameters.RefractionHeight:F1} 折射量={parameters.RefractionAmount:F1} 模糊={parameters.BlurRadius:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.ChromaticAberration} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
         }
 
+        int version;
         lock (_gate)
         {
             var bandsChanged = bands.Count != _bands.Length;
@@ -412,10 +422,14 @@ internal sealed class BackdropWindow : IDisposable
                 _bands = bands.Count > 8 ? bands.Take(8).ToArray() : bands.ToArray();
                 _dirty = true;
                 _shadowDirty = true;
+                _paramVersion++;
             }
+
+            version = _paramVersion;
         }
 
         _wake.Set();
+        return version;
     }
 
     /// <summary>等下一次合成器节拍；签名取自 dcomp.h：DWORD DCompositionWaitForCompositorClock(UINT, const HANDLE*, DWORD)。</summary>
@@ -452,6 +466,7 @@ internal sealed class BackdropWindow : IDisposable
             BackdropStyle p;
             GlassLayer[] bands;
             bool dirty;
+            int version;
             lock (_gate)
             {
                 rect = _rect;
@@ -459,6 +474,7 @@ internal sealed class BackdropWindow : IDisposable
                 bands = _bands;
                 dirty = _dirty;
                 _dirty = false;
+                version = _paramVersion;
             }
 
             try
@@ -517,6 +533,8 @@ internal sealed class BackdropWindow : IDisposable
                     DumpBackBuffer(rect);
                     if (_clockAlign) WaitCompositorClock(8);
                     _swapChain!.Present(0, PresentFlags.None);
+                    // 这一帧是用 version 号那套参数画的，上屏后 UI 线程才允许把文字翻过来
+                    if (version > _presentedVersion) _presentedVersion = version;
                     if (_record && _recordBgPending) TryRecordGlass(rect);
                     sincePresent.Restart();
 
