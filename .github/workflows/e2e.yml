@@ -27,6 +27,11 @@ on:
         type: choice
         options: ['on', 'off']
         default: 'on'
+      fakelum:
+        description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       flickmode:
         description: '运动背景模式：color=12 色高速循环，bw=黑白 2s 交替（验文字反色同帧）'
         type: choice
@@ -234,6 +239,7 @@ jobs:
           if ('${{ github.event.inputs.hold }}' -and '${{ github.event.inputs.hold }}' -ne '0') {
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'
           }
+          if ('${{ github.event.inputs.fakelum }}' -eq 'on') { $env:LG_FAKE_LUM_SWING = '1' }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
@@ -365,6 +371,7 @@ jobs:
           Get-Process -Name ClassIsland, notepad -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
 
+          if ('${{ github.event.inputs.fakelum }}' -eq 'on') { $env:LG_FAKE_LUM_SWING = '1' }
           $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_LEGACY_DUMP = '1'; $env:LG_DUMP_DIR = $dir
           Remove-Item "$dir\liquidglass-legacy.png", "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue
 

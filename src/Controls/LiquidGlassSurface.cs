@@ -1197,6 +1197,12 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        // 仅 E2E 用：合成亮度阶跃（0.08↔0.95，1.5s 一换），用来确定性地验证「文字反色同帧」
+        if (Environment.GetEnvironmentVariable("LG_FAKE_LUM_SWING") == "1" && _backdrop != null)
+        {
+            _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
+        }
+
         // 时间常数 0.3s ≈ 1 秒内完成 95%
         var before = _luminanceCurrent;
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
