@@ -434,6 +434,14 @@ internal sealed class BackdropWindow : IDisposable
                 _hold = true;
                 var released = ReleaseCaptureExclusion();
                 Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
+                // 解除排除后单独抓一帧整屏——DD 拿到的是合成后的桌面，
+                // 岛的文字（另一个窗口）和玻璃都会出现在这一帧里，正是用户眼睛看到的画面。
+                Thread.Sleep(250);
+                if (_capture.TryAcquire(out var holdTex, out _, 8) && holdTex != null)
+                {
+                    try { DumpRawScreen(holdTex, "liquidglass-dcomp-live.png"); }
+                    finally { _capture.Release(); holdTex.Dispose(); }
+                }
             }
 
             // 保持阶段不再抓帧、不再提交：屏幕上留着最后一帧玻璃，截图就能拍到「玻璃 + 文字」。
@@ -558,7 +566,7 @@ internal sealed class BackdropWindow : IDisposable
     private int _rawDumped;
 
     /// <summary>调试：把 DD 原始帧整屏存下来，用来区分「帧里就有残影」还是「我们自己画错了」。</summary>
-    private unsafe void DumpRawScreen(ID3D11Texture2D tex)
+    private unsafe void DumpRawScreen(ID3D11Texture2D tex, string fileName = "liquidglass-dcomp-raw.png")
     {
         try
         {
@@ -593,9 +601,9 @@ internal sealed class BackdropWindow : IDisposable
                 Directory.CreateDirectory(dir);
                 using var image = SkiaSharp.SKImage.FromBitmap(bmp);
                 using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
-                using var fs = File.Create(Path.Combine(dir, "liquidglass-dcomp-raw.png"));
+                using var fs = File.Create(Path.Combine(dir, fileName));
                 data.SaveTo(fs);
-                Diagnostics.Log("[DComp] 已导出 DD 原始帧");
+                Diagnostics.Log($"[DComp] 已导出 DD 原始帧：{fileName}");
             }
             finally
             {
