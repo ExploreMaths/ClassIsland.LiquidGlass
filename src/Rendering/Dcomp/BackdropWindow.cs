@@ -956,7 +956,7 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var lum = sum / 64.0;
-                if (_lumLogged < 5 || _lumLogged % 40 == 0)
+                if (_lumLogged < 60)
                 {
                     Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
                 }

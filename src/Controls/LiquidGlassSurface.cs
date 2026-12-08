@@ -1198,7 +1198,13 @@ public sealed class LiquidGlassSurface : Control
         }
 
         // 时间常数 0.3s ≈ 1 秒内完成 95%
+        var before = _luminanceCurrent;
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
+        if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
+            Math.Abs(_luminanceTarget - before) > 0.05)
+        {
+            Diagnostics.Log($"[SYNC] 亮度目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}（原 {before:F3}）");
+        }
 
         // 只取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：已经白字的，要到明显变亮才转黑；已经黑字的，要到明显变暗才转白。
