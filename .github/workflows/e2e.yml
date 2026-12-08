@@ -27,6 +27,15 @@ on:
         type: choice
         options: ['on', 'off']
         default: 'on'
+      opacity:
+        description: '强制行透明度 0~1（留空=按设置；诊断折射时填 1）'
+        type: string
+        default: ''
+      wallmode:
+        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线（验折射位移）'
+        type: choice
+        options: ['glyph', 'diag']
+        default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
         type: choice
@@ -203,6 +212,19 @@ jobs:
               $g.DrawString($line, $font, [System.Drawing.Brushes]::Black, 0, $y)
           }
           $g.Dispose(); $font.Dispose()
+          if ('${{ github.event.inputs.wallmode }}' -eq 'diag') {
+              $bmp2 = New-Object System.Drawing.Bitmap $w, $h
+              $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+              $g2.Clear([System.Drawing.Color]::White)
+              $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::Black), 6
+              # 45° 斜线：间距 56px，覆盖整屏；折射在边缘会把直线掰成弧线，肉眼与逐像素比对都能量到
+              for ($i = -$h; $i -lt ($w + $h); $i += 56) {
+                  $g2.DrawLine($pen, $i, 0, ($i + $h), $h)
+              }
+              $pen.Dispose(); $g2.Dispose()
+              $bmp.Dispose()
+              $bmp = $bmp2
+          }
           $bmp.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
           $bmp.Dispose()
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
@@ -240,6 +262,7 @@ jobs:
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'
           }
           if ('${{ github.event.inputs.fakelum }}' -eq 'on') { $env:LG_FAKE_LUM_SWING = '1' }
+          if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
@@ -372,6 +395,7 @@ jobs:
           Start-Sleep 2
 
           if ('${{ github.event.inputs.fakelum }}' -eq 'on') { $env:LG_FAKE_LUM_SWING = '1' }
+          if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_LEGACY_DUMP = '1'; $env:LG_DUMP_DIR = $dir
           Remove-Item "$dir\liquidglass-legacy.png", "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue
 

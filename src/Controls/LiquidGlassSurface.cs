@@ -1810,6 +1810,10 @@ public sealed class LiquidGlassSurface : Control
 
             // 控件本身比玻璃带大：上游给玻璃留了 32 DIP 的投影边距，
             // 真正要画的只是每条玻璃带（rects 的坐标是控件局部、DIP）。
+            // 仅供 E2E 诊断：把行透明度强制成某个值，用来把「折射后的画面」从 50% 混叠里摘出来
+            var forceAlpha = float.TryParse(Environment.GetEnvironmentVariable("LG_FORCE_ALPHA"), out var fa)
+                ? Math.Clamp(fa, 0f, 1f)
+                : (float?)null;
             var bands = new List<GlassLayer>(rects.Count);
             foreach (var r in rects)
             {
@@ -1819,7 +1823,7 @@ public sealed class LiquidGlassSurface : Control
                         (int)Math.Round(r.X * scale), (int)Math.Round(r.Y * scale),
                         (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
                     r.Radius * scale,
-                    r.Opacity));
+                    forceAlpha ?? r.Opacity));
             }
 
             if (bands.Count == 0) return 0;
