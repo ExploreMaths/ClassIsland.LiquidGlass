@@ -166,6 +166,11 @@ jobs:
           Copy-Item ci/hisdata/* ci/data/ -Recurse -Force
           New-Item -ItemType Directory -Force "ci/data/Config/Plugins/classisland.liquidglass" | Out-Null
           Copy-Item ci-seed/GlassSettings.json "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json" -Force
+          # 用户配置里「鼠标移入淡出」是关的，这里打开，才能验证玻璃是否跟着主界面一起淡
+          $sp = "ci/data/Settings.json"
+          $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
+          $sj.IsMouseInFadingEnabled = $true
+          $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
           Copy-Item ci/data/Config/ComponentLayouts/Default.json out/his-ComponentLayout.json -Force
