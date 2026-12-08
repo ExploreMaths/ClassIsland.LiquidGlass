@@ -63,6 +63,11 @@ jobs:
           $rename = "import sys; from fontTools.ttLib import TTFont; f=TTFont(sys.argv[1]); [setattr(r,'string',('华文中宋' if r.nameID in (1,4,16) else sys.argv[3])) for r in f['name'].names if r.nameID in (1,2,4,16,17)]; f.save(sys.argv[2])"
           python -c $rename (Join-Path $tmp 'NotoSerifCJKsc-Regular.otf') (Join-Path $dst 'STZHONGS.otf') 'Regular'
           python -c $rename (Join-Path $tmp 'NotoSerifCJKsc-Bold.otf') (Join-Path $dst 'STZHONGSBD.otf') 'Bold'
+          # 光把文件丢进 Fonts 目录 + AddFontResource 只对 GDI 生效；
+          # Avalonia/Skia 走 DirectWrite，必须写字体注册表项才能被枚举到。
+          $reg = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts'
+          New-ItemProperty -Path $reg -Name '华文中宋 (TrueType)' -Value 'STZHONGS.otf' -PropertyType String -Force | Out-Null
+          New-ItemProperty -Path $reg -Name '华文中宋 Bold (TrueType)' -Value 'STZHONGSBD.otf' -PropertyType String -Force | Out-Null
           Add-Type -Name Gdi32Font -Namespace Win32 -MemberDefinition '[DllImport("gdi32.dll", CharSet=CharSet.Unicode)] public static extern int AddFontResource(string lpFileName);'
           foreach ($f in @('STZHONGS.otf', 'STZHONGSBD.otf')) {
             $n = [Win32.Gdi32Font]::AddFontResource((Join-Path $dst $f))
