@@ -207,10 +207,9 @@ internal sealed class GlassRenderer : IDisposable
 #endif
 
             // 上游全部用法里折射量都不超过短边一半（按钮 24/48、底栏 24/64、放大镜 24/96），
-            // 严格对齐上游：折射量不设上限，原样代入着色器。此前把折射量夹到短边一半，
-            // 是在折射方向取成负号的前提下用来压 Bug6「内容右偏」的；方向既已按上游恢复
-            // 正向，夹取就失去依据，保留只会让矮行（40 DIP 行配 24 DIP 折射量）的圆角
-            // 鼓起幅度小于上游。与 LegacyGlassRenderer.DrawRefraction 同一套取值。
+            // 严格对齐上游：折射量不设上限，原样取负代入着色器（符号见下方 uniforms）。
+            // 上游全部用法里折射量都不超过短边一半（按钮 24/48、底栏 24/64、放大镜 24/96），
+            // 与 LegacyGlassRenderer.DrawRefraction 同一套取值。
             var refractionHeight = style.RefractionHeight;
             var refractionAmount = style.RefractionAmount;
 
@@ -221,10 +220,11 @@ internal sealed class GlassRenderer : IDisposable
                 (float)rect.Radius, (float)rect.Radius, (float)rect.Radius, (float)rect.Radius
             };
             uniforms["refractionHeight"] = new[] { (float)refractionHeight };
-            // 上游 refractionAmount 直接代入 coord + d*grad：位移把玻璃边缘之外的画面拉进来，
-            // 边角因此呈现「向外鼓起」。此前为了掩盖 Bug6 的内容偏移改成取负（向内取样），
-            // 结果边角出现一道反向凹弧（用户反馈「角不对」），现按上游恢复正向。
-            uniforms["refractionAmount"] = new[] { (float)refractionAmount };
+            // 逐字符对齐上游 effects/Lens.kt：
+            //   setFloatUniform("refractionAmount", -refractionAmount)
+            // 着色器里 refractedCoord = coord + d*grad（grad 指向形状外），负数即向形状内部取样，
+            // 边角呈放大镜状、采样不会出界。传正号是向外取样，边沿会去吃形状外的内容。
+            uniforms["refractionAmount"] = new[] { -(float)refractionAmount };
             uniforms["depthEffect"] = new[] { style.DepthEffect ? 1f : 0f };
             uniforms["chromaticAberration"] = new[] { style.ChromaticAberration ? 1f : 0f };
             // 晃动在两条路径里都由几何形变承担（ApplyWobble 改 rects），着色器水波是

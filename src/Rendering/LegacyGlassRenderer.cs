@@ -432,8 +432,7 @@ internal sealed class LegacyGlassRenderer : IDisposable
             return;
         }
 
-        // 严格对齐上游：折射量不设上限，原样代入。夹到短边一半是折射方向取负时用来
-        // 压 Bug6「内容右偏」的补丁，方向既已按上游恢复正向，夹取不再需要。
+        // 严格对齐上游：折射量不设上限，符号取负（与 Lens.kt 相同），见下方 GetDisplacement。
         // 与 GlassRenderer.DrawSingle 的 SkSL 路径同一套取值。
         var refractionHeight = style.RefractionHeight;
         var refractionAmount = style.RefractionAmount;
@@ -513,10 +512,10 @@ internal sealed class LegacyGlassRenderer : IDisposable
         foreach (var (factor, kr, kg, kb) in taps)
         {
             // 位移图偏移量即采样点偏移（Skia DisplacementMap 约定：dst = src(x+dx, y+dy)），
-            // 直接传正的 refractionAmount 才与上游 coord + d*grad 一致——把边缘之外的画面
-            // 拉进玻璃，边角向外鼓起。取负会变成向内取样，边角出现反向凹弧。
+            // 与上游 Lens.kt 一致要取负：refractedCoord = coord + (-amount)*grad 是向内取样，
+            // 边角呈放大镜状；传正号会向外取样，吃掉形状外的内容。
             var map = GetDisplacement(pw, ph, (int)Math.Round(radius * scale),
-                (float)refractionHeight * scale, (float)refractionAmount * scale,
+                (float)refractionHeight * scale, -(float)refractionAmount * scale,
                 style.DepthEffect, range, dispersion, factor);
             if (map == null)
             {

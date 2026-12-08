@@ -23,7 +23,7 @@
 ## 特性
 
 - **真透明**：玻璃内部逐像素等于背后的桌面（不模糊、不着色），仅在 12dp 边缘带发生折射
-- **SDF 折射**：圆角矩形有向距离场配合 `circleMap(1 + sd/H)` 位移曲线，弯折强度与曲率一致；取样方向与上游一致（向外）
+- **SDF 折射**：圆角矩形有向距离场配合 `circleMap(1 + sd/H)` 位移曲线，弯折强度与曲率一致；取样方向与上游一致（`-refractionAmount`，向内）
 - **色散**：7 次采样（red / orange / yellow / green / cyan / blue / purple），带 `(cx·cy)/(halfW·halfH)` 象限项，四角最强、沿轴为零
 - **边光**：三种样式，对应上游 `HighlightStyle`
   - **方向**（默认，上游 `Default`）：以 `pow(|dot(grad, normal)|, falloff)` 作描边画笔，45°、0.5dp、Plus 叠加

@@ -1226,7 +1226,9 @@ internal sealed class BackdropWindow : IDisposable
             R0 = 0,
             R1 = 0,
             RefractionHeight = (float)Math.Max(1, p.RefractionHeight),
-            RefractionAmount = (float)p.RefractionAmount,
+            // 与上游 Lens.kt 的 setFloatUniform("refractionAmount", -refractionAmount) 一致：
+            // 传负号，refractedCoord = coord + d*grad 向形状内部取样（放大镜），采样不会出界。
+            RefractionAmount = -(float)p.RefractionAmount,
             BlurRadius = (float)p.BlurRadius,
             Saturation = (float)p.Saturation,
             Brightness = (float)p.Brightness,
