@@ -396,9 +396,16 @@ internal static class BackdropShaders
                 outAlpha = aOut + outAlpha * (1.0 - aOut);
             }
 
-            // 投影在最底层（纯黑 0.1）
+            // 投影在最底层（纯黑 0.1）；行的透明度也要压在影子上，否则岛淡了影子还是实心的
             float shadow = ShadowTex.Sample(Samp, i.uv).a;
-            outAlpha = outAlpha + shadow * (1.0 - outAlpha);
+            float shadowScale = 0.0;
+            [unroll]
+            for (int k = 0; k < 8; k++)
+            {
+                if (k >= (int)BandCount) break;
+                shadowScale = max(shadowScale, BandOpacityOf(k));
+            }
+            outAlpha = outAlpha + shadow * shadowScale * (1.0 - outAlpha);
             return float4(outColor, saturate(outAlpha));
         }
         """;

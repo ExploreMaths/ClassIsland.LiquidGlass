@@ -311,6 +311,17 @@ jobs:
           [U32.W]::ShowWindow($np.MainWindowHandle, 9) | Out-Null
           Start-Sleep 1; RaiseCiWindow; Shot "shot-m4-restore-fast.png"
           Stop-Process -Id $np.Id -Force -ErrorAction SilentlyContinue
+
+          # 悬浮淡出：主界面在鼠标移上去时会整体淡掉，玻璃必须同步。
+          # 把指针放到岛中心停 5s，日志里的「透明度=」与「玻璃带 α=」应当一起变小。
+          Add-Type -Namespace U32 -Name Cursor -MemberDefinition '[DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y);'
+          [U32.Cursor]::SetCursorPos(960, 25) | Out-Null
+          Start-Sleep 5
+          Write-Host "悬浮 5s 完毕（指针停在岛中心）"
+          Start-Sleep 1
+          [U32.Cursor]::SetCursorPos(960, 700) | Out-Null
+          Start-Sleep 2
+
           if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
           if ($moverProc) {
             Stop-Process -Id $moverProc.Id -Force -ErrorAction SilentlyContinue

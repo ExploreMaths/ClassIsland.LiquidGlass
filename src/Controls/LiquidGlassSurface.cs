@@ -653,7 +653,8 @@ public sealed class LiquidGlassSurface : Control
         for (var i = 0; i < a.Count; i++)
         {
             if (Math.Abs(a[i].X - b[i].X) > 0.02 || Math.Abs(a[i].Y - b[i].Y) > 0.02 ||
-                Math.Abs(a[i].Width - b[i].Width) > 0.02 || Math.Abs(a[i].Height - b[i].Height) > 0.02)
+                Math.Abs(a[i].Width - b[i].Width) > 0.02 || Math.Abs(a[i].Height - b[i].Height) > 0.02 ||
+                Math.Abs(a[i].Opacity - b[i].Opacity) > 0.01)
             {
                 return false;
             }
@@ -821,14 +822,22 @@ public sealed class LiquidGlassSurface : Control
         return visible;
     }
 
-    /// <summary>这一行（含祖先链）实际的不透明度，玻璃按它上色：0 即没有岛。</summary>
+    /// <summary>
+    /// 这一行实际的不透明度：沿祖先链一直乘到窗口本身（包含玻璃控件自身与主窗口的 Opacity）。
+    /// 主界面在鼠标悬浮时会整体/逐行淡掉，玻璃是独立的分层窗口，不跟着乘就会「文字淡了、玻璃还在」。
+    /// </summary>
     private double RowOpacity(Visual visual)
     {
         var opacity = 1.0;
         Visual? current = visual;
-        while (current != null && !ReferenceEquals(current, this))
+        while (current != null)
         {
             opacity *= current.Opacity;
+            if (opacity < 0.002)
+            {
+                return 0;
+            }
+
             current = current.GetVisualParent();
         }
 
