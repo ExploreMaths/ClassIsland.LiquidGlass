@@ -5,7 +5,10 @@
 # 画面变化量一直 0.0，抓屏退避到 66ms，整段统计全是静止态）。
 #
 # 颜色每变一次按秒记一行到 $env:FLICKER_LOG，用来确认背景真的在动。
-param([int]$Height = 420, [int]$IntervalMs = 16)
+param([string]$Mode = 'color', [int]$Height = 420, [int]$IntervalMs = 16)
+
+# Mode = 'bw'：黑/白整块慢速交替（默认 2s 一换），专门验证「文字反色与玻璃帧同帧」——
+# 亮度会真的跨过 0.42/0.60 两个阈值，而且不是 12 色高速循环那种平均值恒定的情况。
 
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -24,6 +27,11 @@ $script:palette = @(
     [System.Drawing.Color]::FromArgb(20, 200, 140),
     [System.Drawing.Color]::FromArgb(120, 120, 120)
 )
+
+if ($Mode -eq 'bw') {
+    $script:palette = @([System.Drawing.Color]::FromArgb(12, 12, 12), [System.Drawing.Color]::FromArgb(255, 255, 255))
+    if ($IntervalMs -lt 500) { $IntervalMs = 2000 }
+}
 
 $script:index = 0
 $script:lastLog = [DateTime]::MinValue

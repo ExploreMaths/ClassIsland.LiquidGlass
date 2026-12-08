@@ -27,6 +27,11 @@ on:
         type: choice
         options: ['on', 'off']
         default: 'on'
+      flickmode:
+        description: '运动背景模式：color=12 色高速循环，bw=黑白 2s 交替（验文字反色同帧）'
+        type: choice
+        options: ['color', 'bw']
+        default: 'color'
       hold:
         description: '截图保持秒数（解除排除并冻结玻璃，截图能看到玻璃+文字）'
         type: string
@@ -244,7 +249,11 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            $flickProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/flicker.ps1").Path) -PassThru -WindowStyle Hidden
+            $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/flicker.ps1").Path)
+            if ('${{ github.event.inputs.flickmode }}' -eq 'bw') {
+              $flickArgs += @('-Mode', 'bw', '-IntervalMs', '2000')
+            }
+            $flickProc = Start-Process pwsh -ArgumentList $flickArgs -PassThru -WindowStyle Hidden
             Write-Host "运动背景进程 pid=$($flickProc.Id)"
           } else {
             Write-Host "运动背景已关闭：让条纹壁纸透过来，折射/色散才看得出来"
