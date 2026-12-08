@@ -1743,6 +1743,13 @@ public sealed class LiquidGlassSurface : Control
             if (BackdropWindow.TryStart(hwnd, out var window, out var error) && window != null)
             {
                 _backdrop = window;
+                // DComp 路径不吃 _frame（那是旧抓屏烘焙路径的东西），亮度必须来自交换链的
+                // 8×8 降采样回读，否则自适应前景/背景永远停在 0.5、文字根本不反色。
+                _backdrop.Luminance += v =>
+                {
+                    _luminanceTarget = (float)v;
+                    _luminanceMeasured = true;
+                };
                 Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
             }
             else
