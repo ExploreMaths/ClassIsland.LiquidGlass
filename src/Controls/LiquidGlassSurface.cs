@@ -1288,8 +1288,10 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 旧抓屏烘焙路径没有 DComp 交换链可等，直接落地；DComp 路径挂起到 ack 再翻
-        if (_backdrop == null)
+        // 旧抓屏烘焙路径没有 DComp 交换链可等，直接落地；
+        // DComp 路径只有材质会随亮度变（Adaptive Full）时才需要等新玻璃帧上屏，
+        // 材质固定的档（默认 Adaptive / Transparent 等）等不到任何画面变化，直接落地。
+        if (_backdrop == null || !_settings.ActiveAdaptiveBackground)
         {
             ApplyForegroundLevel(level);
             return;
