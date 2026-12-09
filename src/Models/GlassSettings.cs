@@ -39,7 +39,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _adaptiveForeground = true;
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
-    private bool _edgeChromatic = true;
+    private bool _edgeChromatic = false;
     private bool _edgeRefraction = true;
 
     public event PropertyChangedEventHandler? PropertyChanged;

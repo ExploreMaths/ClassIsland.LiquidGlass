@@ -41,7 +41,7 @@
 
 ```
 preset  = adaptive            // = transparent + adaptiveForeground
-lens    = lens(12dp, 24dp, depthEffect = true, chromaticAberration = true)
+lens    = lens(12dp, 24dp, depthEffect = true, chromaticAberration = false)
 blur    = 0
 sat     = 1.0
 surface = 0
@@ -49,7 +49,8 @@ highlight = Default（45° 顶亮描边，0.5dp，Plus）
 shadow  = 24dp，下移 radius/6 = 4dp，黑 10%
 ```
 
-验收判据：岛内像素 ≈ 桌面本身（明暗、冷暖、纹理都不能被改变），只在边缘 `12dp` 内发生位移与色散。
+验收判据：岛内像素 ≈ 桌面本身（明暗、冷暖、纹理都不能被改变），只在边缘 `12dp` 内发生位移。
+色散默认关闭（上游只有 Magnifier 演示把 `chromaticAberration` 设为 true，其余都是 0），开关在「边缘彩色」。
 `docs/screenshot.png`、`docs/detail.png`、`docs/presets.png` 上排、`docs/adaptive-foreground.png` 都是这一档。
 
 ### 3. Adaptive Full（= 上游 AdaptiveLuminance 原样）
@@ -76,7 +77,7 @@ surface    = 0
 
 | 预设 | 上游出处 | 取值 |
 |---|---|---|
-| Transparent | `GlassPlaygroundContent` Magnifier 档 | lens(12dp, 24dp, depth=true, chromatic=true)，blur 0、sat 1.0、surface 0 |
+| Transparent | `GlassPlaygroundContent` Magnifier 档（色散是可选开关，上游 playground 默认 0） | lens(12dp, 24dp, depth=true)，blur 0、sat 1.0、surface 0 |
 | Surface | `LiquidButton(surfaceColor = White 0.3)` | lens(12dp, 24dp)，blur 2dp、sat 1.5、surface 0.3、无 depth、无色散 |
 | Adaptive | 产品默认，见第 2 节 | — |
 | Adaptive Full | `AdaptiveLuminanceGlassContent`，见第 3 节 | — |
