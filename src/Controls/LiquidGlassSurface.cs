@@ -782,20 +782,21 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 玻璃的透明度只跟「岛的设置」走：line-background 上的 BackgroundOpacity
-                //（全局的「背景不透明度」，逐行覆盖后同样落在这个属性上）。行自己的「不透明度」
-                // 设置不乘进玻璃——要么整岛按岛的透明度显示玻璃，要么这行压根没有岛、不显示。
+                // 玻璃的透明度不跟岛的「背景不透明度」走，也不乘行自己的「不透明度」——
+                // 岛只要有背景（BackgroundOpacity > 0）就整块显示满不透明的玻璃，BackgroundOpacity=0
+                // 就没有岛，整行不出玻璃。岛那层半透明底色已经被本插件置空，玻璃再乘一次 0.5
+                // 只会和背后没折射过的桌面混叠，把折射、色散全冲淡。
                 var islandOpacity = Math.Clamp(border.Opacity, 0.0, 1.0);
                 if (islandOpacity <= 0.001)
                 {
                     continue;
                 }
 
-                // 悬浮淡出（IsLineFaded 把 MainWindowLine 的 Opacity 打到 0.05）要跟着玻璃走，
-                // 但整条链里含行不透明度设置，先把它除回去，只留淡出与窗口级的不透明度。
+                // 悬浮淡出（IsLineFaded 把 MainWindowLine 的 Opacity 打到 0.05）仍要跟着玻璃走；
+                // 整条链里还含岛 α 与行不透明度设置，先除回去，只留淡出与窗口级不透明度。
                 var rowSettingOpacity = ReadRowSettingOpacity(container);
                 var fade = visualOpacity / Math.Max(islandOpacity * rowSettingOpacity, 0.000001);
-                var alpha = Math.Clamp(islandOpacity * Math.Clamp(fade, 0.0, 1.0), 0.0, 1.0);
+                var alpha = Math.Clamp(fade, 0.0, 1.0);
 
                 var borderMatrix = border.TransformToVisual(this);
                 if (borderMatrix == null)
