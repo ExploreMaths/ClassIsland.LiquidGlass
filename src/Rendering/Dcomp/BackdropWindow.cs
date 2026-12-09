@@ -907,7 +907,7 @@ internal sealed class BackdropWindow : IDisposable
     private long _lastLumAt;
     private int _lumLogged;
 
-    private unsafe void SampleLuminance(Rectangle rect, BackdropStyle p)
+    private unsafe void SampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
         try
         {
@@ -915,8 +915,8 @@ internal sealed class BackdropWindow : IDisposable
             {
                 var desc = new Texture2DDescription
                 {
-                    Width = 8,
-                    Height = 8,
+                    Width = 5,
+                    Height = 5,
                     MipLevels = 1,
                     ArraySize = 1,
                     Format = Format.B8G8R8A8_UNorm,
@@ -930,8 +930,8 @@ internal sealed class BackdropWindow : IDisposable
                 _lumRtv = _device.CreateRenderTargetView(_lumTex);
                 _lumStaging = _device.CreateTexture2D(new Texture2DDescription
                 {
-                    Width = 8,
-                    Height = 8,
+                    Width = 5,
+                    Height = 5,
                     MipLevels = 1,
                     ArraySize = 1,
                     Format = Format.B8G8R8A8_UNorm,
@@ -943,11 +943,33 @@ internal sealed class BackdropWindow : IDisposable
                 });
             }
 
-            var screen = _capture.OutputRect;
-            var whole = new Rectangle(0, 0, screen.Width, screen.Height);
-            SetConstants(whole, Array.Empty<GlassLayer>(), p, Vector2.Zero);
+            // 1.3.30 的取法：只量玻璃带中间 70%，避开折射边缘和边光，
+            // 取到的才是「玻璃下面真实是什么颜色」；没有玻璃带就退回整窗中心。
+            var focus = rect;
+            if (bands.Length > 0)
+            {
+                focus = bands[0].Rect;
+                for (var i = 1; i < bands.Length; i++)
+                {
+                    var b = bands[i].Rect;
+                    var x = Math.Min(focus.X, b.X);
+                    var y = Math.Min(focus.Y, b.Y);
+                    var r = Math.Max(focus.Right, b.Right);
+                    var bo = Math.Max(focus.Bottom, b.Bottom);
+                    focus = new Rectangle(x, y, r - x, bo - y);
+                }
+            }
+
+            var fw = Math.Max(2, (int)Math.Round(focus.Width * 0.7));
+            var fh = Math.Max(2, (int)Math.Round(focus.Height * 0.7));
+            var sample = new Rectangle(
+                focus.X + (focus.Width - fw) / 2,
+                focus.Y + (focus.Height - fh) / 2,
+                fw, fh);
+
+            SetConstants(sample, Array.Empty<GlassLayer>(), p, Vector2.Zero);
             _context.OMSetRenderTargets(_lumRtv!);
-            _context.RSSetViewport(new Viewport(0, 0, 8, 8));
+            _context.RSSetViewport(new Viewport(0, 0, 5, 5));
             _context.PSSetShader(_psDown);
             _context.PSSetShaderResource(0, _screenSrv);
             _context.Draw(3, 0);
@@ -957,10 +979,10 @@ internal sealed class BackdropWindow : IDisposable
             try
             {
                 double sum = 0;
-                for (var y = 0; y < 8; y++)
+                for (var y = 0; y < 5; y++)
                 {
                     var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
-                    for (var x = 0; x < 8; x++)
+                    for (var x = 0; x < 5; x++)
                     {
                         var b = row[x * 4 + 0] / 255.0;
                         var g = row[x * 4 + 1] / 255.0;
@@ -969,7 +991,7 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
-                var lum = sum / 64.0;
+                var lum = sum / 25.0;
                 if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
                 {
                     Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
@@ -1440,11 +1462,11 @@ internal sealed class BackdropWindow : IDisposable
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
-        // 自适应预设需要「玻璃下面是亮还是暗」。250ms 太慢：背景一翻档，文字要等采样
-        // 才有新目标，倒计时/切课那一下看起来就是「过了很久才反色」。100ms 一次。
-        if (_settingsAdaptive && Environment.TickCount64 - _lastLumAt > 100)
+        // 1.3.30 的做法：每抓到一帧就量一次亮度（不在 250ms/100ms 上节流），
+        // 目标值连续更新，文字档位只由 0.3s 平滑和迟滞决定。
+        if (_settingsAdaptive)
         {
-            SampleLuminance(rect, p);
+            SampleLuminance(rect, bands, p);
             _lastLumAt = Environment.TickCount64;
         }
 

@@ -1250,19 +1250,9 @@ public sealed class LiquidGlassSurface : Control
             _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
         }
 
-        // 时间常数 0.3s ≈ 1 秒内完成 95%
+        // 时间常数 0.3s ≈ 1 秒内完成 95%（和 1.3.30 一致，不做大跳变直通）
         var before = _luminanceCurrent;
-        var delta = _luminanceTarget - _luminanceCurrent;
-        if (Math.Abs(delta) > 0.30f)
-        {
-            // 大跳变（壁纸切换、提醒结束、倒计时遮罩撤掉）直接到位：
-            // 再按 0.3s 平滑，用户看到的就是「过了很久才反色」。
-            _luminanceCurrent = _luminanceTarget;
-        }
-        else
-        {
-            _luminanceCurrent += delta * (float)Math.Min(1.0, dt / 0.3);
-        }
+        _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
             Math.Abs(_luminanceTarget - before) > 0.05)
         {
