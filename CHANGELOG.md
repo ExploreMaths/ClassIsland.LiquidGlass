@@ -1,6 +1,32 @@
 # 更新日志
 
-## 2.0.0（预发布）
+## 2.0.0（预发布 2）
+
+在预发布 1 的基础上把材质口径和文字取色都收回到上游，观感与 1.3.x / README 截图一致。
+
+### 观感
+
+- **默认档回到 README 的观感**：Adaptive = 桌面原样透过 + 文字颜色自适应（模糊 0、饱和 1.0、surface 0）。
+  预发布 1 里把上游 `AdaptiveLuminanceGlassContent` 当成默认档，亮壁纸下整个岛被压成近白（实测岛内
+  249,242,228 / 桌面 193,177,156），和 README 完全不是一个东西。上游那一档现在只放在 **Adaptive Full**。
+- **边缘彩色默认关闭**：上游只有 Magnifier 演示把 `chromaticAberration` 设为 true，playground 及其余都是 0，
+  README 截图里也没有彩边。需要彩边去设置里打开「边缘彩色」。
+- **边光强度按上游 alpha 缩放**：Default 0.5、Ambient 0.38、Plain 0.38（此前按强度 1.0 直接铺，
+  顶边是一整条纯白粗边）。DComp 与 legacy 两条路径都改了。
+
+### 修复
+
+- **文字变色慢半拍**：取色改用当帧原始亮度判定（0.3s 平滑只留给材质）；材质不随亮度变的档不再等玻璃 ack；
+  先刷新可见文本再写宿主 `CustomForegroundColor`。实测亮度阶跃 → 文字翻档 **0~2ms**。
+- **Adaptive Full 的模糊曲线**回到上游：亮度映射 `l = sign(x)x²`，blur `8→16dp / 8→2dp`，
+  brightness `0.1→0.5 / 0.1→−0.2`，contrast `1→0 / 1`，饱和 1.5。
+
+### 工程
+
+- 新增 `CONTRIBUTING.md`：写明上游基准提交、合成顺序、两档预设的逐项数值、8 条视觉判据与 E2E 验收方法。
+- E2E 新增 `wallmode=photo`：用 README 那张窗影照片铺屏，直接和 `docs/*.png` 对照。
+
+## 2.0.0（预发布 1）
 
 边缘观感与 1.3.x 不同——这是把折射方向对齐上游 `Lens.kt` 的结果，不是回归。
 
