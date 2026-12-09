@@ -445,8 +445,22 @@ internal sealed class BackdropWindow : IDisposable
     private void Loop()
     {
         var sincePresent = Stopwatch.StartNew();
+        var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 1800;
+        var loopTick = 0;
         while (!_stop)
         {
+            if (++loopTick >= memEvery)
+            {
+                loopTick = 0;
+                try
+                {
+                    var ws = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576;
+                    var gc = GC.GetTotalMemory(false) / 1048576;
+                    Diagnostics.Log($"[MEM] 进程={ws}MB 托管={gc}MB 交换链={_swapWidth}×{_swapHeight} " +
+                                    $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} 帧={_frameCount}");
+                }
+                catch { }
+            }
             if (_holdSeconds > 0 && !_hold && _loopClock.Elapsed.TotalSeconds >= _holdSeconds)
             {
                 _hold = true;
@@ -543,6 +557,7 @@ internal sealed class BackdropWindow : IDisposable
                     DumpBackBuffer(rect);
                     if (_clockAlign) WaitCompositorClock(8);
                     _swapChain!.Present(0, PresentFlags.None);
+                    _frameCount++;
                     // 这一帧是用 version 号那套参数画的，上屏后 UI 线程才允许把文字翻过来
                     if (version > _presentedVersion) _presentedVersion = version;
                     Presented?.Invoke(version);
@@ -1173,7 +1188,9 @@ internal sealed class BackdropWindow : IDisposable
         Math.Max(quantum, ((value + quantum - 1) / quantum) * quantum);
 
     private void Resize(Rectangle rect)
-    {        ReleaseSwapChain();
+    {
+        _resizeCount++;
+        ReleaseSwapChain();
 
         var desc = new SwapChainDescription1
         {
