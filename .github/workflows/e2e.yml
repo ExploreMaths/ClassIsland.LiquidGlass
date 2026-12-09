@@ -31,6 +31,11 @@ on:
         description: '强制行透明度 0~1（留空=按设置；诊断折射时填 1）'
         type: string
         default: ''
+      wobble:
+        description: '演示晃动（每 2.4s 拉一次行宽，压交换链重分配/内存）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
@@ -273,6 +278,10 @@ jobs:
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'
           }
           if ('${{ github.event.inputs.fakelum }}' -eq 'on') { $env:LG_FAKE_LUM_SWING = '1' }
+          if ('${{ github.event.inputs.wobble }}' -eq 'on') {
+            $env:LG_DEMO_WOBBLE = '1'
+            $env:LG_MEM_LOG_EVERY = '600'
+          }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
@@ -406,6 +415,10 @@ jobs:
           Start-Sleep 2
 
           if ('${{ github.event.inputs.fakelum }}' -eq 'on') { $env:LG_FAKE_LUM_SWING = '1' }
+          if ('${{ github.event.inputs.wobble }}' -eq 'on') {
+            $env:LG_DEMO_WOBBLE = '1'
+            $env:LG_MEM_LOG_EVERY = '600'
+          }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_LEGACY_DUMP = '1'; $env:LG_DUMP_DIR = $dir
           Remove-Item "$dir\liquidglass-legacy.png", "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue

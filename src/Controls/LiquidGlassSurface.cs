@@ -583,7 +583,8 @@ public sealed class LiquidGlassSurface : Control
 
         // 约每 3 分钟记一次内存占用：2026-12-04 实机 MLE（CI 看门狗 1.5GiB 杀进程，KillCount=8）
         // 需要区分「CI 自身增长」与「插件泄漏」，进程工作集与插件持有的帧/烘焙图分开记。
-        if (++_memoryLogCounter >= 6000)
+        var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 6000;
+        if (++_memoryLogCounter >= memEvery)
         {
             _memoryLogCounter = 0;
             try
