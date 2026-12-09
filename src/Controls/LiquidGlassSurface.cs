@@ -1250,7 +1250,8 @@ public sealed class LiquidGlassSurface : Control
             _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
         }
 
-        // 时间常数 0.3s ≈ 1 秒内完成 95%（和 1.3.30 一致，不做大跳变直通）
+        // 平滑只喂材质（Adaptive Full 的 brightness/contrast/blur）；文字取色用本帧原始采样，
+        // 否则「画面当帧就换了、文字还要滑 0.3s 才到位」，肉眼就是文字比画面慢一拍。
         var before = _luminanceCurrent;
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
@@ -1259,6 +1260,8 @@ public sealed class LiquidGlassSurface : Control
             Diagnostics.Log($"[SYNC] 亮度目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}（原 {before:F3}）");
         }
 
+        var lum = _luminanceTarget;
+
         // 只取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：已经白字的，要到明显变亮才转黑；已经黑字的，要到明显变暗才转白。
         // 否则背景亮度恰好在边界附近时会来回闪。
@@ -1266,15 +1269,15 @@ public sealed class LiquidGlassSurface : Control
         const float ToBlack = 0.60f;
 
         // 首次判定直接按暗阈值二分，避免启动瞬间先白一下再翻黑
-        var wasWhite = _appliedGray >= 0 ? _appliedGray >= 0.5 : _luminanceCurrent <= ToWhite;
+        var wasWhite = _appliedGray >= 0 ? _appliedGray >= 0.5 : lum <= ToWhite;
         double level;
         if (wasWhite)
         {
-            level = _luminanceCurrent >= ToBlack ? 0.0 : 1.0;
+            level = lum >= ToBlack ? 0.0 : 1.0;
         }
         else
         {
-            level = _luminanceCurrent <= ToWhite ? 1.0 : 0.0;
+            level = lum <= ToWhite ? 1.0 : 0.0;
         }
 
         if (Math.Abs(level - _appliedGray) < 0.001)
