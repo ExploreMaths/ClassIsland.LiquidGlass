@@ -775,14 +775,27 @@ public sealed class LiquidGlassSurface : Control
                 // 主题里有些行（例如只放文字的副行）虽然有 line-background 边框，但界面把它整体设成全透明，
                 // 并没有可见的岛屿。透明度可能写在边框上，也可能写在外层容器甚至行元素上，
                 // 因此按祖先链累乘后的实际不透明度判断；只看边框自身会把看不见的行也算进来，
-                // 多行合并后玻璃就会被撑大或整体下移。
-                // 每一行在界面里自己设置的透明度要如实带到玻璃上：Opacity=0 表示这行没有岛，
-                // 半透明就画半透明的玻璃。累乘祖先链拿到实际不透明度，全透明的行不产生岛。
-                var rowOpacity = RowOpacity(border);
-                if (rowOpacity < 0.02)
+                // 多行合并后玻璃就会被撑大或整体下移。全透明的行不产生岛。
+                var visualOpacity = RowOpacity(border);
+                if (visualOpacity < 0.02)
                 {
                     continue;
                 }
+
+                // 玻璃的透明度只跟「岛的设置」走：line-background 上的 BackgroundOpacity
+                //（全局的「背景不透明度」，逐行覆盖后同样落在这个属性上）。行自己的「不透明度」
+                // 设置不乘进玻璃——要么整岛按岛的透明度显示玻璃，要么这行压根没有岛、不显示。
+                var islandOpacity = Math.Clamp(border.Opacity, 0.0, 1.0);
+                if (islandOpacity <= 0.001)
+                {
+                    continue;
+                }
+
+                // 悬浮淡出（IsLineFaded 把 MainWindowLine 的 Opacity 打到 0.05）要跟着玻璃走，
+                // 但整条链里含行不透明度设置，先把它除回去，只留淡出与窗口级的不透明度。
+                var rowSettingOpacity = ReadRowSettingOpacity(container);
+                var fade = visualOpacity / Math.Max(islandOpacity * rowSettingOpacity, 0.000001);
+                var alpha = Math.Clamp(islandOpacity * Math.Clamp(fade, 0.0, 1.0), 0.0, 1.0);
 
                 var borderMatrix = border.TransformToVisual(this);
                 if (borderMatrix == null)
@@ -801,7 +814,7 @@ public sealed class LiquidGlassSurface : Control
                     null => "null",
                     _ => bg.ToString()
                 };
-                shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, rowOpacity));
+                shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, alpha));
             }
 
             if (shapes.Count > 0)
@@ -862,6 +875,34 @@ public sealed class LiquidGlassSurface : Control
         }
 
         return Math.Clamp(opacity, 0.0, 1.0);
+    }
+
+    /// <summary>
+    /// 这一行自己在「行设置」里设的不透明度（MainWindowLineSettings/ComponentSettings.Opacity）。
+    /// 它只决定这一行看不看得见，不参与玻璃的透明度计算；取不到时按 1 处理。
+    /// </summary>
+    private static double ReadRowSettingOpacity(Control container)
+    {
+        var context = container.DataContext;
+        if (context == null)
+        {
+            return 1.0;
+        }
+
+        try
+        {
+            var property = context.GetType().GetProperty("Opacity");
+            if (property?.GetValue(context) is double value)
+            {
+                return Math.Clamp(value, 0.0, 1.0);
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        return 1.0;
     }
 
     /// <summary>
