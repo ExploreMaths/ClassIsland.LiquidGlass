@@ -32,9 +32,9 @@ on:
         type: string
         default: ''
       wallmode:
-        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线（验折射位移）'
+        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
-        options: ['glyph', 'diag']
+        options: ['glyph', 'diag', 'photo']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -212,6 +212,17 @@ jobs:
               $g.DrawString($line, $font, [System.Drawing.Brushes]::Black, 0, $y)
           }
           $g.Dispose(); $font.Dispose()
+          if ('${{ github.event.inputs.wallmode }}' -eq 'photo') {
+              # README 的截图就是这张窗影照片：截下半部分（避开原截图里的岛），铺满 1920×1080
+              $src = New-Object System.Drawing.Bitmap 'docs/screenshot.png'
+              $crop = New-Object System.Drawing.Rectangle 0, 130, $src.Width, ($src.Height - 130)
+              $photo = New-Object System.Drawing.Bitmap 1920, 1080
+              $gp = [System.Drawing.Graphics]::FromImage($photo)
+              $gp.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+              $gp.DrawImage($src, (New-Object System.Drawing.Rectangle 0, 0, 1920, 1080), $crop, [System.Drawing.GraphicsUnit]::Pixel)
+              $gp.Dispose(); $src.Dispose(); $bmp.Dispose()
+              $bmp = $photo
+          }
           if ('${{ github.event.inputs.wallmode }}' -eq 'diag') {
               $bmp2 = New-Object System.Drawing.Bitmap $w, $h
               $g2 = [System.Drawing.Graphics]::FromImage($bmp2)

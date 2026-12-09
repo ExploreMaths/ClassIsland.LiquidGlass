@@ -28,7 +28,7 @@ public class GlassSettings : INotifyPropertyChanged
     private double _saturation = 1.0;
     private double _surfaceOpacity = 0.0;
     private double _highlightOpacity = 1.0;
-    private string _highlightStyle = "default";
+    private string _highlightStyle = "plain";
     private double _innerShadowOpacity = 0.0;
     private double _shadowRadius = 24;
     private double _wobbleStrength = 1;
