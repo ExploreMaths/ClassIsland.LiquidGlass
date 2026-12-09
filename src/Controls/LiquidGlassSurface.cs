@@ -653,7 +653,9 @@ public sealed class LiquidGlassSurface : Control
         var want = _pendingGray >= 0
             ? 8.0
             : idle
-                ? 250.0
+                // 自适应前景要在背景变暗/变亮后尽快翻档：空闲巡检不能压到 250ms，
+                // 否则采样点稀疏，倒计时结束后文字要等两三拍才反色。
+                ? (_settings.ActiveAdaptiveForeground ? 100.0 : 250.0)
                 : animating
                     ? 16.0
                     : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
@@ -1250,7 +1252,17 @@ public sealed class LiquidGlassSurface : Control
 
         // 时间常数 0.3s ≈ 1 秒内完成 95%
         var before = _luminanceCurrent;
-        _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
+        var delta = _luminanceTarget - _luminanceCurrent;
+        if (Math.Abs(delta) > 0.30f)
+        {
+            // 大跳变（壁纸切换、提醒结束、倒计时遮罩撤掉）直接到位：
+            // 再按 0.3s 平滑，用户看到的就是「过了很久才反色」。
+            _luminanceCurrent = _luminanceTarget;
+        }
+        else
+        {
+            _luminanceCurrent += delta * (float)Math.Min(1.0, dt / 0.3);
+        }
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
             Math.Abs(_luminanceTarget - before) > 0.05)
         {

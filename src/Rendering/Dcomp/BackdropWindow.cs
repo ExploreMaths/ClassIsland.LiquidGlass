@@ -490,8 +490,15 @@ internal sealed class BackdropWindow : IDisposable
 
                 if (_swapChain == null || rect.Width != _swapWidth || rect.Height != _swapHeight)
                 {
-                    Diagnostics.Log($"[DComp] Resize 到 {rect.Width}×{rect.Height}");
-                    Resize(rect);
+                    // 课前/课后倒计时那类进度条会逐帧改岛宽，如果按真实尺寸建交换链，
+                    // 就是每帧重建交换链 + 6 张纹理（GPU 内存暴涨到把 ClassIsland 顶掉的原因之一）。
+                    // 交换链按 64px 步进取整，尺寸只在跨档时重建，多的区域清成全透明。
+                    var surf = new Rectangle(rect.X, rect.Y, RoundUpTo(rect.Width, 64), RoundUpTo(rect.Height, 64));
+                    if (_swapChain == null || surf.Width != _swapWidth || surf.Height != _swapHeight)
+                    {
+                        Diagnostics.Log($"[DComp] Resize 到 {surf.Width}×{surf.Height}（实际玻璃 {rect.Width}×{rect.Height}）");
+                        Resize(surf);
+                    }
                 }
 
                 // 置顶状态必须跟宿主窗口一致：玻璃若单方面 TOPMOST，会一直浮在岛上面，
@@ -499,7 +506,7 @@ internal sealed class BackdropWindow : IDisposable
                 SyncTopmost();
                 EnsureCaptureExclusion();
 
-                SetWindowPos(_hwnd, _below, rect.X, rect.Y, rect.Width, rect.Height,
+                SetWindowPos(_hwnd, _below, rect.X, rect.Y, _swapWidth, _swapHeight,
                     SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 
                 var gotFrame = false;
@@ -1136,9 +1143,12 @@ internal sealed class BackdropWindow : IDisposable
     private int _latCount;
     private int _presentCount;
 
+    /// <summary>尺寸向上取整到 quantum 的倍数，用来压掉倒计时进度条那种逐帧一两像素的变化。</summary>
+    private static int RoundUpTo(int value, int quantum) =>
+        Math.Max(quantum, ((value + quantum - 1) / quantum) * quantum);
+
     private void Resize(Rectangle rect)
-    {
-        ReleaseSwapChain();
+    {        ReleaseSwapChain();
 
         var desc = new SwapChainDescription1
         {
@@ -1310,6 +1320,10 @@ internal sealed class BackdropWindow : IDisposable
         if (_swapChain == null || _backBufferRtv == null || _screenSrv == null) return;
         if (bands.Length == 0) return;
 
+        // 交换链可能比真实玻璃大（64px 步进的余量），每帧先把整张清成全透明，
+        // 否则余量区会残留上一帧的像素。
+        _context.ClearRenderTargetView(_backBufferRtv, new Color4(0f, 0f, 0f, 0f));
+
         _context.RSSetState(_raster);
         _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         _context.VSSetShader(_vs);
@@ -1423,8 +1437,9 @@ internal sealed class BackdropWindow : IDisposable
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
-        // 自适应预设需要「玻璃下面是亮还是暗」
-        if (_settingsAdaptive && Environment.TickCount64 - _lastLumAt > 250)
+        // 自适应预设需要「玻璃下面是亮还是暗」。250ms 太慢：背景一翻档，文字要等采样
+        // 才有新目标，倒计时/切课那一下看起来就是「过了很久才反色」。100ms 一次。
+        if (_settingsAdaptive && Environment.TickCount64 - _lastLumAt > 100)
         {
             SampleLuminance(rect, p);
             _lastLumAt = Environment.TickCount64;
