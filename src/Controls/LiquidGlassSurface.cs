@@ -1321,10 +1321,14 @@ public sealed class LiquidGlassSurface : Control
                 _foregroundSaved = true;
             }
 
-            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
-            WriteAppSetting("IsCustomForegroundColorEnabled", true);
             _appliedGray = level;
             LogAdaptive(level);
+            // 先直接刷看得见的文本，再写宿主设置：写 CustomForegroundColor 会触发宿主整套
+            // 样式重绑，实测要 80ms 左右，等它返回再刷文本就是肉眼可见的「文字慢半拍」。
+            SyncTextForeground();
+
+            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
+            WriteAppSetting("IsCustomForegroundColorEnabled", true);
         }
         catch
         {
