@@ -1171,6 +1171,8 @@ internal sealed class BackdropWindow : IDisposable
     private int _swapHeight;
     private int _loopErrors;
     private int _drawLogged;
+    private int _resizeCount;
+    private int _frameCount;
     private int _srvLogged;
     private int _presentLogged;
     private int _belowLogged;
