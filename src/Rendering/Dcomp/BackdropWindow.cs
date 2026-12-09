@@ -676,10 +676,11 @@ internal sealed class BackdropWindow : IDisposable
         try
         {
             using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
+            // 同 DumpBackBuffer：staging 必须跟交换链同尺寸，像素只取玻璃那 rect 一块。
             using var staging = _device.CreateTexture2D(new Texture2DDescription
             {
-                Width = (uint)rect.Width,
-                Height = (uint)rect.Height,
+                Width = (uint)Math.Max(1, _swapWidth),
+                Height = (uint)Math.Max(1, _swapHeight),
                 MipLevels = 1,
                 ArraySize = 1,
                 Format = Format.B8G8R8A8_UNorm,
@@ -815,10 +816,12 @@ internal sealed class BackdropWindow : IDisposable
         try
         {
             using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
+            // 交换链按 64px 步进分配，可能比玻璃大；staging 必须跟交换链同尺寸，
+            // 否则 CopyResource 尺寸不匹配会失败，导出来的就是一张全透明图。
             using var staging = _device.CreateTexture2D(new Texture2DDescription
             {
-                Width = (uint)rect.Width,
-                Height = (uint)rect.Height,
+                Width = (uint)Math.Max(1, _swapWidth),
+                Height = (uint)Math.Max(1, _swapHeight),
                 MipLevels = 1,
                 ArraySize = 1,
                 Format = Format.B8G8R8A8_UNorm,
