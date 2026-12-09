@@ -249,6 +249,9 @@ internal sealed class LegacyGlassRenderer : IDisposable
 
         var ambient = style.HighlightStyle == HighlightStyle.Ambient;
         var rim = GetRimMask(pw, ph, rp, MathF.PI / 4f, 1f, 1f, ambient);
+        // 上游 Highlight.Default 的白色 alpha 是 0.5、Ambient 的 intensity 是 0.38；
+        // 这里再乘用户设的「边光强度」（默认 1.0）。
+        var alpha = (ambient ? 0.38 : 0.5) * style.HighlightOpacity;
         if (rim == null)
         {
             return;
@@ -262,9 +265,8 @@ internal sealed class LegacyGlassRenderer : IDisposable
         using var paint = new SKPaint
         {
             Shader = shader,
-            // 对应上游 highlightLayer.alpha：整层强度，默认 1（与上游 Highlight.alpha 同义）
             Color = new SKColor(255, 255, 255,
-                (byte)Math.Clamp(Math.Round(style.HighlightOpacity * 255), 0, 255)),
+                (byte)Math.Clamp(Math.Round(alpha * 255), 0, 255)),
             IsAntialias = true,
             Style = SKPaintStyle.Stroke,
             StrokeWidth = MathF.Ceiling(0.5f * scale) * 2f,

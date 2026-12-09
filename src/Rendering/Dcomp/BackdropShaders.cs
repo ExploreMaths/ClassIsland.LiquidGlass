@@ -376,16 +376,16 @@ internal static class BackdropShaders
                 }
                 else if (HighlightStyle > 0.5)
                 {
-                    // Ambient：只取正半边，SrcOver
+                    // Ambient：只取正半边，SrcOver（上游 Ambient 的白色 alpha 固定 0.38）
                     float amb = dot45 > 0.0 ? intensity : 0.0;
-                    float k = saturate(cov * amb * HighlightOpacity);
+                    float k = saturate(cov * amb * 0.38 * HighlightOpacity);
                     contentPremul = contentPremul * (1.0 - k) + 1.0 * k * alpha;
                     aOut = saturate(contentAlpha * (1.0 - k) + k * alpha);
                 }
                 else
                 {
-                    // Default：45° 双向，Plus
-                    float rim = cov * intensity * HighlightOpacity;
+                    // Default：45° 双向，Plus（上游 Highlight.Default 白色 alpha 0.5）
+                    float rim = cov * intensity * 0.5 * HighlightOpacity;
                     contentPremul += rim * alpha;
                     aOut = saturate(contentAlpha + rim * alpha);
                 }
