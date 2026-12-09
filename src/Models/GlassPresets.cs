@@ -85,12 +85,13 @@ public static class GlassPresets
         AdaptiveForeground: true,
         AdaptiveBackground: true);
 
-    /// <summary>「自适应」= 上游 AdaptiveLuminanceGlassContent 那一页：
-    /// vibrancy(1.5) + blur(8dp，按亮度 8→16 / 8→2) + lens(24dp, 24dp, depthEffect) + Plain 边光，
-    /// 无色散、无白色表面，文字与材质都随背景亮度走。此前误做成「纯透镜 + 前景自适应」，
-    /// 没有模糊，字被透镜拉烂。
-    /// </summary>
-    public static readonly GlassPresetValues AdaptiveValues = AdaptiveFullValues;
+    /// <summary>产品默认档：材质同 Transparent（桌面原样透过），只把文字颜色交给背景亮度。
+    /// 与 README 里的截图一致——岛内保持桌面本身的明暗与纹理，不额外提亮、不加白膜。
+    /// 上游 AdaptiveLuminanceGlassContent 那一档（材质也随亮度）对应下面的 AdaptiveFullValues。</summary>
+    public static readonly GlassPresetValues AdaptiveValues = TransparentValues with
+    {
+        AdaptiveForeground = true
+    };
 
     /// <summary>返回预设参数；<c>custom</c> 或未知值返回 null（表示使用用户自己填的参数）。</summary>
     public static GlassPresetValues? Resolve(string? preset)
