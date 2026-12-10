@@ -606,9 +606,11 @@ internal sealed class BackdropWindow : IDisposable
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
 
+                var iterStart = _latClock.Elapsed.TotalMilliseconds;
                 var probe = ProbeSplit;
                 var hStart = probe ? HandleCount() : 0;
                 var gotFrame = false;
+                var presented = false;
                 // 用「阻塞抓帧」代替「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
                 // 不会多压一档轮询间隔；超时只用来让出 CPU，不参与延迟。
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
@@ -650,6 +652,7 @@ internal sealed class BackdropWindow : IDisposable
                     if (_clockAlign) WaitCompositorClock(8);
                     _swapChain!.Present(0, PresentFlags.None);
                     _frameCount++;
+                    presented = true;
                     // 这一帧是用 version 号那套参数画的，上屏后 UI 线程才允许把文字翻过来
                     if (version > _presentedVersion) _presentedVersion = version;
                     Presented?.Invoke(version);
@@ -678,8 +681,19 @@ internal sealed class BackdropWindow : IDisposable
                     WaitForSingleObject(_frameLatencyHandle, 8);
                 }
 
-                // 空闲时抓帧本身已经阻塞让出 CPU；只有抓屏不可用时才需要额外睡眠
-                if (_capture.Available == false) _wake.Wait(16);
+                // 显式配速。不能再指望抓帧超时或交换链等待句柄来限流：
+                // 桌面静止时 AcquireNextFrame 会立刻返回，句柄也一直是 signaled，
+                // 结果就是空转上百万次/秒把 CPU 打满（实测 600 轮 0.5ms）。
+                // 没上屏的这一轮至少按 8ms 走；上了屏的也留 4ms（约 250fps 上限）。
+                if (!presented)
+                {
+                    var spentMs = _latClock.Elapsed.TotalMilliseconds - iterStart;
+                    var minMs = gotFrame ? 4.0 : 8.0;
+                    if (spentMs < minMs)
+                    {
+                        _wake.Wait((int)Math.Floor(minMs - spentMs));
+                    }
+                }
 
                 if (probe)
                 {
