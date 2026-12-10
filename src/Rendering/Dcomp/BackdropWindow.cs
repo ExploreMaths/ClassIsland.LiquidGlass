@@ -673,10 +673,9 @@ internal sealed class BackdropWindow : IDisposable
                 MaybeSampleLuminance(rect, bands, p);
 
                 // 等合成器节拍，避免空转打满 CPU
-                if (_swapChain2 != null)
+                if (_frameLatencyHandle != IntPtr.Zero)
                 {
-                    var waitable = _swapChain2.FrameLatencyWaitableObject;
-                    if (waitable != IntPtr.Zero) WaitForSingleObject(waitable, 8);
+                    WaitForSingleObject(_frameLatencyHandle, 8);
                 }
 
                 // 空闲时抓帧本身已经阻塞让出 CPU；只有抓屏不可用时才需要额外睡眠
@@ -1296,6 +1295,7 @@ internal sealed class BackdropWindow : IDisposable
     private int _srvLogged;
     private int _srvCreated;
     private long _iterations;
+    private IntPtr _frameLatencyHandle;
     private long _acquires;
     private int _presentLogged;
     private int _belowLogged;
@@ -1338,6 +1338,9 @@ internal sealed class BackdropWindow : IDisposable
         Diagnostics.Log("[DComp] 交换链已创建");
         _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
         _swapChain2.MaximumFrameLatency = 1;
+        // 关键：这个句柄必须缓存。GetFrameLatencyWaitableObject 每次都返回一个新句柄，
+        // 以前放在帧循环里每轮取一次，等于每轮漏一个内核句柄（实测 1:1 增长，40 秒涨 3600 个）。
+        _frameLatencyHandle = _swapChain2.FrameLatencyWaitableObject;
         Diagnostics.Log("[DComp] 帧延迟=1 已设置");
 
         using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
@@ -1656,6 +1659,7 @@ internal sealed class BackdropWindow : IDisposable
         _lumRtv?.Dispose(); _lumRtv = null;
         _lumStaging?.Dispose(); _lumStaging = null;
         _backBufferRtv?.Dispose(); _backBufferRtv = null;
+        _frameLatencyHandle = IntPtr.Zero;
         _swapChain2?.Dispose(); _swapChain2 = null;
         _swapChain?.Dispose(); _swapChain = null;
     }
