@@ -482,6 +482,7 @@ internal sealed class BackdropWindow : IDisposable
             // 每轮把队列抽空，代价是几次 PeekMessage。
             PumpMessages();
 
+            _iterations++;
             if (++loopTick >= memEvery)
             {
                 loopTick = 0;
@@ -497,7 +498,8 @@ internal sealed class BackdropWindow : IDisposable
                     var user = GetGuiResources(proc.Handle, 1);
                     Diagnostics.Log($"[MEM] 进程={ws}MB 私有={priv}MB 托管={gc}MB 句柄={handles} " +
                                     $"GDI={gdi} USER={user} 交换链={_swapWidth}×{_swapHeight} " +
-                                    $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} SRV新建={_srvCreated} 帧={_frameCount}");
+                                    $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} SRV新建={_srvCreated} " +
+                                    $"帧={_frameCount} 迭代={_iterations} 抓帧={_acquires}");
                 }
                 catch { }
             }
@@ -548,6 +550,24 @@ internal sealed class BackdropWindow : IDisposable
                     // 就是每帧重建交换链 + 6 张纹理（GPU 内存暴涨到把 ClassIsland 顶掉的原因之一）。
                     // 交换链按 64px 步进取整，尺寸只在跨档时重建，多的区域清成全透明。
                     var surf = new Rectangle(rect.X, rect.Y, RoundUpTo(rect.Width, 64), RoundUpTo(rect.Height, 64));
+                    if (_swapChain != null)
+                    {
+                        // 只涨不缩：倒计时进度条那种「单调变窄」的场景，一旦按真实尺寸重分配，
+                        // 每跨过一个 64px 台阶就重建一次交换链 + 9 张纹理 + 视觉内容（GPU 侧解引用
+                        // 要等 DWM 那一拍才真正释放）。变窄的余量本来就是清成全透明的，留着不花钱。
+                        // 只有需求尺寸掉到当前的一半以下才缩回来，避免长时间占着过大的后缓冲。
+                        if (surf.Width < _swapWidth / 2 || surf.Height < _swapHeight / 2)
+                        {
+                            surf = new Rectangle(rect.X, rect.Y,
+                                Math.Min(_swapWidth, surf.Width), Math.Min(_swapHeight, surf.Height));
+                        }
+                        else
+                        {
+                            surf = new Rectangle(rect.X, rect.Y,
+                                Math.Max(_swapWidth, surf.Width), Math.Max(_swapHeight, surf.Height));
+                        }
+                    }
+
                     if (_swapChain == null || surf.Width != _swapWidth || surf.Height != _swapHeight)
                     {
                         Diagnostics.Log($"[DComp] Resize 到 {surf.Width}×{surf.Height}（实际玻璃 {rect.Width}×{rect.Height}）");
@@ -576,6 +596,7 @@ internal sealed class BackdropWindow : IDisposable
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
                 if (_capture.TryAcquire(out var tex, out _, 8) && tex != null)
                 {
+                    _acquires++;
                     try
                     {
                         BindScreenTexture(tex);
@@ -1247,6 +1268,8 @@ internal sealed class BackdropWindow : IDisposable
     private int _frameCount;
     private int _srvLogged;
     private int _srvCreated;
+    private long _iterations;
+    private long _acquires;
     private int _presentLogged;
     private int _belowLogged;
     private readonly Stopwatch _latClock = Stopwatch.StartNew();
