@@ -36,6 +36,11 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
+      shrink:
+        description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
@@ -282,6 +287,10 @@ jobs:
             $env:LG_DEMO_WOBBLE = '1'
             $env:LG_MEM_LOG_EVERY = '600'
           }
+          if ('${{ github.event.inputs.shrink }}' -eq 'on') {
+            $env:LG_DEMO_SHRINK = '1'
+            $env:LG_MEM_LOG_EVERY = '300'
+          }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
@@ -418,6 +427,10 @@ jobs:
           if ('${{ github.event.inputs.wobble }}' -eq 'on') {
             $env:LG_DEMO_WOBBLE = '1'
             $env:LG_MEM_LOG_EVERY = '600'
+          }
+          if ('${{ github.event.inputs.shrink }}' -eq 'on') {
+            $env:LG_DEMO_SHRINK = '1'
+            $env:LG_MEM_LOG_EVERY = '300'
           }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_LEGACY_DUMP = '1'; $env:LG_DUMP_DIR = $dir

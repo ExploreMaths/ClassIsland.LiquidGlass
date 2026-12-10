@@ -42,6 +42,14 @@ public sealed class LiquidGlassSurface : Control
     private static readonly bool DemoWobble =
         Environment.GetEnvironmentVariable("LG_DEMO_WOBBLE") == "1";
 
+    // 仅 E2E：模拟课前/课后倒计时那根逐帧缩短的进度条，每 30 秒从 100% 缩到 70% 再来，
+    // 用来在 CI 上复现「倒计时期间内存涨到 1.4GiB」。
+    private static readonly bool DemoShrink =
+        Environment.GetEnvironmentVariable("LG_DEMO_SHRINK") == "1";
+
+    private DateTime _shrinkStart;
+    private bool geometryLoggedDemo;
+
     private DateTime _demoStart;
     private readonly GlassStyle _style = new();
 
@@ -424,10 +432,38 @@ public sealed class LiquidGlassSurface : Control
             // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
             // 必须自己把亮度送进 StepAdaptive*，否则 _dynBlur 永远是初值。
             _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+            SyncNotificationForeground();
+            StepForegroundFreeze();
             if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
             {
                 StepAdaptiveForeground(dt);
                 StepAdaptiveBackground(dt);
+            }
+
+            if (DemoShrink)
+            {
+                if (_shrinkStart == default)
+                {
+                    _shrinkStart = now;
+                }
+
+                var tDemo = (now - _shrinkStart).TotalSeconds % 30.0;
+                var kDemo = 1.0 - tDemo / 30.0 * 0.30;
+                var panelDemo = Union(rects);
+                var shrunk = new List<GlassRect>(rects.Count);
+                foreach (var r in rects)
+                {
+                    shrunk.Add(new GlassRect(r.X, r.Y, Math.Max(40, r.Width * kDemo), r.Height,
+                        r.Radius, r.Opacity));
+                }
+
+                if (!geometryLoggedDemo)
+                {
+                    geometryLoggedDemo = true;
+                    Diagnostics.Log($"[DEMO] 倒计时收缩压测开启，基准面板 {panelDemo.Width:0}×{panelDemo.Height:0}");
+                }
+
+                rects = shrunk;
             }
 
             var ver = ForwardToBackdrop(rects);
@@ -533,6 +569,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         SyncNotificationForeground();
+        StepForegroundFreeze();
         StepAdaptiveForeground(dt);
         StepAdaptiveBackground(dt);
         ApplyPendingForegroundIfPresented();
@@ -1187,6 +1224,24 @@ public sealed class LiquidGlassSurface : Control
     }
 
     private bool _notificationPlaying;
+    private long _lastNotifProbe;
+
+    /// <summary>提醒开始的时刻。冻结只在波纹动画那一段生效，见 <see cref="ForegroundFrozen"/>。</summary>
+    private DateTime _notificationStartedAt = DateTime.MinValue;
+
+    /// <summary>
+    /// 只在「波纹动画正在铺满整个主界面」的那一小段里冻结文字取色。
+    /// <para>
+    /// 早期版本是整个提醒播放期间都冻结（1.3.30 的语义）。但 ClassIsland 的课前 120 秒倒计时
+    /// 本身也是一条提醒，于是一整段倒计时里文字都被还原成宿主原生黑字，浅色主题壁纸一暗就看不见；
+    /// 倒计时结束后又要等下一次亮度采样才翻回来，肉眼就是「过很久才突然自适应」。
+    /// 波纹真正把整屏刷成主题色的时间只有开头一两秒，冻结窗口跟着收窄到这段时间。
+    /// </para>
+    /// </summary>
+    private static readonly TimeSpan NotificationFreeze = TimeSpan.FromSeconds(2.5);
+
+    private bool ForegroundFrozen =>
+        _notificationPlaying && DateTime.UtcNow - _notificationStartedAt < NotificationFreeze;
 
     /// <summary>
     /// 波纹提醒期间把宿主前景色还原成原生值，结束后再交还给背景亮度自适应。
@@ -1196,6 +1251,14 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private void SyncNotificationForeground()
     {
+        // 每 tick（16ms）反射一次 IsNotificationsPlaying 太贵，100ms 一次足够。
+        var probeAt = Environment.TickCount64;
+        if (probeAt - _lastNotifProbe < 100)
+        {
+            return;
+        }
+
+        _lastNotifProbe = probeAt;
         var playing = IsNotificationPlaying();
         if (playing == _notificationPlaying)
         {
@@ -1205,6 +1268,10 @@ public sealed class LiquidGlassSurface : Control
         _notificationPlaying = playing;
         if (playing)
         {
+            _notificationStartedAt = DateTime.UtcNow;
+            _freezeLifted = false;
+            _pendingGray = -1;
+            _pendingAckVersion = 0;
             RestorePatchedText();
             if (_foregroundSaved)
             {
@@ -1237,10 +1304,40 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
+    /// <summary>
+    /// 冻结窗口过去、但提醒还在放（长时间倒计时就是这种）时，把自适应前景色重新接回来：
+    /// 先作废亮度缓存逼一次重新测量，再放开文本刷新的节流，让第一帧就把文字翻对。
+    /// </summary>
+    private void StepForegroundFreeze()
+    {
+        if (ForegroundFrozen)
+        {
+            _freezeLifted = false;
+            return;
+        }
+
+        if (_freezeLifted)
+        {
+            return;
+        }
+
+        _freezeLifted = true;
+        if (!_notificationPlaying)
+        {
+            return;
+        }
+
+        _luminanceMeasured = false;
+        _lastTextSync = DateTime.MinValue;
+        Diagnostics.Log("提醒冻结窗口结束（提醒仍在播放）：恢复自适应前景色");
+    }
+
+    private bool _freezeLifted = true;
+
     /// <summary>把亮度平滑成灰度前景色写回宿主设置（约 1 秒到位，和上游 tween(1000) 接近）。</summary>
     private void StepAdaptiveForeground(double dt)
     {
-        if (!_settings.ActiveAdaptiveForeground || _notificationPlaying)
+        if (!_settings.ActiveAdaptiveForeground || ForegroundFrozen)
         {
             return;
         }
@@ -1377,7 +1474,7 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        if (_notificationPlaying)
+        if (ForegroundFrozen)
         {
             return;
         }
@@ -1492,6 +1589,13 @@ public sealed class LiquidGlassSurface : Control
 
     private void RememberText(TextBlock tb, IBrush? original)
     {
+        // 宿主每次重建岛的内容都会换一批 TextBlock：不清理死引用的话，列表只增不减，
+        // 还连带把每个旧 TextBlock 的原画刷（强引用）一直留在内存里。
+        if (_patchedText.Count > 128)
+        {
+            _patchedText.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
         foreach (var entry in _patchedText)
         {
             if (entry.Target.TryGetTarget(out var t) && ReferenceEquals(t, tb))

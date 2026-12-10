@@ -94,9 +94,27 @@ internal sealed class BackdropWindow : IDisposable
     private delegate bool EnumChildProc(IntPtr hwnd, IntPtr param);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr param);
     [DllImport("user32.dll")] private static extern IntPtr GetDesktopWindow();
+    [DllImport("user32.dll")] private static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MSGSTRUCT
+    {
+        public IntPtr hwnd;
+        public uint message;
+        public IntPtr wParam;
+        public IntPtr lParam;
+        public uint time;
+        public int ptX;
+        public int ptY;
+        public uint lPrivate;
+    }
+
+    [DllImport("user32.dll")] private static extern bool PeekMessage(out MSGSTRUCT msg, IntPtr hwnd,
+        uint filterMin, uint filterMax, uint removeMsg);
+    [DllImport("user32.dll")] private static extern bool TranslateMessage(ref MSGSTRUCT msg);
+    [DllImport("user32.dll")] private static extern IntPtr DispatchMessage(ref MSGSTRUCT msg);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern IntPtr GetModuleHandle(string? name);
     [DllImport("kernel32.dll")] private static extern IntPtr WaitForSingleObject(IntPtr handle, uint ms);
     private const int GWL_EXSTYLE = -20;
@@ -442,22 +460,44 @@ internal sealed class BackdropWindow : IDisposable
     private static void WaitCompositorClock(uint timeoutMs) =>
         DCompositionWaitForCompositorClock(1u, IntPtr.Zero, timeoutMs);
 
+    private void PumpMessages()
+    {
+        var guard = 0;
+        while (guard++ < 64 && PeekMessage(out var msg, IntPtr.Zero, 0, 0, 1))
+        {
+            TranslateMessage(ref msg);
+            DispatchMessage(ref msg);
+        }
+    }
+
     private void Loop()
     {
         var sincePresent = Stopwatch.StartNew();
-        var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 1800;
+        var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 600;
         var loopTick = 0;
         while (!_stop)
         {
+            // 这条线程自己建了窗口却从来不抽消息队列：窗口会被系统判成「无响应」，
+            // 发往它的消息（DWM/输入/会话变更）在队列里越积越多，DWM 也可能因此停更这个窗口。
+            // 每轮把队列抽空，代价是几次 PeekMessage。
+            PumpMessages();
+
             if (++loopTick >= memEvery)
             {
                 loopTick = 0;
                 try
                 {
-                    var ws = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576;
+                    using var proc = System.Diagnostics.Process.GetCurrentProcess();
+                    proc.Refresh();
+                    var ws = proc.WorkingSet64 / 1048576;
+                    var priv = proc.PrivateMemorySize64 / 1048576;
                     var gc = GC.GetTotalMemory(false) / 1048576;
-                    Diagnostics.Log($"[MEM] 进程={ws}MB 托管={gc}MB 交换链={_swapWidth}×{_swapHeight} " +
-                                    $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} 帧={_frameCount}");
+                    var handles = proc.HandleCount;
+                    var gdi = GetGuiResources(proc.Handle, 0);
+                    var user = GetGuiResources(proc.Handle, 1);
+                    Diagnostics.Log($"[MEM] 进程={ws}MB 私有={priv}MB 托管={gc}MB 句柄={handles} " +
+                                    $"GDI={gdi} USER={user} 交换链={_swapWidth}×{_swapHeight} " +
+                                    $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} SRV新建={_srvCreated} 帧={_frameCount}");
                 }
                 catch { }
             }
@@ -520,8 +560,15 @@ internal sealed class BackdropWindow : IDisposable
                 SyncTopmost();
                 EnsureCaptureExclusion();
 
-                SetWindowPos(_hwnd, _below, rect.X, rect.Y, _swapWidth, _swapHeight,
-                    SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                if (_winX != rect.X || _winY != rect.Y || _winW != _swapWidth || _winH != _swapHeight)
+                {
+                    _winX = rect.X;
+                    _winY = rect.Y;
+                    _winW = _swapWidth;
+                    _winH = _swapHeight;
+                    SetWindowPos(_hwnd, _below, rect.X, rect.Y, _swapWidth, _swapHeight,
+                        SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
 
                 var gotFrame = false;
                 // 用「阻塞抓帧」代替「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
@@ -548,7 +595,12 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
-                if (_loopErrors < 3) Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
+                // 只在出过错时打这一行：以前写成 _loopErrors < 3，正常时恒为 true，
+                // 等于每轮循环（空闲时 100+ 次/秒）都往磁盘追加一行日志——渲染线程直接被打满。
+                if (_loopErrors > 0 && _loopErrors < 3)
+                {
+                    Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
+                }
                 if (gotFrame || (dirty && sincePresent.ElapsedMilliseconds > 16))
                 {
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
@@ -575,6 +627,9 @@ internal sealed class BackdropWindow : IDisposable
                         _latSum = 0; _latMax = 0; _latCount = 0;
                     }
                 }
+
+                // 桌面静止（没有任何新帧）时也要量亮度：文字反色只依赖这个值。
+                MaybeSampleLuminance(rect, bands, p);
 
                 // 等合成器节拍，避免空转打满 CPU
                 if (_swapChain2 != null)
@@ -920,7 +975,18 @@ internal sealed class BackdropWindow : IDisposable
 
     private bool _settingsAdaptive;
     private long _lastLumAt;
+    private const int LumIntervalMs = 150;
     private int _lumLogged;
+
+    /// <summary>按固定节拍量亮度（默认 150ms 一次），与是否抓到新帧无关。</summary>
+    private void MaybeSampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
+    {
+        if (!_settingsAdaptive || _screenSrv == null) return;
+        var now = Environment.TickCount64;
+        if (now - _lastLumAt < LumIntervalMs) return;
+        _lastLumAt = now;
+        SampleLuminance(rect, bands, p);
+    }
 
     private unsafe void SampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
@@ -1110,7 +1176,7 @@ internal sealed class BackdropWindow : IDisposable
         if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
         // 截图保持阶段已经主动解除排除，不能再重新加上去。
         if (_hold) return;
-        if (Environment.TickCount64 - _lastExcludeCheck < 150) return;
+        if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
         _lastExcludeCheck = Environment.TickCount64;
 
         // 只认启动时那一个句柄不够：ClassIsland 换布局/应用设置时会重建岛窗口，
@@ -1167,6 +1233,12 @@ internal sealed class BackdropWindow : IDisposable
 
     private int _topmostLogged;
     private int _paramsLogged;
+    // 上一次真正应用过的窗口位置/尺寸：SetWindowPos 每次都调会让 DWM 每轮重新排一次合成，
+    // 空闲（桌面静止、倒计时期间自己又被排除在抓屏外）时会被叫到 100+ 次/秒。
+    private int _winX = int.MinValue;
+    private int _winY = int.MinValue;
+    private int _winW = -1;
+    private int _winH = -1;
     private int _swapWidth;
     private int _swapHeight;
     private int _loopErrors;
@@ -1174,6 +1246,7 @@ internal sealed class BackdropWindow : IDisposable
     private int _resizeCount;
     private int _frameCount;
     private int _srvLogged;
+    private int _srvCreated;
     private int _presentLogged;
     private int _belowLogged;
     private readonly Stopwatch _latClock = Stopwatch.StartNew();
@@ -1291,6 +1364,7 @@ internal sealed class BackdropWindow : IDisposable
         _screenTexWidth = (int)tex.Description.Width;
         _screenTexHeight = (int)tex.Description.Height;
         _screenSrv = _device.CreateShaderResourceView(tex);
+        _srvCreated++;
         _lastScreenTexture = ptr;
     }
 
@@ -1481,13 +1555,11 @@ internal sealed class BackdropWindow : IDisposable
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
-        // 1.3.30 的做法：每抓到一帧就量一次亮度（不在 250ms/100ms 上节流），
-        // 目标值连续更新，文字档位只由 0.3s 平滑和迟滞决定。
-        if (_settingsAdaptive)
-        {
-            SampleLuminance(rect, bands, p);
-            _lastLumAt = Environment.TickCount64;
-        }
+        // 亮度采样不再挂在 Draw 里：桌面静止时 DD 不出帧，Draw 根本不会被调用，
+        // 亮度目标就一直停在初值 0.5 → 文字恒定判成黑字（课前 120 秒倒计时正好是这个状态：
+        // 倒计时的窗口被排除在抓屏外，桌面一片静止）。改由循环按固定节拍采，
+        // 有没有新帧都采，用上一帧的屏幕纹理即可。
+        MaybeSampleLuminance(rect, bands, p);
 
         _context.PSSetShaderResource(0, null);
         _context.PSSetShaderResource(1, null);
