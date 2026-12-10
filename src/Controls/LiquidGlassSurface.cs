@@ -33,6 +33,9 @@ namespace ClassIsland.LiquidGlass.Controls;
 public sealed class LiquidGlassSurface : Control
 {
     private const double PaddingDip = 18;
+
+    /// <summary>弹簧/投影超出布局边界的余量（DIP），交给交换链留白，避免过冲被裁掉。</summary>
+    private const double SpringMarginDip = 64;
     private const double Overscan = 32;
 
     private readonly GlassSettings _settings;
@@ -440,6 +443,9 @@ public sealed class LiquidGlassSurface : Control
                 StepAdaptiveBackground(dt);
             }
 
+            // 弹簧与预设无关：五个预设都走这一套，只在长度（X）上跟随
+            rects = StepSpring(rects, now, dt);
+
             if (DemoShrink)
             {
                 if (_shrinkStart == default)
@@ -475,34 +481,14 @@ public sealed class LiquidGlassSurface : Control
 
             ApplyPendingForegroundIfPresented();
             SyncTextForeground();
-            // 有挂起的文字反色时要逐帧盯 Present 回执，不能退到 250ms 的巡检节奏
-            SetTickInterval(false, idle: _pendingGray < 0);
+            // 有挂起的文字反色时要逐帧盯 Present 回执，不能退到 250ms 的巡检节奏；
+            // 弹簧没停之前也必须是 16ms，否则一步跨几十毫秒，晃动会被抽成几帧的台阶。
+            var springing = !_wobble.IsIdle;
+            SetTickInterval(springing, idle: _pendingGray < 0 && !springing);
             return;
         }
 
-        _wobble.Stiffness = Math.Clamp(_settings.WobbleFrequency, 0.5, 12);
-        _wobble.Damping = Math.Clamp(_settings.WobbleDamping, 0.05, 1.5);
-
-        var panel = Union(rects);
-        if (DemoWobble)
-        {
-            // 仅用于录制演示：把面板目标宽度按正弦拉动，复现"行变长/变短"时玻璃的晃动
-            if (_demoStart == default)
-            {
-                _demoStart = now;
-            }
-
-            var t = (now - _demoStart).TotalSeconds;
-            // 阶跃（像行里多/少了一个组件），这样才会激起弹簧的过冲
-            var k = (int)(t / 2.4) % 2 == 0 ? 1.22 : 1.0;
-            panel = new PanelRect(panel.X, panel.Y, Math.Max(80, panel.Width * k), panel.Height);
-        }
-
-        _wobble.SetTarget(panel.Width, panel.Height, dt);
-        _wobble.Step(dt);
-        _panel = panel;
-
-        var wobbled = ApplyWobble(rects, panel);
+        var wobbled = StepSpring(rects, now, dt);
 
         // 几何变化必须重画；抓屏仍按刷新率进行，但抓到的内容与上一帧相同就不换帧、不重烘焙。
         var geometryChanged = !SameGeometry(wobbled, _rects);
@@ -980,37 +966,70 @@ public sealed class LiquidGlassSurface : Control
         return new PanelRect(minX, minY, maxX - minX, maxY - minY);
     }
 
-    private List<GlassRect> ApplyWobble(List<GlassRect> rects, PanelRect panel)
+    /// <summary>
+    /// 推进一次弹簧，并把「弹簧当前长度」应用到玻璃带上。两个渲染路径共用，
+    /// 与预设无关：transparent / surface / adaptive / adaptivefull / custom 都有。
+    /// <para>
+    /// 只跟随长度（X）：主界面变长变短时玻璃先慢半拍、再带着一次过冲弹回，
+    /// 组件突然出现的那一下就是「被拉长」的感觉。高度不跟弹簧——增删行时岛屿会在窗内
+    /// 重新居中，整块纵向缩放会把玻璃画到行外面去（Issue #1 Bug 1 那个「瞬移半高」）。
+    /// </para>
+    /// </summary>
+    private List<GlassRect> StepSpring(List<GlassRect> rects, DateTime now, double dt)
+    {
+        _wobble.Stiffness = Math.Clamp(_settings.WobbleFrequency, 0.5, 12);
+        _wobble.Damping = Math.Clamp(_settings.WobbleDamping, 0.05, 1.5);
+
+        var panel = Union(rects);
+        if (DemoWobble)
+        {
+            // 仅用于录制/压测：把面板目标宽度阶跃拉动，复现「行里多/少了一个组件」
+            if (_demoStart == default)
+            {
+                _demoStart = now;
+            }
+
+            var t = (now - _demoStart).TotalSeconds;
+            var k = (int)(t / 2.4) % 2 == 0 ? 1.22 : 1.0;
+            panel = new PanelRect(panel.X, panel.Y, Math.Max(80, panel.Width * k), panel.Height);
+        }
+
+        _wobble.SetTarget(panel.Width, panel.Height, dt);
+        _wobble.Step(dt);
+        _panel = panel;
+
+        return ApplySpringWidth(rects, panel);
+    }
+
+    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel)
     {
         var strength = Math.Clamp(_settings.WobbleStrength, 0, 3);
-        if (strength <= 0.001 || panel.Width <= 0 || panel.Height <= 0)
+        if (strength <= 0.001 || panel.Width <= 0)
         {
             return rects;
         }
 
-        var factorX = (panel.Width + (_wobble.Width - panel.Width) * strength) / panel.Width;
-        if (DemoWobble && DateTime.Now.Second % 2 == 0 && DateTime.Now.Millisecond < 40)
-        {
-            Console.WriteLine($"[LG-DEMO] panel={panel.Width:0.0} wob={_wobble.Width:0.0} fx={factorX:0.000} idle={_wobble.IsIdle}");
-        }
-        var factorY = (panel.Height + (_wobble.Height - panel.Height) * strength) / panel.Height;
-        factorX = Math.Clamp(factorX, 0.6, 1.6);
-        factorY = Math.Clamp(factorY, 0.6, 1.6);
-        if (Math.Abs(factorX - 1) < 0.0005 && Math.Abs(factorY - 1) < 0.0005)
+        var factor = (panel.Width + (_wobble.Width - panel.Width) * strength) / panel.Width;
+        // 上限卡在交换链留白能装下的比例：玻璃比布局宽出去的那一截会被窗口边缘裁掉，
+        // 所以「过冲」最多只能到 margin 用满为止；收窄方向没有裁切问题，留 0.5 的余量。
+        var headroom = SpringMarginDip * 2.0 / panel.Width;
+        factor = Math.Clamp(factor, Math.Max(0.5, 1.0 - headroom), Math.Min(1.6, 1.0 + headroom));
+        if (Math.Abs(factor - 1) < 0.0005)
         {
             return rects;
         }
 
+        // 以面板中心为锚点缩放：岛在窗口里是居中的，变长时左右同时长出去才像「被拉开」
+        var centerX = panel.X + panel.Width / 2;
         var result = new List<GlassRect>(rects.Count);
-        foreach (var rect in rects)
+        foreach (var r in rects)
         {
-            var cx = rect.X + rect.Width / 2;
-            var cy = rect.Y + rect.Height / 2;
-            var w = rect.Width * factorX;
-            var h = rect.Height * factorY;
-            result.Add(new GlassRect(cx - w / 2, cy - h / 2, w, h,
-                Math.Min(rect.Radius, Math.Min(w, h) / 2), rect.Opacity));
+            var w = r.Width * factor;
+            var cx = centerX + (r.X + r.Width / 2 - centerX) * factor;
+            result.Add(new GlassRect(cx - w / 2, r.Y, w, r.Height,
+                Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity));
         }
+
         return result;
     }
 
@@ -1962,9 +1981,12 @@ public sealed class LiquidGlassSurface : Control
 
             var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
             var style = BuildStyle();
+            // 弹簧会把玻璃拉出布局边界（过冲）最多一两成，投影也本来就该露在形状外面。
+            // 交换链/窗口按 32 DIP 外扩，多的区域清成全透明，不然过冲的那一截会被裁掉。
+            var margin = (int)Math.Ceiling(SpringMarginDip * scale);
             var pxI = new System.Drawing.Rectangle(
-                (int)Math.Round(px.X), (int)Math.Round(px.Y),
-                (int)Math.Round(px.Width), (int)Math.Round(px.Height));
+                (int)Math.Round(px.X) - margin, (int)Math.Round(px.Y) - margin,
+                (int)Math.Round(px.Width) + margin * 2, (int)Math.Round(px.Height) + margin * 2);
 
             // 控件本身比玻璃带大：上游给玻璃留了 32 DIP 的投影边距，
             // 真正要画的只是每条玻璃带（rects 的坐标是控件局部、DIP）。
@@ -1976,9 +1998,10 @@ public sealed class LiquidGlassSurface : Control
             foreach (var r in rects)
             {
                 if (r.Width < 2 || r.Height < 2) continue;
+                // 玻璃带坐标跟着窗口外扩同样的量，保持与控件本地的相对位置
                 bands.Add(new GlassLayer(
                     new System.Drawing.Rectangle(
-                        (int)Math.Round(r.X * scale), (int)Math.Round(r.Y * scale),
+                        (int)Math.Round(r.X * scale) + margin, (int)Math.Round(r.Y * scale) + margin,
                         (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
                     r.Radius * scale,
                     forceAlpha ?? r.Opacity));

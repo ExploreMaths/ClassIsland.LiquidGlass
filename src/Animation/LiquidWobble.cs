@@ -87,10 +87,12 @@ internal sealed class LiquidWobble
         var dx = width - _targetWidth;
         var dy = height - _targetHeight;
 
-        // 布局级尺寸跳变（主界面整行出现/消失，高度可能直接翻倍）：弹簧按绝对比例追赶
-        // 会把整块玻璃压扁再带过冲弹回，视觉上像「瞬移半高、1 秒恢复」（Issue #1 Bug 1）。
-        // 变化超过阈值直接吸附，不激发晃动与波纹；阈值带 20 DIP 绝对下限避免小面板误触发。
-        if (Math.Abs(dx) > Math.Max(20.0, _targetWidth * 0.35) ||
+        // 布局级尺寸跳变：弹簧按绝对比例追赶会把整块玻璃压扁再带过冲弹回，
+        // 视觉上像「瞬移半高、1 秒恢复」（Issue #1 Bug 1）。
+        // 宽度这一维要的就是「被拉长」——组件突然出现时弹簧必须接住，所以阈值放宽到
+        // 缩放上限（0.6~1.6）之外才吸附；高度仍然按 35% 吸附，因为增删行时岛屿会重新居中，
+        // 纵向弹簧会把玻璃画到行外面去。
+        if (Math.Abs(dx) > Math.Max(60.0, _targetWidth * 0.6) ||
             Math.Abs(dy) > Math.Max(20.0, _targetHeight * 0.35))
         {
             Reset(width, height);
