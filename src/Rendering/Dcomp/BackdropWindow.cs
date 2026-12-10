@@ -460,6 +460,22 @@ internal sealed class BackdropWindow : IDisposable
     private static void WaitCompositorClock(uint timeoutMs) =>
         DCompositionWaitForCompositorClock(1u, IntPtr.Zero, timeoutMs);
 
+    private static readonly bool ProbeSplit =
+        Environment.GetEnvironmentVariable("LG_PROBE_SPLIT") == "1";
+
+    private static int HandleCount()
+    {
+        try
+        {
+            using var p = System.Diagnostics.Process.GetCurrentProcess();
+            return p.HandleCount;
+        }
+        catch
+        {
+            return -1;
+        }
+    }
+
     private void PumpMessages()
     {
         var guard = 0;
@@ -590,6 +606,8 @@ internal sealed class BackdropWindow : IDisposable
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
 
+                var probe = ProbeSplit;
+                var hStart = probe ? HandleCount() : 0;
                 var gotFrame = false;
                 // 用「阻塞抓帧」代替「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
                 // 不会多压一档轮询间隔；超时只用来让出 CPU，不参与延迟。
@@ -616,6 +634,7 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
+                var hAcq = probe ? HandleCount() : 0;
                 // 只在出过错时打这一行：以前写成 _loopErrors < 3，正常时恒为 true，
                 // 等于每轮循环（空闲时 100+ 次/秒）都往磁盘追加一行日志——渲染线程直接被打满。
                 if (_loopErrors > 0 && _loopErrors < 3)
@@ -649,6 +668,7 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
+                var hPre = probe ? HandleCount() : 0;
                 // 桌面静止（没有任何新帧）时也要量亮度：文字反色只依赖这个值。
                 MaybeSampleLuminance(rect, bands, p);
 
@@ -661,6 +681,13 @@ internal sealed class BackdropWindow : IDisposable
 
                 // 空闲时抓帧本身已经阻塞让出 CPU；只有抓屏不可用时才需要额外睡眠
                 if (_capture.Available == false) _wake.Wait(16);
+
+                if (probe)
+                {
+                    var hEnd = HandleCount();
+                    Diagnostics.Log($"[HB] 开始={hStart} 抓帧后={hAcq} 绘制后={hPre} 等帧后={hEnd} " +
+                                    $"本轮增={hEnd - hStart} 迭代={_iterations} 抓帧={_acquires} 帧={_frameCount}");
+                }
             }
             catch (Exception ex)
             {
