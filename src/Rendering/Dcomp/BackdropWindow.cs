@@ -535,7 +535,7 @@ internal sealed class BackdropWindow : IDisposable
             }
 
             // 保持阶段不再抓帧、不再提交：屏幕上留着最后一帧玻璃，截图就能拍到「玻璃 + 文字」。
-            if (_hold) { _wake.Wait(20); continue; }
+            if (_hold) { Thread.Sleep(20); continue; }
 
             Rectangle rect;
             BackdropStyle p;
@@ -556,7 +556,7 @@ internal sealed class BackdropWindow : IDisposable
             {
                 if (rect.Width < 8 || rect.Height < 8)
                 {
-                    _wake.Wait(16);
+                    Thread.Sleep(16);
                     continue;
                 }
 
@@ -691,7 +691,9 @@ internal sealed class BackdropWindow : IDisposable
                     var minMs = gotFrame ? 4.0 : 8.0;
                     if (spentMs < minMs)
                     {
-                        _wake.Wait((int)Math.Floor(minMs - spentMs));
+                        // 注意不能用 _wake：Update() 每 tick 都会 Set 它，事件永远是 signaled，
+                        // Wait 直接返回，等于没睡（这就是之前空转上百万次/秒的直接原因）。
+                        Thread.Sleep((int)Math.Floor(minMs - spentMs));
                     }
                 }
 
