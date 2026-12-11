@@ -1249,18 +1249,16 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _notificationStartedAt = DateTime.MinValue;
 
     /// <summary>
-    /// 只在「波纹动画正在铺满整个主界面」的那一小段里冻结文字取色。
+    /// 提醒播放期间（波纹把整个主界面刷成主题色、准备上课倒计时把岛刷成主题色）
+    /// 一律冻结文字取色，交给宿主自己的对比色。
     /// <para>
-    /// 早期版本是整个提醒播放期间都冻结（1.3.30 的语义）。但 ClassIsland 的课前 120 秒倒计时
-    /// 本身也是一条提醒，于是一整段倒计时里文字都被还原成宿主原生黑字，浅色主题壁纸一暗就看不见；
-    /// 倒计时结束后又要等下一次亮度采样才翻回来，肉眼就是「过很久才突然自适应」。
-    /// 波纹真正把整屏刷成主题色的时间只有开头一两秒，冻结窗口跟着收窄到这段时间。
+    /// 曾经把冻结窗口收窄到开头 2.5 秒，结果窗口一过，自适应就按「玻璃背后的壁纸亮度」
+    /// 把文字刷成黑色——可这时岛是主题色（深蓝）的，黑字直接糊掉，而且亮度采样每一拍都在
+    /// 两种背景之间跳，文字跟着每 200ms 黑白翻一次（E2E 日志里 2 秒内 400 多次翻档）。
+    /// 波纹和倒计时都是「整岛换底色」，底色不是壁纸，这时任何按壁纸亮度做的取色都是错的。
     /// </para>
     /// </summary>
-    private static readonly TimeSpan NotificationFreeze = TimeSpan.FromSeconds(2.5);
-
-    private bool ForegroundFrozen =>
-        _notificationPlaying && DateTime.UtcNow - _notificationStartedAt < NotificationFreeze;
+    private bool ForegroundFrozen => _notificationPlaying;
 
     /// <summary>
     /// 波纹提醒期间把宿主前景色还原成原生值，结束后再交还给背景亮度自适应。
