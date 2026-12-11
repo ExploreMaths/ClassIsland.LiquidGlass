@@ -213,6 +213,38 @@ jobs:
           Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
           Copy-Item ci/data/Config/ComponentLayouts/Default.json out/his-ComponentLayout.json -Force
 
+      - name: Shift timetable so the next lesson starts N seconds after launch
+        if: github.event.inputs.classin != ''
+        shell: pwsh
+        run: |
+          $n = [int]'${{ github.event.inputs.classin }}'
+          $p = "ci/data/Profiles/Default.json"
+          $j = Get-Content $p -Raw -Encoding utf8 | ConvertFrom-Json
+          $now = Get-Date
+          $target = $now.AddSeconds($n)
+          $bestStart = $null
+          foreach ($k in $j.TimeLayouts.PSObject.Properties.Name) {
+            foreach ($it in $j.TimeLayouts.$k.Layouts) {
+              if ($it.TimeType -ne 0) { continue }
+              $st = [datetime]::ParseExact($it.StartTime, 'HH:mm:ss', $null)
+              $cand = $now.Date.Add($st.TimeOfDay)
+              if ($cand -lt $now.AddMinutes(2)) { continue }
+              if ($bestStart -eq $null -or $cand -lt $bestStart) { $bestStart = $cand }
+            }
+          }
+          if ($bestStart -eq $null) { Write-Host "Shift: 今天没有可挪的课"; exit 0 }
+          $delta = $target - $bestStart
+          Write-Host "Shift: 把 $($bestStart.ToString('HH:mm:ss')) 的课挪到 $($target.ToString('HH:mm:ss'))，位移 $([int]$delta.TotalSeconds)s"
+          foreach ($k in $j.TimeLayouts.PSObject.Properties.Name) {
+            foreach ($it in $j.TimeLayouts.$k.Layouts) {
+              foreach ($f in @('StartTime','EndTime')) {
+                $t = [datetime]::ParseExact($it.$f, 'HH:mm:ss', $null)
+                $it.$f = $t.Add($delta).ToString('HH:mm:ss')
+              }
+            }
+          }
+          $j | ConvertTo-Json -Depth 20 | Set-Content $p -Encoding utf8
+
       # 等宽字体基础字符铺满整屏：字形有笔直的竖/横笔画，折射位移在笔画上肉眼可查，
       # 色散在黑白边界上会直接显成红/蓝细边
       - name: Draw monospace glyph wallpaper and set it
@@ -379,6 +411,14 @@ jobs:
 
           # 运动背景下先跑 15s 冷启动，再续采 20s：端到端与 [LG-STAT] 都是每秒一条，
           # 合计 35s 能拿到三十多个样本，比静止桌面的个位数样本可靠得多。
+          # 上课波纹：课表被挪到启动后 N 秒，这里从 N-3s 开始连拍 30 张 ×200ms，
+          # 正好罩住「准备上课倒计时 → 上课波纹」这一整段。
+          if ('${{ github.event.inputs.classin }}' -match '^[0-9]+$') {
+            $n = [int]'${{ github.event.inputs.classin }}'
+            Start-Sleep ([Math]::Max(0, $n - 3))
+            for ($i = 0; $i -lt 30; $i++) { Shot ("shot-class-{0:d2}.png" -f $i); Start-Sleep -Milliseconds 200 }
+          }
+
           Start-Sleep 15; RaiseCiWindow; Shot "shot-15s.png"
           Start-Sleep 20; RaiseCiWindow; Shot "shot-motion-35s.png"
 
