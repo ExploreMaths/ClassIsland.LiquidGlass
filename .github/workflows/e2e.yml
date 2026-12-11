@@ -53,7 +53,7 @@ on:
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -271,16 +271,25 @@ jobs:
           $w, $h = 1920, 1080
           $bmp = New-Object System.Drawing.Bitmap $w, $h
           $g = [System.Drawing.Graphics]::FromImage($bmp)
+          $plain = '${{ github.event.inputs.wallmode }}' -eq 'darkplain'
+          if ($plain) {
+            # 纯净深色底：不铺字符，避免壁纸上的字透过半透明岛被误看成「文字重影」
+            $pb = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
+              (New-Object System.Drawing.Point 0, 0), (New-Object System.Drawing.Point $w, $h),
+              [System.Drawing.Color]::FromArgb(38, 40, 46), [System.Drawing.Color]::FromArgb(12, 13, 16))
+            $g.FillRectangle($pb, 0, 0, $w, $h)
+            $pb.Dispose()
+          }
           $dark = '${{ github.event.inputs.wallmode }}' -eq 'dark'
           if ($dark) { $g.Clear([System.Drawing.Color]::FromArgb(24, 25, 28)) } else { $g.Clear([System.Drawing.Color]::White) }
           $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
           $font = New-Object System.Drawing.Font('Consolas', 18, [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
           $chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz+-*/=<>'
           $line = ($chars * 4)
-          for ($y = 0; $y -lt $h; $y += 22) {
+          if (-not $plain) { for ($y = 0; $y -lt $h; $y += 22) {
               $brush = if ($dark) { [System.Drawing.Brushes]::Gainsboro } else { [System.Drawing.Brushes]::Black }
               $g.DrawString($line, $font, $brush, 0, $y)
-          }
+          } }
           $g.Dispose(); $font.Dispose()
           if ('${{ github.event.inputs.wallmode }}' -eq 'photo') {
               # README 的截图就是这张窗影照片：截下半部分（避开原截图里的岛），铺满 1920×1080
