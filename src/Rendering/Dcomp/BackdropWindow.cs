@@ -238,6 +238,11 @@ internal sealed class BackdropWindow : IDisposable
     // 不冻结的话，解除排除的瞬间 DD 就会把岛抓进玻璃，出现重影。
     private readonly double _holdSeconds = ParseHoldSeconds();
     private volatile bool _hold;
+    // 截图保持的另一种形态：解除排除后只冻结「背景纹理」，几何/文字照常合成。
+    // 这样长录像里岛的宽窄变化、文字都能实时跟，不会出现冻住的玻璃比岛宽/窄。
+    private readonly bool _holdLiveRequested = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD_LIVE") == "1";
+    private bool _holdLive;
+    private ID3D11Texture2D? _frozenScreen;
     private readonly Stopwatch _loopClock = Stopwatch.StartNew();
 
     private BackdropWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
@@ -527,15 +532,51 @@ internal sealed class BackdropWindow : IDisposable
                 // 解除排除后单独抓一帧整屏——DD 拿到的是合成后的桌面，
                 // 岛的文字（另一个窗口）和玻璃都会出现在这一帧里，正是用户眼睛看到的画面。
                 Thread.Sleep(250);
+                var frozen = false;
                 if (_capture.TryAcquire(out var holdTex, out _, 8) && holdTex != null)
                 {
-                    try { DumpRawScreen(holdTex, "liquidglass-dcomp-live.png"); }
+                    try
+                    {
+                        DumpRawScreen(holdTex, "liquidglass-dcomp-live.png");
+                        if (_holdLiveRequested)
+                        {
+                            // 把这一帧拷到自己的纹理里当「冻住的后景」，
+                            // 之后不再抓屏（避免把玻璃自己抓进去形成重影），但继续合成。
+                            var d = holdTex.Description;
+                            _frozenScreen?.Dispose();
+                            _frozenScreen = _device.CreateTexture2D(new Texture2DDescription
+                            {
+                                Width = d.Width,
+                                Height = d.Height,
+                                MipLevels = 1,
+                                ArraySize = 1,
+                                Format = d.Format,
+                                SampleDescription = new SampleDescription(1, 0),
+                                Usage = ResourceUsage.Default,
+                                BindFlags = BindFlags.ShaderResource,
+                            });
+                            _context.CopyResource(_frozenScreen, holdTex);
+                            frozen = true;
+                        }
+                    }
                     finally { _capture.Release(); holdTex.Dispose(); }
+                }
+                if (frozen && _frozenScreen != null)
+                {
+                    _screenSrv?.Dispose();
+                    _screenSrv = _device.CreateShaderResourceView(_frozenScreen);
+                    _lastScreenTexture = _frozenScreen.NativePointer;
+                    _screenTexWidth = (int)_frozenScreen.Description.Width;
+                    _screenTexHeight = (int)_frozenScreen.Description.Height;
+                    _holdLive = true;
+                    _dirty = true;
+                    Diagnostics.Log("[DComp] 截图保持（保持合成）：背景纹理已冻结，几何与文字继续实时合成");
                 }
             }
 
             // 保持阶段不再抓帧、不再提交：屏幕上留着最后一帧玻璃，截图就能拍到「玻璃 + 文字」。
-            if (_hold) { Thread.Sleep(20); continue; }
+            // 保持合成的模式除外——它只是不再抓屏，仍然按最新几何上屏。
+            if (_hold && !_holdLive) { Thread.Sleep(20); continue; }
 
             Rectangle rect;
             BackdropStyle p;
@@ -614,7 +655,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 用「阻塞抓帧」代替「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
                 // 不会多压一档轮询间隔；超时只用来让出 CPU，不参与延迟。
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
-                if (_capture.TryAcquire(out var tex, out _, 8) && tex != null)
+                if (!_holdLive && _capture.TryAcquire(out var tex, out _, 8) && tex != null)
                 {
                     _acquires++;
                     try

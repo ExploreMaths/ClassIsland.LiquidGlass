@@ -53,7 +53,7 @@ on:
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -82,6 +82,20 @@ on:
         description: '把最近一节课的起始时间挪到启动后 N 秒（复现上课波纹/准备上课倒计时；留空=不动课表）'
         type: string
         default: ''
+      winmode:
+        description: '课表位移基准：start=把最近一节课的「上课时间」挪到 N 秒；end=把「下课时间」挪到 N 秒'
+        type: choice
+        options: ['start', 'end']
+        default: 'start'
+      recwait:
+        description: '开始录屏前等待秒数（对齐全课表时间点，从 0 计时=启动后）'
+        type: string
+        default: '0'
+      holdlive:
+        description: '截图保持时继续合成（只冻结背景纹理，几何/文字照常实时）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       hold:
         description: '截图保持秒数（解除排除并冻结玻璃，截图能看到玻璃+文字）'
         type: string
@@ -235,6 +249,7 @@ jobs:
         shell: pwsh
         run: |
           $n = [int]'${{ github.event.inputs.classin }}'
+          $byEnd = '${{ github.event.inputs.winmode }}' -eq 'end'
           $p = "ci/data/Profiles/Default.json"
           $j = Get-Content $p -Raw -Encoding utf8 | ConvertFrom-Json
           $now = Get-Date
@@ -250,8 +265,21 @@ jobs:
             }
           }
           if ($bestStart -eq $null) { Write-Host "Shift: 今天没有可挪的课"; exit 0 }
+          if ($byEnd) {
+            # 按下课时间对齐：把这一节课的 EndTime 挪到 target，StartTime 跟着平移（整节课落到过去，进入上课中）
+            $endStr = $null
+            foreach ($k in $j.TimeLayouts.PSObject.Properties.Name) {
+              foreach ($it in $j.TimeLayouts.$k.Layouts) {
+                if ($it.TimeType -ne 0) { continue }
+                if ($it.StartTime -eq $bestStart.ToString('HH:mm:ss')) { $endStr = $it.EndTime; break }
+              }
+              if ($endStr) { break }
+            }
+            if (-not $endStr) { Write-Host "Shift: 没找到这节课的 EndTime"; exit 0 }
+            $bestStart = $now.Date.Add([datetime]::ParseExact($endStr, 'HH:mm:ss', $null).TimeOfDay)
+          }
           $delta = $target - $bestStart
-          Write-Host "Shift: 把 $($bestStart.ToString('HH:mm:ss')) 的课挪到 $($target.ToString('HH:mm:ss'))，位移 $([int]$delta.TotalSeconds)s"
+          Write-Host "Shift($(if ($byEnd) {'end'} else {'start'})): 基准 $($bestStart.ToString('HH:mm:ss')) → $($target.ToString('HH:mm:ss'))，位移 $([int]$delta.TotalSeconds)s"
           foreach ($k in $j.TimeLayouts.PSObject.Properties.Name) {
             foreach ($it in $j.TimeLayouts.$k.Layouts) {
               foreach ($f in @('StartTime','EndTime')) {
@@ -271,14 +299,21 @@ jobs:
           $w, $h = 1920, 1080
           $bmp = New-Object System.Drawing.Bitmap $w, $h
           $g = [System.Drawing.Graphics]::FromImage($bmp)
-          $plain = '${{ github.event.inputs.wallmode }}' -eq 'darkplain'
-          $dark = '${{ github.event.inputs.wallmode }}' -eq 'dark'
+          $mode = '${{ github.event.inputs.wallmode }}'
+          $dark = $mode -eq 'dark'
+          $plain = $mode -eq 'darkplain' -or $mode -eq 'lightplain'
           if ($dark) { $g.Clear([System.Drawing.Color]::FromArgb(24, 25, 28)) } else { $g.Clear([System.Drawing.Color]::White) }
           if ($plain) {
-            # 纯净深色底：不铺字符，避免壁纸上的字透过半透明岛被误看成「文字重影」
+            # 纯净底色：不铺字符，避免壁纸上的字透过半透明岛被误看成「文字重影」
+            if ($mode -eq 'lightplain') {
+              $c0 = [System.Drawing.Color]::FromArgb(252, 252, 253)
+              $c1 = [System.Drawing.Color]::FromArgb(226, 229, 234)
+            } else {
+              $c0 = [System.Drawing.Color]::FromArgb(38, 40, 46)
+              $c1 = [System.Drawing.Color]::FromArgb(12, 13, 16)
+            }
             $pb = New-Object System.Drawing.Drawing2D.LinearGradientBrush(
-              (New-Object System.Drawing.Point 0, 0), (New-Object System.Drawing.Point $w, $h),
-              [System.Drawing.Color]::FromArgb(38, 40, 46), [System.Drawing.Color]::FromArgb(12, 13, 16))
+              (New-Object System.Drawing.Point 0, 0), (New-Object System.Drawing.Point $w, $h), $c0, $c1)
             $g.FillRectangle($pb, 0, 0, $w, $h)
             $pb.Dispose()
           }
@@ -352,6 +387,7 @@ jobs:
             $env:LG_DCOMP_NO_EXCLUDE = '0'
             $env:LG_DCOMP_KEEP_GLASS_CAPTURABLE = '1'
           }
+          if ('${{ github.event.inputs.holdlive }}' -eq 'on') { $env:LG_DCOMP_HOLD_LIVE = '1' }
           if ('${{ github.event.inputs.hold }}' -and '${{ github.event.inputs.hold }}' -ne '0') {
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'
           }
@@ -447,6 +483,10 @@ jobs:
           # 拿到的就是「玻璃 + 岛 + 遮罩」的真实画面，没有自抓重影。
           if ('${{ github.event.inputs.recsec }}' -match '^[0-9]+$' -and [int]'${{ github.event.inputs.recsec }}' -gt 0) {
             $sec = [int]'${{ github.event.inputs.recsec }}'
+            if ('${{ github.event.inputs.recwait }}' -match '^[0-9]+$') {
+              $wait = [int]'${{ github.event.inputs.recwait }}'
+              if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
+            }
             $fps = 8
             if ('${{ github.event.inputs.recfps }}' -match '^[0-9]+$') { $fps = [Math]::Max(1, [int]'${{ github.event.inputs.recfps }}') }
             New-Item -ItemType Directory -Force out/rec2 | Out-Null
