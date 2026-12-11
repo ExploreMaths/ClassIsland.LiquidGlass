@@ -1153,12 +1153,23 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
-            var fw = Math.Max(2, (int)Math.Round(focus.Width * 0.7));
-            var fh = Math.Max(2, (int)Math.Round(focus.Height * 0.7));
-            var sample = new Rectangle(
-                focus.X + (focus.Width - fw) / 2,
-                focus.Y + (focus.Height - fh) / 2,
-                fw, fh);
+            // 不能再量玻璃带本身：本进程的窗口全被排除在捕获之外，DD 在那个区域给的是
+            // 一片纯黑，量出来恒为 0，亮壁纸上就会误判成「该用白字」。
+            // 改成量玻璃正下方/正上方的一条壁纸带：那里没有岛、也没有被排除的黑洞。
+            var outRect = _capture.OutputRect;
+            var fw2 = Math.Max(2, (int)Math.Round(focus.Width * 0.5));
+            var stripH = 12;
+            var belowY = focus.Bottom + 14;
+            Rectangle sample;
+            if (belowY + stripH <= outRect.Bottom)
+            {
+                sample = new Rectangle(focus.X + (focus.Width - fw2) / 2, belowY, fw2, stripH);
+            }
+            else
+            {
+                var aboveY = Math.Max(outRect.Top, focus.Top - 14 - stripH);
+                sample = new Rectangle(focus.X + (focus.Width - fw2) / 2, aboveY, fw2, stripH);
+            }
 
             SetConstants(sample, Array.Empty<GlassLayer>(), p, Vector2.Zero);
             _context.OMSetRenderTargets(_lumRtv!);
