@@ -65,6 +65,10 @@ on:
         type: choice
         options: ['color', 'bw']
         default: 'color'
+      classin:
+        description: '把最近一节课的起始时间挪到启动后 N 秒（复现上课波纹/准备上课倒计时；留空=不动课表）'
+        type: string
+        default: ''
       hold:
         description: '截图保持秒数（解除排除并冻结玻璃，截图能看到玻璃+文字）'
         type: string
