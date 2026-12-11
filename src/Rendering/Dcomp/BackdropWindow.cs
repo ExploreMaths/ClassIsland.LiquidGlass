@@ -675,6 +675,13 @@ internal sealed class BackdropWindow : IDisposable
                             _rawDumped++;
                         }
                         Draw(rect, bands, p);
+                        // 亮度必须在纹理有效期内量（见 SampleLuminance 注释）
+                        var lumNow = Environment.TickCount64;
+                        if (_settingsAdaptive && lumNow - _lastLumAt >= LumIntervalMs)
+                        {
+                            _lastLumAt = lumNow;
+                            SampleLuminance(rect, bands, p);
+                        }
                         if (_record) TryRecordBackground(tex);
                         gotFrame = true;
                     }
@@ -721,8 +728,6 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var hPre = probe ? HandleCount() : 0;
-                // 桌面静止（没有任何新帧）时也要量亮度：文字反色只依赖这个值。
-                MaybeSampleLuminance(rect, bands, p);
 
                 // 等合成器节拍，避免空转打满 CPU
                 if (_frameLatencyHandle != IntPtr.Zero)
@@ -1178,9 +1183,9 @@ internal sealed class BackdropWindow : IDisposable
     {
         try
         {
-            // 采样点不能落在玻璃带里：本进程窗口全被排除在捕获之外，DD 在那些位置给的是纯黑，
-            // 量出来恒为 0 —— 亮壁纸也会被判成「该用白字」。
-            // 改成量宿主窗口矩形之外、上下各一条壁纸带，取较亮的那个。
+            // 必须在 DD 纹理仍然有效的这一帧里量：Release 之后再采样，DD 可能已经回收/清空那张表面，
+            // 读回来就是纯黑 —— 亮壁纸于是被判成「该用白字」，同时亮度在 0 与真实值之间抖，字就黑白来回闪。
+            // 取法沿用 1.3：量玻璃带中间 70%，避开折射边缘与边光。
             var focus = rect;
             if (bands.Length > 0)
             {
@@ -1196,49 +1201,22 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
-            var outRect = _capture.OutputRect;
-            if (!GetWindowRect(_below, out var hr))
-            {
-                hr = new NativeRect { Left = focus.X, Top = focus.Y, Right = focus.Right, Bottom = focus.Bottom };
-            }
+            var fw = Math.Max(2, (int)Math.Round(focus.Width * 0.7));
+            var fh = Math.Max(2, (int)Math.Round(focus.Height * 0.7));
+            var sample = new Rectangle(
+                focus.X + (focus.Width - fw) / 2,
+                focus.Y + (focus.Height - fh) / 2,
+                fw, fh);
 
-            var left = Math.Max(hr.Left, focus.Left);
-            var right = Math.Min(hr.Right, focus.Right);
-            if (right - left < 40)
-            {
-                left = Math.Max(outRect.Left, focus.X);
-                right = Math.Min(outRect.Right, focus.Right);
-            }
-            var sw = Math.Max(24, Math.Min(right - left, 720));
-            var sx = left + Math.Max(0, (right - left - sw) / 2);
-            const int stripH = 14;
-
-            var cands = new List<Rectangle>(2);
-            var below = new Rectangle(sx, hr.Bottom + 8, sw, stripH);
-            if (below.Bottom <= outRect.Bottom) cands.Add(below);
-            var above = new Rectangle(sx, Math.Max(outRect.Top, hr.Top - 8 - stripH), sw, stripH);
-            if (above.Bottom <= outRect.Bottom && above.Top >= outRect.Top) cands.Add(above);
-            if (cands.Count == 0) cands.Add(focus);
-
-            double best = -1;
-            foreach (var c in cands)
-            {
-                var v = SampleRegionOnce(c, p);
-                if (v < 0) continue;
-                if (v > best) best = v;
-            }
-            if (best < 0) return;
-
-            // 两条带都接近纯黑：说明都被排除窗口挖掉了，保持上一次的值，避免黑白来回闪
-            if (best < 0.02 && _lastLum >= 0) best = _lastLum;
-            _lastLum = best;
+            var lum = SampleRegionOnce(sample, p);
+            if (lum < 0) return;
 
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
             {
-                Diagnostics.Log($"[DComp] 亮度采样={best:F3}（第 {_lumLogged} 次，条带 {cands[0].X},{cands[0].Y} {cands[0].Width}×{cands[0].Height}）");
+                Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
             }
             _lumLogged++;
-            Luminance?.Invoke(best);
+            Luminance?.Invoke(lum);
         }
         catch (Exception ex)
         {
@@ -1246,7 +1224,6 @@ internal sealed class BackdropWindow : IDisposable
             Diagnostics.Log("[DComp] 亮度采样失败，关闭自适应：" + ex.Message);
         }
     }
-
 
     private readonly long _startedAt = Environment.TickCount64;
     private long _lastDumpAt;
