@@ -1289,28 +1289,12 @@ public sealed class LiquidGlassSurface : Control
             _freezeLifted = false;
             _pendingGray = -1;
             _pendingAckVersion = 0;
-            RestorePatchedText();
-            if (_foregroundSaved)
-            {
-                try
-                {
-                    if (_originalForeground != null)
-                    {
-                        WriteAppSetting("CustomForegroundColor", _originalForeground);
-                    }
-
-                    if (_originalForegroundEnabled != null)
-                    {
-                        WriteAppSetting("IsCustomForegroundColorEnabled", _originalForegroundEnabled);
-                    }
-                }
-                catch
-                {
-                    // 宿主设置拿不到就算了
-                }
-            }
-
-            Diagnostics.Log("波纹提醒开始：已还原宿主原生前景色");
+            // 提醒期间整个岛被刷成主题色（波纹遮罩 / 准备上课倒计时遮罩），文字必须用
+            // 「主题色上的对比色」。宿主原生前景色是浅色主题的黑字，压在深蓝遮罩上直接糊掉，
+            // 这就是用户看到的「波纹时文字被强制变黑」。
+            var tier = AccentForegroundTier();
+            ApplyForegroundLevel(tier);
+            Diagnostics.Log($"波纹提醒开始：文字改用主题色对比色（{(tier >= 0.5 ? "白" : "黑")}）");
         }
         else
         {
@@ -1319,6 +1303,42 @@ public sealed class LiquidGlassSurface : Control
             _luminanceMeasured = false;
             Diagnostics.Log("波纹提醒结束：恢复自适应前景色");
         }
+    }
+
+    /// <summary>
+    /// 主题色上的对比色档位：1=白字，0=黑字。
+    /// 取宿主自己的 <c>TextOnAccentFillColorPrimaryBrush</c>（遮罩正文用的就是这个），
+    /// 拿不到就按遮罩底色 <c>AccentFillColorDefaultBrush</c> 的亮度反推，再不行按深色遮罩给白字。
+    /// </summary>
+    private static double AccentForegroundTier()
+    {
+        try
+        {
+            var app = Application.Current;
+            if (app != null &&
+                app.TryGetResource("TextOnAccentFillColorPrimaryBrush", out var onAccent) &&
+                onAccent is ISolidColorBrush fg)
+            {
+                var c = fg.Color;
+                var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+                return lum >= 0.5 ? 1.0 : 0.0;
+            }
+
+            if (app != null &&
+                app.TryGetResource("AccentFillColorDefaultBrush", out var accent) &&
+                accent is ISolidColorBrush bg)
+            {
+                var c = bg.Color;
+                var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+                return lum >= 0.5 ? 0.0 : 1.0;
+            }
+        }
+        catch
+        {
+            // 资源拿不到就走兜底
+        }
+
+        return 1.0;
     }
 
     /// <summary>
