@@ -527,22 +527,17 @@ internal sealed class BackdropWindow : IDisposable
             if (_holdSeconds > 0 && !_hold && _loopClock.Elapsed.TotalSeconds >= _holdSeconds)
             {
                 _hold = true;
-                var released = ReleaseCaptureExclusion();
-                Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
-                // 解除排除后单独抓一帧整屏——DD 拿到的是合成后的桌面，
-                // 岛的文字（另一个窗口）和玻璃都会出现在这一帧里，正是用户眼睛看到的画面。
-                Thread.Sleep(250);
                 var frozen = false;
-                if (_capture.TryAcquire(out var holdTex, out _, 8) && holdTex != null)
+                if (_holdLiveRequested)
                 {
-                    try
+                    // 关键顺序：先在「宿主仍被排除」的状态下抓这一帧当冻住的后景，
+                    // 这时背景里没有岛自己的文字；再解除排除，玻璃才会进截图。
+                    // 顺序反了就会把岛的文字冻进玻璃背景，和真实文字叠成重影。
+                    if (_capture.TryAcquire(out var bgTex, out _, 8) && bgTex != null)
                     {
-                        DumpRawScreen(holdTex, "liquidglass-dcomp-live.png");
-                        if (_holdLiveRequested)
+                        try
                         {
-                            // 把这一帧拷到自己的纹理里当「冻住的后景」，
-                            // 之后不再抓屏（避免把玻璃自己抓进去形成重影），但继续合成。
-                            var d = holdTex.Description;
+                            var d = bgTex.Description;
                             _frozenScreen?.Dispose();
                             _frozenScreen = _device.CreateTexture2D(new Texture2DDescription
                             {
@@ -555,12 +550,25 @@ internal sealed class BackdropWindow : IDisposable
                                 Usage = ResourceUsage.Default,
                                 BindFlags = BindFlags.ShaderResource,
                             });
-                            _context.CopyResource(_frozenScreen, holdTex);
+                            _context.CopyResource(_frozenScreen, bgTex);
                             frozen = true;
                         }
+                        finally { _capture.Release(); bgTex.Dispose(); }
                     }
+                }
+
+                var released = ReleaseCaptureExclusion();
+                Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
+
+                // 解除排除后单独抓一帧整屏——DD 拿到的是合成后的桌面，
+                // 岛的文字（另一个窗口）和玻璃都会出现在这一帧里，正是用户眼睛看到的画面。
+                Thread.Sleep(250);
+                if (_capture.TryAcquire(out var holdTex, out _, 8) && holdTex != null)
+                {
+                    try { DumpRawScreen(holdTex, "liquidglass-dcomp-live.png"); }
                     finally { _capture.Release(); holdTex.Dispose(); }
                 }
+
                 if (frozen && _frozenScreen != null)
                 {
                     _screenSrv?.Dispose();
