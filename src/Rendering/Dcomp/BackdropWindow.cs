@@ -1100,44 +1100,87 @@ internal sealed class BackdropWindow : IDisposable
         SampleLuminance(rect, bands, p);
     }
 
+    private double _precomputedLum = -1;
+    private double _lastLum = -1;
+
+    /// <summary>按区域把 DD 帧降采样到 5×5 后求平均亮度；区域越界或未绑纹理返回 -1。</summary>
+    private unsafe double SampleRegionOnce(Rectangle region, BackdropStyle p)
+    {
+        if (_screenSrv == null) return -1;
+        if (region.Width < 2 || region.Height < 2) return -1;
+        var outRect = _capture.OutputRect;
+        if (!region.IntersectsWith(outRect)) return -1;
+
+        if (_lumTex == null)
+        {
+            var desc = new Texture2DDescription
+            {
+                Width = 5,
+                Height = 5,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.RenderTarget,
+                CPUAccessFlags = CpuAccessFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            };
+            _lumTex = _device.CreateTexture2D(desc);
+            _lumRtv = _device.CreateRenderTargetView(_lumTex);
+            _lumStaging = _device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = 5,
+                Height = 5,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Staging,
+                CPUAccessFlags = CpuAccessFlags.Read,
+                BindFlags = BindFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+        }
+
+        SetConstants(region, Array.Empty<GlassLayer>(), p, Vector2.Zero);
+        _context.OMSetRenderTargets(_lumRtv!);
+        _context.RSSetViewport(new Viewport(0, 0, 5, 5));
+        _context.PSSetShader(_psDown);
+        _context.PSSetShaderResource(0, _screenSrv);
+        _context.Draw(3, 0);
+
+        _context.CopyResource(_lumStaging!, _lumTex);
+        var mapped = _context.Map(_lumStaging!, 0, MapMode.Read);
+        try
+        {
+            double sum = 0;
+            for (var y = 0; y < 5; y++)
+            {
+                var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                for (var x = 0; x < 5; x++)
+                {
+                    var b = row[x * 4 + 0] / 255.0;
+                    var g = row[x * 4 + 1] / 255.0;
+                    var r = row[x * 4 + 2] / 255.0;
+                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                }
+            }
+            return sum / 25.0;
+        }
+        finally
+        {
+            _context.Unmap(_lumStaging!, 0);
+        }
+    }
+
     private unsafe void SampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
         try
         {
-            if (_lumTex == null)
-            {
-                var desc = new Texture2DDescription
-                {
-                    Width = 5,
-                    Height = 5,
-                    MipLevels = 1,
-                    ArraySize = 1,
-                    Format = Format.B8G8R8A8_UNorm,
-                    SampleDescription = new SampleDescription(1, 0),
-                    Usage = ResourceUsage.Default,
-                    BindFlags = BindFlags.RenderTarget,
-                    CPUAccessFlags = CpuAccessFlags.None,
-                    MiscFlags = ResourceOptionFlags.None
-                };
-                _lumTex = _device.CreateTexture2D(desc);
-                _lumRtv = _device.CreateRenderTargetView(_lumTex);
-                _lumStaging = _device.CreateTexture2D(new Texture2DDescription
-                {
-                    Width = 5,
-                    Height = 5,
-                    MipLevels = 1,
-                    ArraySize = 1,
-                    Format = Format.B8G8R8A8_UNorm,
-                    SampleDescription = new SampleDescription(1, 0),
-                    Usage = ResourceUsage.Staging,
-                    CPUAccessFlags = CpuAccessFlags.Read,
-                    BindFlags = BindFlags.None,
-                    MiscFlags = ResourceOptionFlags.None
-                });
-            }
-
-            // 1.3.30 的取法：只量玻璃带中间 70%，避开折射边缘和边光，
-            // 取到的才是「玻璃下面真实是什么颜色」；没有玻璃带就退回整窗中心。
+            // 采样点不能落在玻璃带里：本进程窗口全被排除在捕获之外，DD 在那些位置给的是纯黑，
+            // 量出来恒为 0 —— 亮壁纸也会被判成「该用白字」。
+            // 改成量宿主窗口矩形之外、上下各一条壁纸带，取较亮的那个。
             var focus = rect;
             if (bands.Length > 0)
             {
@@ -1153,60 +1196,49 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
-            // 不能再量玻璃带本身：本进程的窗口全被排除在捕获之外，DD 在那个区域给的是
-            // 一片纯黑，量出来恒为 0，亮壁纸上就会误判成「该用白字」。
-            // 改成量玻璃正下方/正上方的一条壁纸带：那里没有岛、也没有被排除的黑洞。
             var outRect = _capture.OutputRect;
-            var fw2 = Math.Max(2, (int)Math.Round(focus.Width * 0.5));
-            var stripH = 12;
-            var belowY = focus.Bottom + 14;
-            Rectangle sample;
-            if (belowY + stripH <= outRect.Bottom)
+            if (!GetWindowRect(_below, out var hr))
             {
-                sample = new Rectangle(focus.X + (focus.Width - fw2) / 2, belowY, fw2, stripH);
-            }
-            else
-            {
-                var aboveY = Math.Max(outRect.Top, focus.Top - 14 - stripH);
-                sample = new Rectangle(focus.X + (focus.Width - fw2) / 2, aboveY, fw2, stripH);
+                hr = new NativeRect { Left = focus.X, Top = focus.Y, Right = focus.Right, Bottom = focus.Bottom };
             }
 
-            SetConstants(sample, Array.Empty<GlassLayer>(), p, Vector2.Zero);
-            _context.OMSetRenderTargets(_lumRtv!);
-            _context.RSSetViewport(new Viewport(0, 0, 5, 5));
-            _context.PSSetShader(_psDown);
-            _context.PSSetShaderResource(0, _screenSrv);
-            _context.Draw(3, 0);
-
-            _context.CopyResource(_lumStaging!, _lumTex);
-            var mapped = _context.Map(_lumStaging!, 0, MapMode.Read);
-            try
+            var left = Math.Max(hr.Left, focus.Left);
+            var right = Math.Min(hr.Right, focus.Right);
+            if (right - left < 40)
             {
-                double sum = 0;
-                for (var y = 0; y < 5; y++)
-                {
-                    var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
-                    for (var x = 0; x < 5; x++)
-                    {
-                        var b = row[x * 4 + 0] / 255.0;
-                        var g = row[x * 4 + 1] / 255.0;
-                        var r = row[x * 4 + 2] / 255.0;
-                        sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    }
-                }
+                left = Math.Max(outRect.Left, focus.X);
+                right = Math.Min(outRect.Right, focus.Right);
+            }
+            var sw = Math.Max(24, Math.Min(right - left, 720));
+            var sx = left + Math.Max(0, (right - left - sw) / 2);
+            const int stripH = 14;
 
-                var lum = sum / 25.0;
-                if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
-                {
-                    Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
-                }
-                _lumLogged++;
-                Luminance?.Invoke(lum);
-            }
-            finally
+            var cands = new List<Rectangle>(2);
+            var below = new Rectangle(sx, hr.Bottom + 8, sw, stripH);
+            if (below.Bottom <= outRect.Bottom) cands.Add(below);
+            var above = new Rectangle(sx, Math.Max(outRect.Top, hr.Top - 8 - stripH), sw, stripH);
+            if (above.Bottom <= outRect.Bottom && above.Top >= outRect.Top) cands.Add(above);
+            if (cands.Count == 0) cands.Add(focus);
+
+            double best = -1;
+            foreach (var c in cands)
             {
-                _context.Unmap(_lumStaging!, 0);
+                var v = SampleRegionOnce(c, p);
+                if (v < 0) continue;
+                if (v > best) best = v;
             }
+            if (best < 0) return;
+
+            // 两条带都接近纯黑：说明都被排除窗口挖掉了，保持上一次的值，避免黑白来回闪
+            if (best < 0.02 && _lastLum >= 0) best = _lastLum;
+            _lastLum = best;
+
+            if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
+            {
+                Diagnostics.Log($"[DComp] 亮度采样={best:F3}（第 {_lumLogged} 次，条带 {cands[0].X},{cands[0].Y} {cands[0].Width}×{cands[0].Height}）");
+            }
+            _lumLogged++;
+            Luminance?.Invoke(best);
         }
         catch (Exception ex)
         {
@@ -1214,6 +1246,7 @@ internal sealed class BackdropWindow : IDisposable
             Diagnostics.Log("[DComp] 亮度采样失败，关闭自适应：" + ex.Message);
         }
     }
+
 
     private readonly long _startedAt = Environment.TickCount64;
     private long _lastDumpAt;
