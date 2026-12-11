@@ -65,6 +65,11 @@ on:
         type: choice
         options: ['color', 'bw']
         default: 'color'
+      glassshot:
+        description: '取景档：只让玻璃自己能进截图，宿主照常排除（截图里玻璃+一层文字，不自抓）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       classin:
         description: '把最近一节课的起始时间挪到启动后 N 秒（复现上课波纹/准备上课倒计时；留空=不动课表）'
         type: string
@@ -323,6 +328,10 @@ jobs:
             $env:LG_RENDER = 'dcomp'
             $env:LG_DCOMP_DUMP = '2'
             $env:LG_DCOMP_DUMP_ALPHA = '1'
+          }
+          if ('${{ github.event.inputs.glassshot }}' -eq 'on') {
+            $env:LG_DCOMP_NO_EXCLUDE = '0'
+            $env:LG_DCOMP_KEEP_GLASS_CAPTURABLE = '1'
           }
           if ('${{ github.event.inputs.hold }}' -and '${{ github.event.inputs.hold }}' -ne '0') {
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'

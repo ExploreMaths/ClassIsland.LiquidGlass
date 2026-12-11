@@ -1164,6 +1164,9 @@ internal sealed class BackdropWindow : IDisposable
     /// 只排除宿主主窗口不够：ClassIsland 的文字有可能画在另一个顶层窗口上，
     /// 那种情况下 DD 仍会抓到文字，玻璃再糊一遍贴回去就成了「重影」。
     /// </summary>
+    /// <summary>玻璃自己的窗口句柄：E2E 取景时可以把它留在截图里（宿主仍排除，不会自抓重影）。</summary>
+    private static IntPtr _keepCapturable;
+
     private static int ExcludeProcessWindowsFromCapture(Rectangle glassRect)
     {
         var pid = GetCurrentProcessId();
@@ -1176,6 +1179,7 @@ internal sealed class BackdropWindow : IDisposable
         {
             GetWindowThreadProcessId(hwnd, out var owner);
             if (owner != pid || !IsWindowVisible(hwnd) || IsExcluded(hwnd)) return true;
+            if (hwnd == _keepCapturable) return true;
             if (!GetWindowRect(hwnd, out var r)) return true;
             var w = r.Right - r.Left;
             var h = r.Bottom - r.Top;
@@ -1237,6 +1241,10 @@ internal sealed class BackdropWindow : IDisposable
     {
         // 调试档（LG_DCOMP_NO_EXCLUDE=1）要能被系统截图看见，此时不排除。
         if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
+        // 取景档：只保住玻璃自己能进截图，宿主照常排除 —— 截图里玻璃 + 一层文字，玻璃贴图里没有岛。
+        _keepCapturable = Environment.GetEnvironmentVariable("LG_DCOMP_KEEP_GLASS_CAPTURABLE") == "1"
+            ? _hwnd
+            : IntPtr.Zero;
         // 截图保持阶段已经主动解除排除，不能再重新加上去。
         if (_hold) return;
         if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
