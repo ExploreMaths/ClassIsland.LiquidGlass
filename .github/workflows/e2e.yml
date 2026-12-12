@@ -53,7 +53,7 @@ on:
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -90,6 +90,9 @@ on:
       clockat:
         description: '把系统时钟设到某个时刻（HH:mm:ss，配合 clockday 选星期；留空=不改时钟）'
         type: string
+        default: ''
+      reclock:
+        description: '等 ClassIsland 启动完成后再把时钟拨到该时刻（HH:mm:ss），保证录像第一帧就是已启动的界面；留空=不拨'
         default: ''
       clockday:
         description: '时钟要跳到哪个星期（1=周一 … 7=周日）'
@@ -314,13 +317,21 @@ jobs:
           $g = [System.Drawing.Graphics]::FromImage($bmp)
           $mode = '${{ github.event.inputs.wallmode }}'
           $dark = $mode -eq 'dark'
-          $plain = $mode -eq 'darkplain' -or $mode -eq 'lightplain'
+          $plain = $mode -eq 'darkplain' -or $mode -eq 'lightplain' -or $mode -eq 'midlight' -or $mode -eq 'middark'
           if ($dark) { $g.Clear([System.Drawing.Color]::FromArgb(24, 25, 28)) } else { $g.Clear([System.Drawing.Color]::White) }
           if ($plain) {
             # 纯净底色：不铺字符，避免壁纸上的字透过半透明岛被误看成「文字重影」
             if ($mode -eq 'lightplain') {
               $c0 = [System.Drawing.Color]::FromArgb(252, 252, 253)
               $c1 = [System.Drawing.Color]::FromArgb(226, 229, 234)
+            } elseif ($mode -eq 'midlight') {
+              # 中亮底（不是纯白）：亮度约 0.65，玻璃的磨砂/折射能看见，取色也不会落进迟滞带
+              $c0 = [System.Drawing.Color]::FromArgb(176, 182, 192)
+              $c1 = [System.Drawing.Color]::FromArgb(132, 140, 154)
+            } elseif ($mode -eq 'middark') {
+              # 中暗底（不是纯黑）：亮度约 0.30，玻璃边缘的亮/暗边和色散都看得出来
+              $c0 = [System.Drawing.Color]::FromArgb(92, 97, 108)
+              $c1 = [System.Drawing.Color]::FromArgb(52, 56, 66)
             } else {
               $c0 = [System.Drawing.Color]::FromArgb(38, 40, 46)
               $c1 = [System.Drawing.Color]::FromArgb(12, 13, 16)
@@ -546,6 +557,23 @@ jobs:
           # 拿到的就是「玻璃 + 岛 + 遮罩」的真实画面，没有自抓重影。
           if ('${{ github.event.inputs.recsec }}' -match '^[0-9]+$' -and [int]'${{ github.event.inputs.recsec }}' -gt 0) {
             $sec = [int]'${{ github.event.inputs.recsec }}'
+            $reclock = '${{ github.event.inputs.reclock }}'
+            if ($reclock -match '^[0-9]{2}:[0-9]{2}:[0-9]{2}$') {
+              # 等 CI 真正启动完（日志里的「启动共花费」是它自己的启动收尾标记），
+              # 否则录像前段全是启动动画/占位块，看不到倒计时最初那几秒。
+              $logDir = 'ci/data/Logs'
+              $readyAt = $null
+              for ($w = 0; $w -lt 240; $w++) {
+                $lg = Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($lg -and (Select-String -Path $lg.FullName -Pattern '启动共花费' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
+                Start-Sleep -Seconds 1
+              }
+              Write-Host "CI 启动完成检测：$(if ($readyAt) { '已就绪' } else { '超时（继续）' })"
+              $t = [datetime]::ParseExact($reclock, 'HH:mm:ss', $null)
+              $target = (Get-Date).Date.Add($t.TimeOfDay)
+              Set-Date -Date $target | Out-Null
+              Write-Host "已把时钟拨到 $((Get-Date).ToString('HH:mm:ss'))，从这里开始录"
+            }
             if ('${{ github.event.inputs.recwait }}' -match '^[0-9]+$') {
               $wait = [int]'${{ github.event.inputs.recwait }}'
               if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
