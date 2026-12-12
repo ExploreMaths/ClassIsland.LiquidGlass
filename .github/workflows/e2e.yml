@@ -382,21 +382,6 @@ jobs:
       # 「距上课还剩 N 秒」和进度条就都用同一个真实 StartTime，不会错位。
       # 今天（周末）本来没课，把「周一」那份课表的适用星期改成今天，
       # 这样不用挪任何时间点，CI 会按真实课表自然走到课前 120 秒 / 上课 / 下课。
-      - name: Make today a school day (retarget Monday plan to today)
-        if: github.event.inputs.schoolday == 'on'
-        shell: pwsh
-        run: |
-          $p = "ci/data/Profiles/Default.json"
-          $j = Get-Content $p -Raw -Encoding utf8 | ConvertFrom-Json
-          $planId = 'fe51efd2-b2c2-4257-b6e5-35c2752a4274'   # 周一
-          $prop = $j.ClassPlans.PSObject.Properties[$planId]
-          if ($null -eq $prop) { Write-Host "没找到周一课表"; exit 1 }
-          $plan = $prop.Value
-          $today = [int](Get-Date).DayOfWeek; if ($today -eq 0) { $today = 7 }
-          $plan.TimeRule.WeekDay = $today
-          $j | ConvertTo-Json -Depth 30 | Set-Content $p -Encoding utf8
-          Write-Host "已把周一课表(target $planId)改成今天星期$today 生效：$($plan.TimeLayoutId)"
-
       - name: Set system clock to a real lesson window
         if: github.event.inputs.clockat != ''
         shell: pwsh
@@ -428,6 +413,21 @@ jobs:
           Set-Date -Date $target | Out-Null
           Write-Host "时钟已设为 $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))（目标 $($target.ToString('yyyy-MM-dd HH:mm:ss'))）"
 
+
+      - name: Make today a school day (retarget Monday plan to today)
+        if: github.event.inputs.schoolday == 'on'
+        shell: pwsh
+        run: |
+          $p = "ci/data/Profiles/Default.json"
+          $j = Get-Content $p -Raw -Encoding utf8 | ConvertFrom-Json
+          $planId = 'fe51efd2-b2c2-4257-b6e5-35c2752a4274'   # 周一
+          $prop = $j.ClassPlans.PSObject.Properties[$planId]
+          if ($null -eq $prop) { Write-Host "没找到周一课表"; exit 1 }
+          $plan = $prop.Value
+          $today = [int](Get-Date).DayOfWeek; if ($today -eq 0) { $today = 7 }
+          $plan.TimeRule.WeekDay = $today
+          $j | ConvertTo-Json -Depth 30 | Set-Content $p -Encoding utf8
+          Write-Host "已把周一课表(target $planId)改成今天星期$today 生效：$($plan.TimeLayoutId)"
       - name: Launch ClassIsland with motion backdrop, screenshots at 15s/35s + gap collapse sequence
         shell: pwsh
         run: |
