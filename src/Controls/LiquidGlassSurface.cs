@@ -1532,9 +1532,16 @@ public sealed class LiquidGlassSurface : Control
 
             _appliedGray = level;
             LogAdaptive(level);
-            // 只刷我们自己遍历到的 TextBlock（遮罩内的已排除），不写宿主的 CustomForegroundColor：
-            // 那是全局样式键，写下去遮罩上的「即将上课/上课」也会跟着变成黑字，压深蓝直接糊。
+            // 先直接刷看得见的文本（快路径，不等宿主重绑样式），再写宿主设置：
+            // 宿主的 CustomForegroundColor 是把 TextFillColor*Brush 这套资源整体换色，
+            // 天气图标（PathIcon）、课表里的分隔线（Border 背景）、「距上课还剩…秒」这些
+            // 不是 TextBlock 的元素只有走这套资源才会跟着反色——只刷 TextBlock 会把它们漏掉。
+            // 遮罩里的字用的是 TextOnAccentFillColorPrimaryBrush，不在这套资源里，不会被牵连。
             SyncTextForeground();
+
+            var v = (byte)Math.Round(level * 255);
+            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
+            WriteAppSetting("IsCustomForegroundColorEnabled", true);
         }
         catch
         {
