@@ -648,6 +648,11 @@ jobs:
           $probe = (Resolve-Path ".github/scripts/clickprobe.ps1").Path
           pwsh -NoProfile -ExecutionPolicy Bypass -File $probe
           if ($LASTEXITCODE -ne 0) { throw "点击穿透验证失败，退出码 $LASTEXITCODE" }
+
+          # 启动自折射与层级：首次绘制必须在排除生效之后，玻璃必须位于岛屿之下
+          $zorder = (Resolve-Path ".github/scripts/zorder.ps1").Path
+          pwsh -NoProfile -ExecutionPolicy Bypass -File $zorder
+          if ($LASTEXITCODE -ne 0) { throw "层级/启动顺序验证失败，退出码 $LASTEXITCODE" }
           if ($moverProc) {
             Stop-Process -Id $moverProc.Id -Force -ErrorAction SilentlyContinue
             Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq '' } | Out-Null

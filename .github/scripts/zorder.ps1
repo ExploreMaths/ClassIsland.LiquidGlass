@@ -1,0 +1,59 @@
+# 验证两件事：
+# 1) 启动瞬间不会自折射——首次绘制必须发生在「玻璃窗口自身已排除出捕获」之后；
+# 2) 玻璃窗口始终位于岛屿窗口之下——否则会瞬间盖住文字。
+$ErrorActionPreference = 'Stop'
+
+$log = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
+if (-not (Test-Path $log)) { throw "找不到诊断日志：$log" }
+$lines = Get-Content $log -Encoding UTF8
+$excludeAt = ($lines | Select-String -Pattern '玻璃窗口自身已排除出捕获' | Select-Object -First 1).LineNumber
+$firstDrawAt = ($lines | Select-String -Pattern 'Draw：合成' | Select-Object -First 1).LineNumber
+if (-not $excludeAt) { throw "日志里没有捕获排除生效记录" }
+if (-not $firstDrawAt) { throw "日志里没有首次绘制记录" }
+Write-Host "启动顺序：排除生效在第 $excludeAt 行，首次绘制在第 $firstDrawAt 行"
+if ($firstDrawAt -lt $excludeAt) { throw "首次绘制早于捕获排除生效：启动瞬间会折射到自身" }
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Text;
+
+public static class ZOrder {
+    delegate bool EnumProc(IntPtr h, IntPtr p);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc cb, IntPtr p);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+
+    public static List<string> List() {
+        var result = new List<string>();
+        EnumWindows((h, p) => {
+            if (!IsWindowVisible(h)) return true;
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            var sb = new StringBuilder(256); GetClassName(h, sb, 256);
+            result.Add(pid + "|" + sb.ToString());
+            return true;
+        }, IntPtr.Zero);
+        return result;
+    }
+}
+'@
+
+$wins = [ZOrder]::List()
+$islandProc = Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+$islandPid = if ($islandProc) { $islandProc.Id } else { 0 }
+if (-not $islandPid) { throw "ClassIsland 未运行" }
+
+$glassIndex = -1
+$islandIndex = -1
+for ($i = 0; $i -lt $wins.Count; $i++) {
+    $parts = $wins[$i].Split('|')
+    if ($parts[1] -eq 'LiquidGlassDcomp') { $glassIndex = $i }
+    if ($parts[0] -eq "$islandPid" -and $islandIndex -lt 0 -and $parts[1] -ne 'LiquidGlassDcomp') { $islandIndex = $i }
+}
+Write-Host "z 序（0 为最上层）：玻璃=$glassIndex 岛屿=$islandIndex"
+if ($glassIndex -lt 0) { throw "没找到玻璃窗口" }
+if ($islandIndex -lt 0) { throw "没找到岛屿窗口" }
+if ($glassIndex -lt $islandIndex) { throw "玻璃窗口位于岛屿之上：会盖住文字" }
+Write-Host "PASS: 玻璃窗口在岛屿之下，启动时先排除再绘制"

@@ -68,6 +68,8 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>命中测试结果：本窗口透明，继续向下层窗口投递。</summary>
     private static readonly IntPtr HTTRANSPARENT = new(-1);
 
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_NOOWNERZORDER = 0x0200;
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
@@ -737,7 +739,16 @@ internal sealed class BackdropWindow : IDisposable
                 // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
                 SyncTopmost();
-                EnsureCaptureExclusion();
+                _exclusionReady |= EnsureCaptureExclusion();
+
+                // 捕获排除生效前抓到的第一帧里仍带着玻璃自身（DWM 尚未重新合成），
+                // 直接采样会把玻璃自己的边缘折射进玻璃，表现为启动瞬间的自折射。
+                // 因此排除生效前不出图，生效后再丢弃一帧，确保第一帧采样已不含自身。
+                if (!_exclusionReady)
+                {
+                    // 抓帧会立即拿到含自身的画面，这里既不抓也不画，短暂让出 CPU。
+                    Thread.Sleep(8);
+                }
 
                 if (_winX != rect.X || _winY != rect.Y || _winW != _swapWidth || _winH != _swapHeight)
                 {
@@ -757,7 +768,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 采用「阻塞抓帧」替代「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
                 // 不会额外增加一轮轮询间隔；超时仅用于让出 CPU，不参与延迟计算。
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
-                if (!_holdLive && _capture.TryAcquire(out var tex, out _, 8) && tex != null)
+                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out _, 8) && tex != null)
                 {
                     _acquires++;
                     try
@@ -1383,6 +1394,9 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>玻璃自身窗口句柄：E2E 取景时可将其保留在截图中（宿主仍排除，不会自抓重影）。</summary>
     private static IntPtr _keepCapturable;
 
+    /// <summary>捕获排除是否已生效；未生效前不绘制，避免采样到玻璃自身。</summary>
+    private bool _exclusionReady;
+
     private static int ExcludeProcessWindowsFromCapture(Rectangle glassRect)
     {
         var pid = GetCurrentProcessId();
@@ -1417,6 +1431,10 @@ internal sealed class BackdropWindow : IDisposable
         if (belowTopmost == mineTopmost) return;
         var ex = GetWindowLong(_hwnd, GWL_EXSTYLE);
         SetWindowLong(_hwnd, GWL_EXSTYLE, belowTopmost ? ex | WS_EX_TOPMOST : ex & ~WS_EX_TOPMOST);
+        // 修改 TOPMOST 位会让窗口被重新插入到所在层级的最前面，瞬间压到岛屿文字之上。
+        // 立即按「宿主下方」重新定位，保证任何时刻玻璃都画在岛屿之下。
+        SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         if (_topmostLogged++ < 2)
         {
             Diagnostics.Log($"[DComp] 置顶同步：{(belowTopmost ? "置顶" : "普通")}（宿主 {_below}）");
@@ -1453,17 +1471,17 @@ internal sealed class BackdropWindow : IDisposable
         return count;
     }
 
-    private void EnsureCaptureExclusion()
+    private bool EnsureCaptureExclusion()
     {
         // 调试档（LG_DCOMP_NO_EXCLUDE=1）需能被系统截图看见，此时不排除。
-        if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
+        if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return true;
         // 取景档：仅保证玻璃自身可进入截图，宿主照常排除——截图中为玻璃与其上文字，玻璃贴图内不含岛屿。
         _keepCapturable = Environment.GetEnvironmentVariable("LG_DCOMP_KEEP_GLASS_CAPTURABLE") == "1"
             ? _hwnd
             : IntPtr.Zero;
         // 截图保持阶段已经主动解除排除，不能再重新加上去。
-        if (_hold) return;
-        if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
+        if (_hold) return _exclusionReady;
+        if (Environment.TickCount64 - _lastExcludeCheck < 500) return _exclusionReady;
         _lastExcludeCheck = Environment.TickCount64;
 
         // 仅识别启动时的单一窗口句柄并不充分：ClassIsland 更换布局或应用设置时会重建岛屿窗口，
@@ -1497,7 +1515,7 @@ internal sealed class BackdropWindow : IDisposable
                 Diagnostics.Log("[DComp] 部分子窗口未能排除出捕获（不影响玻璃本体）");
             }
             _excludeFailures = 0;
-            return;
+            return true;
         }
 
         if (++_excludeFailures >= 3 && !_excludeReported)
@@ -1506,6 +1524,8 @@ internal sealed class BackdropWindow : IDisposable
             Diagnostics.Log("[DComp] 捕获排除未生效（宿主或子窗口仍可被捕获），停用 DComp 路径以免自抓重影");
             _stop = true;
         }
+
+        return false;
     }
 
     private static bool IsExcluded(IntPtr hwnd)
@@ -1676,9 +1696,10 @@ internal sealed class BackdropWindow : IDisposable
             R0 = 0,
             R1 = 0,
             RefractionHeight = (float)Math.Max(1, p.RefractionHeight),
-            // 与 1.x 的 refraction.sksl 一致：refractionAmount 取正值，采样点沿外法线向形状外侧偏移，
-            // 使边缘呈现「外界内容被拉进玻璃」的透镜观感。取负会反向成像，边缘看起来朝外凸起。
-            RefractionAmount = (float)p.RefractionAmount,
+            // 与上游 Lens.kt 一致：uniform 传负值（setFloatUniform("refractionAmount", -refractionAmount)），
+            // refractedCoord = coord + d*grad 因此向形状内部取样，边缘呈现收缩的透镜观感。
+            // 注意：1.x 的 refraction.sksl 传的是正值，方向与上游相反；此处以上游为准。
+            RefractionAmount = -(float)p.RefractionAmount,
             BlurRadius = (float)p.BlurRadius,
             Saturation = (float)p.Saturation,
             Brightness = (float)p.Brightness,
