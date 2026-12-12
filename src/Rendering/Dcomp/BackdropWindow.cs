@@ -68,6 +68,9 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>命中测试结果：本窗口透明，继续向下层窗口投递。</summary>
     private static readonly IntPtr HTTRANSPARENT = new(-1);
 
+    /// <summary>GetWindow 命令：取 z 序中位于该窗口之上的窗口。</summary>
+    private const uint GW_HWNDPREV = 0x0003;
+
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
     private const uint SWP_NOACTIVATE = 0x0010;
@@ -111,6 +114,7 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern uint GetGuiResources(IntPtr process, uint flags);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
     [StructLayout(LayoutKind.Sequential)]
@@ -346,8 +350,13 @@ internal sealed class BackdropWindow : IDisposable
             RegisterClassEx(ref wc);
 
             Diagnostics.Log("[DComp] 步骤：CreateWindowEx");
+            // 置顶状态直接取宿主的当前值：若先按 TOPMOST 创建、之后再清掉该位，
+            // 系统会把窗口重新插入所在层级的最前面，玻璃会在那段时间压住岛屿文字。
+            var hostTopmost = (GetWindowLong(below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+            var exStyle = WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW
+                          | (hostTopmost ? WS_EX_TOPMOST : 0);
             hwnd = CreateWindowEx(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                exStyle,
                 "LiquidGlassDcomp", "Liquid Glass", WS_POPUP, 0, 0, 8, 8,
                 IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
             if (hwnd == IntPtr.Zero)
@@ -739,6 +748,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
                 SyncTopmost();
+                EnsureZOrder();
                 _exclusionReady |= EnsureCaptureExclusion();
 
                 // 捕获排除生效前抓到的第一帧里仍带着玻璃自身（DWM 尚未重新合成），
@@ -1422,6 +1432,30 @@ internal sealed class BackdropWindow : IDisposable
         }, IntPtr.Zero);
         return count;
     }
+
+    /// <summary>
+    /// 校验玻璃窗口是否紧贴在宿主窗口下方。
+    /// 玻璃窗口被重新插入（切换 TOPMOST、宿主重建、系统重排）后会跑到更前面，
+    /// 表现为「玻璃长时间盖住文字、直到某次布局变化才恢复」；此处按固定间隔兜底纠正。
+    /// </summary>
+    private void EnsureZOrder()
+    {
+        if (_below == IntPtr.Zero || _hwnd == IntPtr.Zero) return;
+        if (Environment.TickCount64 - _lastZCheck < 500) return;
+        _lastZCheck = Environment.TickCount64;
+
+        if (GetWindow(_hwnd, GW_HWNDPREV) == _below) return;
+
+        SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        if (_zOrderFixed++ < 5)
+        {
+            Diagnostics.Log("[DComp] 玻璃窗口不在宿主下方，已重新插入");
+        }
+    }
+
+    private long _lastZCheck;
+    private int _zOrderFixed;
 
     private void SyncTopmost()
     {

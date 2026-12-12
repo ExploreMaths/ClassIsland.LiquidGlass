@@ -25,6 +25,9 @@ public static class ZOrder {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder sb, int n);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    public static void RaiseToTop(IntPtr h) { SetWindowPos(h, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010); }
 
     public static List<string> List() {
         var result = new List<string>();
@@ -32,7 +35,7 @@ public static class ZOrder {
             if (!IsWindowVisible(h)) return true;
             uint pid; GetWindowThreadProcessId(h, out pid);
             var sb = new StringBuilder(256); GetClassName(h, sb, 256);
-            result.Add(pid + "|" + sb.ToString());
+            result.Add(pid + "|" + sb.ToString() + "|" + h.ToInt64());
             return true;
         }, IntPtr.Zero);
         return result;
@@ -56,4 +59,24 @@ Write-Host "z 序（0 为最上层）：玻璃=$glassIndex 岛屿=$islandIndex"
 if ($glassIndex -lt 0) { throw "没找到玻璃窗口" }
 if ($islandIndex -lt 0) { throw "没找到岛屿窗口" }
 if ($glassIndex -lt $islandIndex) { throw "玻璃窗口位于岛屿之上：会盖住文字" }
-Write-Host "PASS: 玻璃窗口在岛屿之下，启动时先排除再绘制"
+# 主动把玻璃窗口提到最上层，模拟「被重新插入」的情况，确认插件会自动纠正回来
+$glassHwnd = [IntPtr]::Zero
+foreach ($w in $wins) {
+    $parts = $w.Split('|')
+    if ($parts[1] -eq 'LiquidGlassDcomp') { $glassHwnd = [IntPtr][int64]$parts[2] }
+}
+if ($glassHwnd -eq [IntPtr]::Zero) { throw "找不到玻璃窗口句柄" }
+Write-Host ("玻璃窗口句柄=" + $glassHwnd)
+[ZOrder]::RaiseToTop($glassHwnd)
+Start-Sleep -Milliseconds 1500
+$wins2 = [ZOrder]::List()
+$glass2 = -1
+$island2 = -1
+for ($i = 0; $i -lt $wins2.Count; $i++) {
+    $parts = $wins2[$i].Split('|')
+    if ($parts[1] -eq 'LiquidGlassDcomp') { $glass2 = $i }
+    if ($parts[0] -eq "$islandPid" -and $island2 -lt 0 -and $parts[1] -ne 'LiquidGlassDcomp') { $island2 = $i }
+}
+Write-Host "强制置顶后 z 序：玻璃=$glass2 岛屿=$island2"
+if ($glass2 -lt $island2) { throw "玻璃被提到上层后没有自动回到岛屿下方" }
+Write-Host "PASS: 玻璃窗口在岛屿之下，且被提到上层后 1.5s 内自动回到下方"
