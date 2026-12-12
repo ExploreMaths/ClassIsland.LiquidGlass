@@ -569,7 +569,9 @@ jobs:
                 Start-Sleep -Milliseconds 500
               }
               Write-Host "玻璃首帧检测：$(if ($readyAt) { '已合成' } else { '超时（继续）' })"
-              Start-Sleep -Milliseconds 1200
+              # 首帧日志出现到玻璃真正出现在桌面上还有 1~2s（交换链提交 + 桌面合成），
+              # 再等 3s，避免录像开头出现「窗口在但玻璃没画上去」的空带。
+              Start-Sleep -Milliseconds 3000
               $t = [datetime]::ParseExact($reclock, 'HH:mm:ss', $null)
               $target = (Get-Date).Date.Add($t.TimeOfDay)
               Set-Date -Date $target | Out-Null
