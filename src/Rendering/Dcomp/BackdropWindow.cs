@@ -54,14 +54,6 @@ internal sealed class BackdropWindow : IDisposable
     private const int WS_EX_TOOLWINDOW = 0x00000080;
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
-    private const int WS_EX_LAYERED = 0x00080000;
-    private const uint LWA_ALPHA = 0x00000002;
-
-    /// <summary>命中测试消息。</summary>
-    private const uint WM_NCHITTEST = 0x0084;
-
-    /// <summary>命中测试结果：当前窗口透明，消息交给下层窗口。</summary>
-    private static readonly IntPtr HTTRANSPARENT = new(-1);
 
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_NOOWNERZORDER = 0x0200;
@@ -105,8 +97,6 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
-    [DllImport("user32.dll")] private static extern bool EnableWindow(IntPtr hwnd, bool enable);
-    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
     [StructLayout(LayoutKind.Sequential)]
     private struct MSGSTRUCT
     {
@@ -318,17 +308,7 @@ internal sealed class BackdropWindow : IDisposable
             factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
 
             Diagnostics.Log("[DComp] 步骤：注册窗口类");
-            var wndProc = new WndProcDelegate((h, m, w, l) =>
-            {
-                // 玻璃窗口只负责显示。命中测试一律返回 HTTRANSPARENT，使鼠标事件落到下层窗口；
-                // 该窗口覆盖的面积大于岛屿（含折射与投影余量），否则会挡住它上方的桌面操作。
-                if (m == WM_NCHITTEST)
-                {
-                    return HTTRANSPARENT;
-                }
-
-                return DefWindowProc(h, m, w, l);
-            });
+            var wndProc = new WndProcDelegate((h, m, w, l) => DefWindowProc(h, m, w, l));
             GCHandle.Alloc(wndProc); // 类注册后由系统持有函数指针，这里只需保证不被回收
             var wc = new WNDCLASSEX
             {
@@ -341,7 +321,7 @@ internal sealed class BackdropWindow : IDisposable
 
             Diagnostics.Log("[DComp] 步骤：CreateWindowEx");
             hwnd = CreateWindowEx(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 "LiquidGlassDcomp", "Liquid Glass", WS_POPUP, 0, 0, 8, 8,
                 IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
             if (hwnd == IntPtr.Zero)
@@ -349,11 +329,6 @@ internal sealed class BackdropWindow : IDisposable
                 error = "CreateWindowEx 失败，err=" + Marshal.GetLastWin32Error();
                 return false;
             }
-
-            // 玻璃窗口只负责显示。禁用后的窗口会被系统在命中测试中直接跳过，鼠标事件落到下层窗口；
-            // 仅靠 WS_EX_TRANSPARENT 与 HTTRANSPARENT 无法跨线程穿透，鼠标会被本窗口静默吞掉。
-            // 窗口保持启用，仅依靠样式与命中测试让点击穿透；禁用状态会吞掉点击且不再向下传递。
-            SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA);
 
             if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1")
             {
@@ -790,33 +765,28 @@ internal sealed class BackdropWindow : IDisposable
                         Draw(rect, bands, p);
                         _statDraw++;
                     }
-                    // 背景纹理尚未抓到时没有可画的内容，此时上屏等于提交空白帧，直接跳过，
-                    // 等下一轮拿到桌面纹理再绘制。
-                    if (gotFrame || _screenSrv != null)
-                    {
-                        if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
-                        DumpBackBuffer(rect);
-                        if (_clockAlign) WaitCompositorClock(8);
-                        _swapChain!.Present(0, PresentFlags.None);
-                        _statPresent++;
-                        _frameCount++;
-                        presented = true;
-                        // 本帧使用 version 对应的参数绘制；上屏后 UI 线程方可切换文字颜色。
-                        if (version > _presentedVersion) _presentedVersion = version;
-                        Presented?.Invoke(version);
-                        if (_record && _recordBgPending) TryRecordGlass(rect);
-                        sincePresent.Restart();
+                    if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
+                    DumpBackBuffer(rect);
+                    if (_clockAlign) WaitCompositorClock(8);
+                    _swapChain!.Present(0, PresentFlags.None);
+                    _statPresent++;
+                    _frameCount++;
+                    presented = true;
+                    // 本帧使用 version 对应的参数绘制；上屏后 UI 线程方可切换文字颜色。
+                    if (version > _presentedVersion) _presentedVersion = version;
+                    Presented?.Invoke(version);
+                    if (_record && _recordBgPending) TryRecordGlass(rect);
+                    sincePresent.Restart();
 
-                        // [LG-LAT] 桌面变化抵达至玻璃帧提交的实际耗时（不含 DWM 合成与扫描输出）。
-                        var lat = _latClock.Elapsed.TotalMilliseconds - tAcquire;
-                        _latSum += lat;
-                        if (lat > _latMax) _latMax = lat;
-                        _presentCount++;
-                        if (++_latCount >= 120)
-                        {
-                            Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms 帧数={_latCount}");
-                            _latSum = 0; _latMax = 0; _latCount = 0;
-                        }
+                    // [LG-LAT] 桌面变化抵达至玻璃帧提交的实际耗时（不含 DWM 合成与扫描输出）。
+                    var lat = _latClock.Elapsed.TotalMilliseconds - tAcquire;
+                    _latSum += lat;
+                    if (lat > _latMax) _latMax = lat;
+                    _presentCount++;
+                    if (++_latCount >= 120)
+                    {
+                        Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms 帧数={_latCount}");
+                        _latSum = 0; _latMax = 0; _latCount = 0;
                     }
                 }
 
@@ -1565,12 +1535,6 @@ internal sealed class BackdropWindow : IDisposable
         {
             _backBufferRtv = _device.CreateRenderTargetView(backBuffer);
         }
-
-        // 新后缓冲的内容未定义。若在首次绘制完成前就被合成器取用，会闪出白色或黑色块，
-        // 宽度变化时表现为整条玻璃瞬间变白。此处先清为全透明并提交一次，使这一窗口期内
-        // 合成器取到的内容只是「无玻璃」，随后的正常绘制仍在本轮循环内完成。
-        _context.ClearRenderTargetView(_backBufferRtv, new Color4(0, 0, 0, 0));
-        _swapChain.Present(0, PresentFlags.None);
 
         _swapWidth = rect.Width;
         _swapHeight = rect.Height;
