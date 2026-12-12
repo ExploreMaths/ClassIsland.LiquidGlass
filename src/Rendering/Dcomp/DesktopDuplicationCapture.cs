@@ -160,8 +160,23 @@ internal sealed class DesktopDuplicationCapture : IDisposable
                 return false;
             }
 
-            texture = resource.QueryInterface<ID3D11Texture2D>();
+            var acquired = resource.QueryInterface<ID3D11Texture2D>();
             resource.Dispose();
+            // 重建后的首帧是尚未完成合成的黑帧（LastPresentTime 为 0），直接上屏会让玻璃整块闪黑。
+            if (_skipFirstFrame || info.LastPresentTime == 0)
+            {
+                if (_skipFirstFrame)
+                {
+                    Diagnostics.Log("[DComp] 已丢弃桌面复制重建后的首帧（黑帧）");
+                }
+
+                _skipFirstFrame = false;
+                acquired.Dispose();
+                try { _duplication.ReleaseFrame(); } catch { }
+                return false;
+            }
+
+            texture = acquired;
             return true;
         }
         catch (Exception ex)
@@ -185,6 +200,12 @@ internal sealed class DesktopDuplicationCapture : IDisposable
 
     private DateTime _lastRebuildAttempt;
 
+    /// <summary>
+    /// duplication 刚建立时，DXGI 返回的第一帧是尚未完成合成的黑帧。
+    /// 直接上屏会让玻璃整块闪黑，因此丢弃每个 duplication 建立后的首帧。
+    /// </summary>
+    private bool _skipFirstFrame = true;
+
     private void Recreate()
     {
         try
@@ -199,6 +220,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
                 {
                     using var output1 = output.QueryInterface<IDXGIOutput1>();
                     _duplication = output1.DuplicateOutput(Device);
+                    _skipFirstFrame = true;
                     var r = output.Description.DesktopCoordinates;
                     OutputRect = new Rectangle((int)r.Left, (int)r.Top,
                         (int)(r.Right - r.Left), (int)(r.Bottom - r.Top));

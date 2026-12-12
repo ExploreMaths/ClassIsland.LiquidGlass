@@ -306,8 +306,9 @@ internal static class BackdropShaders
                     }
                     float2 gradNorm = g / (length(g) + 1e-5);
 
-                    // 采样范围 = 整张桌面截屏（即上游的「无界 backdrop」）。折射量取负后采样点
-                    // 一律落在形状内部，越界不会再发生；这里的边界只兜底截屏四边。
+                    // 采样范围 = 玻璃窗口覆盖的画面。折射点向外偏移后可能落到窗口之外，
+                    // 与 1.x 裁剪图外的透明处理一致：越界的取样不计颜色，边缘因此保留原有的
+                    // 半透明过渡，而不是被拉平的实心边。
                     float2 lo = 0.5;
                     float2 hi = winSize - 0.5;
                     float intensity = Chromatic > 0.5 ? (c.x * c.y) / (halfSize.x * halfSize.y) : 0.0;

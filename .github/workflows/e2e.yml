@@ -477,6 +477,8 @@ jobs:
           if ('${{ github.event.inputs.memlog }}' -ne '') { $env:LG_MEM_LOG_EVERY = '${{ github.event.inputs.memlog }}' }
           if ('${{ github.event.inputs.probe }}' -eq 'on') { $env:LG_PROBE_SPLIT = '1' }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
+          # 到点强制重建一次桌面复制，验证重建后首帧（黑帧）会被丢弃、玻璃不会整块闪黑
+          $env:LG_TEST_REBUILD_AT = '12'
           $env:LG_PERF = '1'
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
@@ -636,6 +638,16 @@ jobs:
           Start-Sleep 2
 
           if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
+
+          # 先保存诊断日志：探针失败时也要有日志可查
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
+
+          # 点击穿透：玻璃窗口铺满屏幕顶部一条，位于普通窗口之上；
+          # 若点击能落到下面的探针窗口，说明玻璃窗口没有吞掉鼠标。
+          $probe = (Resolve-Path ".github/scripts/clickprobe.ps1").Path
+          pwsh -NoProfile -ExecutionPolicy Bypass -File $probe
+          if ($LASTEXITCODE -ne 0) { throw "点击穿透验证失败，退出码 $LASTEXITCODE" }
           if ($moverProc) {
             Stop-Process -Id $moverProc.Id -Force -ErrorAction SilentlyContinue
             Get-Process pwsh -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq '' } | Out-Null
@@ -699,6 +711,19 @@ jobs:
               throw "DComp 路径报错，见上面的 [DComp] 行"
             }
           } else { Write-Host "找不到 $log" }
+
+      - name: Check black-frame handling (rebuild)
+        if: always()
+        shell: pwsh
+        run: |
+          $log = "out/liquidglass-diag.log"
+          if (-not (Test-Path $log)) { throw "没有诊断日志，无法确认黑帧处理" }
+          $rebuild = Select-String -Path $log -Pattern '强制重建桌面复制'
+          $skip = Select-String -Path $log -Pattern '已丢弃桌面复制重建后的首帧'
+          if (-not $rebuild) { throw "没有触发桌面复制重建，黑帧处理未验证" }
+          if (-not $skip) { throw "重建后没有丢弃首帧：玻璃会闪黑" }
+          Write-Host ("重建 {0} 次，丢弃黑帧 {1} 次" -f $rebuild.Count, $skip.Count)
+          Write-Host "PASS: 重建后的黑帧已被丢弃"
 
       - name: Summarize latency (motion backdrop)
         if: always()

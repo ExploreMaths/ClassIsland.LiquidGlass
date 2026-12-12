@@ -55,6 +55,19 @@ internal sealed class BackdropWindow : IDisposable
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
 
+    /// <summary>分层窗口样式。仅当窗口为分层窗口时，Windows 才按逐像素透明度判断鼠标命中，
+    /// 未绘制内容（本窗口由 DirectComposition 绘制，重定向表面为空）的位置点击才会穿透到下层窗口。</summary>
+    private const int WS_EX_LAYERED = 0x00080000;
+
+    /// <summary>分层窗口整体不透明度参数。</summary>
+    private const uint LWA_ALPHA = 0x00000002;
+
+    /// <summary>命中测试消息。</summary>
+    private const uint WM_NCHITTEST = 0x0084;
+
+    /// <summary>命中测试结果：本窗口透明，继续向下层窗口投递。</summary>
+    private static readonly IntPtr HTTRANSPARENT = new(-1);
+
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_NOOWNERZORDER = 0x0200;
     private const uint WDA_EXCLUDEFROMCAPTURE = 0x00000011;
@@ -97,6 +110,7 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
     [StructLayout(LayoutKind.Sequential)]
     private struct MSGSTRUCT
     {
@@ -308,7 +322,17 @@ internal sealed class BackdropWindow : IDisposable
             factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
 
             Diagnostics.Log("[DComp] 步骤：注册窗口类");
-            var wndProc = new WndProcDelegate((h, m, w, l) => DefWindowProc(h, m, w, l));
+            var wndProc = new WndProcDelegate((h, m, w, l) =>
+            {
+                // 玻璃窗口只负责显示。命中测试一律视为透明，鼠标事件交给下层窗口；
+                // 该窗口覆盖范围大于岛屿（含折射与投影余量），否则会挡住它所在的整条区域。
+                if (m == WM_NCHITTEST)
+                {
+                    return HTTRANSPARENT;
+                }
+
+                return DefWindowProc(h, m, w, l);
+            });
             GCHandle.Alloc(wndProc); // 类注册后由系统持有函数指针，这里只需保证不被回收
             var wc = new WNDCLASSEX
             {
@@ -321,13 +345,20 @@ internal sealed class BackdropWindow : IDisposable
 
             Diagnostics.Log("[DComp] 步骤：CreateWindowEx");
             hwnd = CreateWindowEx(
-                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 "LiquidGlassDcomp", "Liquid Glass", WS_POPUP, 0, 0, 8, 8,
                 IntPtr.Zero, IntPtr.Zero, wc.hInstance, IntPtr.Zero);
             if (hwnd == IntPtr.Zero)
             {
                 error = "CreateWindowEx 失败，err=" + Marshal.GetLastWin32Error();
                 return false;
+            }
+
+            // 分层窗口的重定向表面为空（内容由 DirectComposition 提供），
+            // 因此逐像素命中测试判定整窗透明，鼠标不再被本窗口截获。
+            if (!SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA))
+            {
+                Diagnostics.Log("[DComp] 分层属性设置失败，err=" + Marshal.GetLastWin32Error());
             }
 
             if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1")
@@ -338,7 +369,14 @@ internal sealed class BackdropWindow : IDisposable
             }
             else
             {
-                SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
+                {
+                    Diagnostics.Log("[DComp] 玻璃窗口自身未能排除出捕获，err=" + Marshal.GetLastWin32Error());
+                }
+                else
+                {
+                    Diagnostics.Log("[DComp] 玻璃窗口自身已排除出捕获");
+                }
                 // 宿主窗口同样必须排除：岛屿本身透明，仅绘制文字；若不排除，DD 会抓取
                 // 这些文字，玻璃再将其模糊一遍贴回自身，形成「重影文字」。
                 // 该工作此前由 MagnificationBackdropSource 负责；该源已移除，DComp 路径需自行处理。
@@ -746,6 +784,15 @@ internal sealed class BackdropWindow : IDisposable
                         _capture.Release();
                         tex.Dispose();
                     }
+                }
+
+                // 测试钩子：到点强制重建一次桌面复制，验证「重建后首帧为黑帧」的丢弃逻辑。
+                if (_testRebuildAt > 0 && !_testRebuilt
+                    && (DateTime.UtcNow - _startedUtc).TotalSeconds >= _testRebuildAt)
+                {
+                    _testRebuilt = true;
+                    Diagnostics.Log("[DComp] 测试：强制重建桌面复制");
+                    _capture.Rebuild();
                 }
 
                 var hAcq = probe ? HandleCount() : 0;
@@ -1320,6 +1367,11 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private readonly long _startedAt = Environment.TickCount64;
+
+    private readonly DateTime _startedUtc = DateTime.UtcNow;
+    private readonly double _testRebuildAt = double.TryParse(
+        Environment.GetEnvironmentVariable("LG_TEST_REBUILD_AT"), out var trb) ? trb : 0;
+    private bool _testRebuilt;
     private long _lastDumpAt;
     private int _dumped;
 
@@ -1624,9 +1676,9 @@ internal sealed class BackdropWindow : IDisposable
             R0 = 0,
             R1 = 0,
             RefractionHeight = (float)Math.Max(1, p.RefractionHeight),
-            // 与上游 Lens.kt 的 setFloatUniform("refractionAmount", -refractionAmount) 一致：
-            // 传入负号，refractedCoord = coord + d*grad 向形状内部取样（放大镜），采样不会越界。
-            RefractionAmount = -(float)p.RefractionAmount,
+            // 与 1.x 的 refraction.sksl 一致：refractionAmount 取正值，采样点沿外法线向形状外侧偏移，
+            // 使边缘呈现「外界内容被拉进玻璃」的透镜观感。取负会反向成像，边缘看起来朝外凸起。
+            RefractionAmount = (float)p.RefractionAmount,
             BlurRadius = (float)p.BlurRadius,
             Saturation = (float)p.Saturation,
             Brightness = (float)p.Brightness,
