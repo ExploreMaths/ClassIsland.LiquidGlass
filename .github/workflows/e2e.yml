@@ -413,6 +413,15 @@ jobs:
           }
           $t = [datetime]::ParseExact('${{ github.event.inputs.clockat }}', 'HH:mm:ss', $null)
           $target = $day.Add($t.TimeOfDay)
+          # ClassIsland 自带 NTP 校时（ExactTimeServer，默认 ntp.aliyun.com），
+          # 开启时会用网络真实时间覆盖我们伪造的系统时钟（日志里能看到
+          # 「成功地同步了时间，现在是 2026/12/12 03:12」），必须关掉，
+          # 否则 CI 的「今天」还是真实日期，改时钟等于白改。
+          $sp = "ci/data/Settings.json"
+          $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
+          $sj.IsExactTimeEnabled = $false
+          $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
+          Write-Host "已关闭 ClassIsland 网络校时（IsExactTimeEnabled=false）"
           Stop-Service w32time -Force -ErrorAction SilentlyContinue
           Set-Service w32time -StartupType Disabled -ErrorAction SilentlyContinue
           Set-Service W32Time -StartupType Disabled -ErrorAction SilentlyContinue
