@@ -1258,7 +1258,7 @@ public sealed class LiquidGlassSurface : Control
     /// 所以这里既不改遮罩里的文字、也不在遮罩期间改岛上的文字，颜色各归各的。
     /// </para>
     /// </summary>
-    private bool ForegroundFrozen => AccentMaskActive();
+    private bool ForegroundFrozen => false;
 
     /// <summary>主题色遮罩当前是否铺开（波纹/整岛刷色）。铺开期间文字一律用宿主原生画刷。</summary>
     private bool _maskOpen;
@@ -1276,36 +1276,12 @@ public sealed class LiquidGlassSurface : Control
         if (open == _maskOpen) return;
         _maskOpen = open;
 
-        if (open)
-        {
-            RestorePatchedText();
-            // 只还原宿主设置、保留 _foregroundSaved，收回遮罩后还要用这份原始值兜底
-            try
-            {
-                if (_foregroundSaved)
-                {
-                    if (_originalForeground != null) WriteAppSetting("CustomForegroundColor", _originalForeground);
-                    if (_originalForegroundEnabled != null) WriteAppSetting("IsCustomForegroundColorEnabled", _originalForegroundEnabled);
-                }
-            }
-            catch
-            {
-                // 宿主设置拿不到就算了，文字已经还原成原画刷
-            }
-            _appliedGray = -1;
-            _pendingGray = -1;
-            _pendingAckVersion = 0;
-            // 这里不能清 _luminanceMeasured：DComp 路径的亮度只在抓到新帧时才有，
-            // 静态壁纸下清掉就再也量不到，遮罩收回后文字会停在半档上（实测深灰压深灰）。
-            Diagnostics.Log("主题色遮罩：铺开，文字交还宿主原生画刷（遮罩上的字不跟背景）");
-        }
-        else
-        {
-            _freezeLifted = false;
-            _appliedGray = -1;
-            _lastTextSync = DateTime.MinValue;
-            Diagnostics.Log("主题色遮罩：收回，文字回自适应");
-        }
+        // 岛上的行始终按背景自适应（波纹期间也一样），只是遮罩自己的字永远跳过。
+        // 之前这里把颜色还原成宿主原生画刷，深色壁纸下就等于强制黑字——用户实测中暗底波纹期间整行变黑。
+        // 现在开合只记日志：档位、已打过的文字颜色都不动，遮罩收回时自然就还是自适应那一档。
+        Diagnostics.Log(open
+            ? "主题色遮罩：铺开（岛上文字保持自适应，遮罩内的字不跟背景）"
+            : "主题色遮罩：收回（岛上文字仍是自适应）");
     }
 
     private long _lastMaskProbe;
@@ -1545,7 +1521,6 @@ public sealed class LiquidGlassSurface : Control
         _pendingGray = -1;
         _pendingAckVersion = 0;
 
-        var v = (byte)Math.Round(level * 255);
         try
         {
             if (!_foregroundSaved)
@@ -1557,12 +1532,9 @@ public sealed class LiquidGlassSurface : Control
 
             _appliedGray = level;
             LogAdaptive(level);
-            // 先直接刷看得见的文本，再写宿主设置：写 CustomForegroundColor 会触发宿主整套
-            // 样式重绑，实测要 80ms 左右，等它返回再刷文本就是肉眼可见的「文字慢半拍」。
+            // 只刷我们自己遍历到的 TextBlock（遮罩内的已排除），不写宿主的 CustomForegroundColor：
+            // 那是全局样式键，写下去遮罩上的「即将上课/上课」也会跟着变成黑字，压深蓝直接糊。
             SyncTextForeground();
-
-            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
-            WriteAppSetting("IsCustomForegroundColorEnabled", true);
         }
         catch
         {
