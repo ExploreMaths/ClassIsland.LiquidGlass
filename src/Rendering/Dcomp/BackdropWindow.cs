@@ -237,7 +237,6 @@ internal sealed class BackdropWindow : IDisposable
     private int _statDirty;
     private int _statDraw;
     private int _statPresent;
-    private int _statSkipped;
     private readonly Stopwatch _statClock = Stopwatch.StartNew();
     private volatile int _presentedVersion;
 
@@ -712,12 +711,9 @@ internal sealed class BackdropWindow : IDisposable
                 {
                     Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
                 }
-                if (dirty && !gotFrame && sincePresent.ElapsedMilliseconds <= 16)
-                {
-                    _statSkipped++;
-                }
-
-                if (gotFrame || (dirty && sincePresent.ElapsedMilliseconds > 16))
+                // 几何/参数一变就立刻重画上屏，不再等 16ms：宽度变化时玻璃必须和布局同帧，
+                // 之前这道节流会让玻璃最多晚一帧（用户看到的就是「玻璃比岛长一截」）。
+                if (gotFrame || dirty)
                 {
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
                     if (!gotFrame && _screenSrv != null)
@@ -756,13 +752,12 @@ internal sealed class BackdropWindow : IDisposable
                     if (_statDirty > 0)
                     {
                         Diagnostics.Log($"[DRAW] 2s内 脏={_statDirty} 重画={_statDraw} 上屏={_statPresent} " +
-                                        $"节流跳过={_statSkipped} 抓帧={_acquires} 带={bands.Length} 屏={(_screenSrv == null ? "无" : "有")}");
+                                        $"抓帧={_acquires} 带={bands.Length} 屏={(_screenSrv == null ? "无" : "有")}");
                     }
 
                     _statDirty = 0;
                     _statDraw = 0;
                     _statPresent = 0;
-                    _statSkipped = 0;
                 }
 
                 var hPre = probe ? HandleCount() : 0;
