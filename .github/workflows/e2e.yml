@@ -559,16 +559,17 @@ jobs:
             $sec = [int]'${{ github.event.inputs.recsec }}'
             $reclock = '${{ github.event.inputs.reclock }}'
             if ($reclock -match '^[0-9]{2}:[0-9]{2}:[0-9]{2}$') {
-              # 等 CI 真正启动完（日志里的「启动共花费」是它自己的启动收尾标记），
-              # 否则录像前段全是启动动画/占位块，看不到倒计时最初那几秒。
-              $logDir = 'ci/data/Logs'
+              # 就绪标记用插件自己的首帧日志「[DComp] Draw：合成」：
+              # CI 的「启动共花费」只说明主体起来了，玻璃可能还没画第一帧，
+              # 早开录就会得到几秒空带（窗口在、玻璃和文字还没合成上去）。
+              $diag = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
               $readyAt = $null
-              for ($w = 0; $w -lt 240; $w++) {
-                $lg = Get-ChildItem $logDir -Filter '*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($lg -and (Select-String -Path $lg.FullName -Pattern '启动共花费' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
-                Start-Sleep -Seconds 1
+              for ($w = 0; $w -lt 480; $w++) {
+                if ((Test-Path $diag) -and (Select-String -Path $diag -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
+                Start-Sleep -Milliseconds 500
               }
-              Write-Host "CI 启动完成检测：$(if ($readyAt) { '已就绪' } else { '超时（继续）' })"
+              Write-Host "玻璃首帧检测：$(if ($readyAt) { '已合成' } else { '超时（继续）' })"
+              Start-Sleep -Milliseconds 1200
               $t = [datetime]::ParseExact($reclock, 'HH:mm:ss', $null)
               $target = (Get-Date).Date.Add($t.TimeOfDay)
               Set-Date -Date $target | Out-Null
