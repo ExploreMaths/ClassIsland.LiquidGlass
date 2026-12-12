@@ -231,6 +231,14 @@ internal sealed class BackdropWindow : IDisposable
     // 参数版本 / 已上屏版本：Update 每次改参数就自增，Present 成功后把「这一帧用的版本」
     // 回写到 PresentedVersion，UI 线程据此把文字反色卡在同一帧上屏（严格同帧）。
     private int _paramVersion;
+
+    // 诊断：几何/参数变了多少次、真正画了多少次、上屏多少次。
+    // 「玻璃长度不变」的现场只能靠这三个数分辨是没重画还是画了没上屏。
+    private int _statDirty;
+    private int _statDraw;
+    private int _statPresent;
+    private int _statSkipped;
+    private readonly Stopwatch _statClock = Stopwatch.StartNew();
     private volatile int _presentedVersion;
 
     // 截图保持：跑满 LG_DCOMP_HOLD 秒后解除捕获排除并冻结画面。
@@ -601,6 +609,11 @@ internal sealed class BackdropWindow : IDisposable
                 version = _paramVersion;
             }
 
+            if (dirty)
+            {
+                _statDirty++;
+            }
+
             try
             {
                 if (rect.Width < 8 || rect.Height < 8)
@@ -699,14 +712,24 @@ internal sealed class BackdropWindow : IDisposable
                 {
                     Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
                 }
+                if (dirty && !gotFrame && sincePresent.ElapsedMilliseconds <= 16)
+                {
+                    _statSkipped++;
+                }
+
                 if (gotFrame || (dirty && sincePresent.ElapsedMilliseconds > 16))
                 {
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
-                    if (!gotFrame && _screenSrv != null) Draw(rect, bands, p);
+                    if (!gotFrame && _screenSrv != null)
+                    {
+                        Draw(rect, bands, p);
+                        _statDraw++;
+                    }
                     if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
                     DumpBackBuffer(rect);
                     if (_clockAlign) WaitCompositorClock(8);
                     _swapChain!.Present(0, PresentFlags.None);
+                    _statPresent++;
                     _frameCount++;
                     presented = true;
                     // 这一帧是用 version 号那套参数画的，上屏后 UI 线程才允许把文字翻过来
@@ -725,6 +748,21 @@ internal sealed class BackdropWindow : IDisposable
                         Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms 帧数={_latCount}");
                         _latSum = 0; _latMax = 0; _latCount = 0;
                     }
+                }
+
+                if (_statClock.Elapsed.TotalSeconds >= 2)
+                {
+                    _statClock.Restart();
+                    if (_statDirty > 0)
+                    {
+                        Diagnostics.Log($"[DRAW] 2s内 脏={_statDirty} 重画={_statDraw} 上屏={_statPresent} " +
+                                        $"节流跳过={_statSkipped} 抓帧={_acquires} 带={bands.Length} 屏={(_screenSrv == null ? "无" : "有")}");
+                    }
+
+                    _statDirty = 0;
+                    _statDraw = 0;
+                    _statPresent = 0;
+                    _statSkipped = 0;
                 }
 
                 var hPre = probe ? HandleCount() : 0;
