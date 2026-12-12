@@ -82,6 +82,14 @@ on:
         description: '把最近一节课的起始时间挪到启动后 N 秒（复现上课波纹/准备上课倒计时；留空=不动课表）'
         type: string
         default: ''
+      clockat:
+        description: '把系统时钟设到某个时刻（HH:mm:ss，配合 clockday 选星期；留空=不改时钟）'
+        type: string
+        default: ''
+      clockday:
+        description: '时钟要跳到哪个星期（1=周一 … 7=周日）'
+        type: string
+        default: '1'
       winmode:
         description: '课表位移基准：start=把最近一节课的「上课时间」挪到 N 秒；end=把「下课时间」挪到 N 秒'
         type: choice
@@ -364,6 +372,25 @@ jobs:
           $json.Preset = '${{ github.event.inputs.preset }}'
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
           Write-Host "预设改为 $($json.Preset)"
+
+      # 不挪课表、直接改系统时钟：让 CI 按真实课表自然到点，
+      # 「距上课还剩 N 秒」和进度条就都用同一个真实 StartTime，不会错位。
+      - name: Set system clock to a real lesson window
+        if: github.event.inputs.clockat != ''
+        shell: pwsh
+        run: |
+          $want = [int]'${{ github.event.inputs.clockday }}'   # 1=周一 … 7=周日
+          $now = Get-Date
+          $cur = [int]$now.DayOfWeek; if ($cur -eq 0) { $cur = 7 }
+          $add = ($want - $cur + 7) % 7
+          $day = $now.Date.AddDays($add)
+          $t = [datetime]::ParseExact('${{ github.event.inputs.clockat }}', 'HH:mm:ss', $null)
+          $target = $day.Add($t.TimeOfDay)
+          Stop-Service w32time -Force -ErrorAction SilentlyContinue
+          Set-Service w32time -StartupType Disabled -ErrorAction SilentlyContinue
+          Set-Service W32Time -StartupType Disabled -ErrorAction SilentlyContinue
+          Set-Date -Date $target | Out-Null
+          Write-Host "时钟已设为 $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss'))（目标 $($target.ToString('yyyy-MM-dd HH:mm:ss'))）"
 
       - name: Launch ClassIsland with motion backdrop, screenshots at 15s/35s + gap collapse sequence
         shell: pwsh
