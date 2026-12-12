@@ -131,11 +131,25 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     /// <summary>桌面复制是否可用（不可用时帧循环应额外让出 CPU）。</summary>
     public bool Available => _duplication != null;
 
+    /// <summary>外部（帧循环）触发的重建入口：锁屏/UAC/改分辨率掉线后由它拉回来。</summary>
+    public void Rebuild() => Recreate();
+
     public bool TryAcquire(out ID3D11Texture2D? texture, out OutduplFrameInfo info, int timeoutMs = 0)
     {
         texture = null;
         info = default;
-        if (_duplication == null) return false;
+        if (_duplication == null)
+        {
+            // 重建失败后曾经直接返回、再也不尝试，桌面复制就永久死了。
+            // 现在每隔 1 秒试一次，锁屏结束/分辨率改回来之后能自己恢复。
+            if ((DateTime.UtcNow - _lastRebuildAttempt).TotalSeconds >= 1)
+            {
+                _lastRebuildAttempt = DateTime.UtcNow;
+                Recreate();
+            }
+
+            if (_duplication == null) return false;
+        }
 
         try
         {
@@ -168,6 +182,8 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     {
         try { _duplication?.ReleaseFrame(); } catch { }
     }
+
+    private DateTime _lastRebuildAttempt;
 
     private void Recreate()
     {

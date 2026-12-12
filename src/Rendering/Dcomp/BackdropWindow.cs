@@ -829,6 +829,13 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
+                // 这一轮跑通了：连续错误计数清零，退避回到最短。
+                if (_loopErrors > 0)
+                {
+                    _loopErrors = 0;
+                    Diagnostics.Log("[DComp] 帧循环已恢复");
+                }
+
                 if (probe)
                 {
                     var hEnd = HandleCount();
@@ -839,18 +846,28 @@ internal sealed class BackdropWindow : IDisposable
             catch (Exception ex)
             {
                 _loopErrors++;
-                if (_loopErrors <= 3)
+                // 只在前几次和之后每 500 次记一行：异常可能每帧都来，不能把磁盘打满。
+                if (_loopErrors <= 3 || _loopErrors % 500 == 0)
                 {
-                    Diagnostics.Log("[DComp] 帧循环异常：" + ex.GetType().Name + " " + ex.Message);
-                    Diagnostics.Log("[DComp] 异常位置：" + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
-                }
-                if (_loopErrors == 3)
-                {
-                    Diagnostics.Log("[DComp] 连续失败，停止 DComp 帧循环并回落");
-                    _stop = true;
+                    Diagnostics.Log($"[DComp] 帧循环异常第 {_loopErrors} 次：" + ex.GetType().Name + " " + ex.Message);
+                    if (_loopErrors <= 3)
+                    {
+                        Diagnostics.Log("[DComp] 异常位置：" + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
+                    }
                 }
 
-                Thread.Sleep(50);
+                // 曾经连续 3 次就让整个帧循环停掉，玻璃凭空消失。
+                // 现在一直跑：锁屏、UAC、改分辨率都会让 Desktop Duplication 掉线，
+                // 这类问题能自愈，不该用「消失」来收场。
+                if (_loopErrors % 60 == 0)
+                {
+                    _capture.Rebuild();
+                    Diagnostics.Log($"[DComp] 连续异常 {_loopErrors} 次，已尝试重建桌面复制");
+                }
+
+                // 指数退避，封顶 1 秒：真坏了也不烧 CPU，好了立刻恢复。
+                var backoff = Math.Min(1000, 50 * (1 << Math.Min(_loopErrors - 1, 4)));
+                Thread.Sleep(backoff);
             }
         }
     }
