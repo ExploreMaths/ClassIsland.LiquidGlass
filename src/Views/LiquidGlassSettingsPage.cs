@@ -141,8 +141,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var compositionNote = ClassIsland.LiquidGlass.Controls.LiquidGlassSurface.LastCompositionError;
         panel.Children.Add(ToggleRow("DirectComposition 渲染",
             (compositionNote == null
-                ? "2.0 的默认架构：玻璃画在独立的分层窗口里，抓屏永远抓不到自己，背后仍是真实桌面。关掉会回落到 1.x 的抓屏烘焙路径。"
-                : "2.0 的默认架构。本次运行已回落到旧路径：" + compositionNote + "。")
+                ? "2.0 的唯一渲染路径：玻璃画在独立的分层窗口里，抓屏永远抓不到自己，背后仍是真实桌面。关掉等于不画玻璃。"
+                : "本次运行没能启用 DirectComposition，玻璃不会显示：" + compositionNote + "。")
             + "切换需要重启 ClassIsland 生效。",
             "\uE7F8",
             v => _settings.UseComposition = v, _settings.UseComposition));

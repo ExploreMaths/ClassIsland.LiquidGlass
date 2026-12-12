@@ -1,0 +1,67 @@
+using System;
+using System.Collections.Generic;
+
+namespace ClassIsland.LiquidGlass.Rendering;
+
+/// <summary>
+/// 边光样式，与上游 HighlightStyle 一一对应。
+/// </summary>
+internal enum HighlightStyle
+{
+    /// <summary>上游 HighlightStyle.Default：沿 45° 方向、正负两侧对称发亮。</summary>
+    Default = 0,
+
+    /// <summary>上游 HighlightStyle.Ambient：只取正半边，整圈边缘均匀。</summary>
+    Ambient = 1,
+
+    /// <summary>上游 HighlightStyle.Plain：不带着色器，纯色描边。</summary>
+    Plain = 2
+}
+
+/// <summary>
+/// 一块玻璃面板的几何参数（坐标相对于绘制表面，单位为 DIP）。
+/// </summary>
+internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0);
+
+/// <summary>
+/// 一帧玻璃的材质参数。默认值对应 AndroidLiquidGlass 的
+/// vibrancy + blur(4dp) + lens(12dp, 24dp) + 0.5dp 白色边光 + 24dp 内外阴影。
+/// </summary>
+internal sealed class GlassStyle
+{
+    public double RefractionHeight { get; set; } = 12;
+    public double RefractionAmount { get; set; } = 24;
+    public double BlurRadius { get; set; } = 14;
+    public double Saturation { get; set; } = 1.5;
+
+    /// <summary>对应上游 colorControls 的 brightness（0 为不调整，正值提亮、负值压暗）。</summary>
+    public double Brightness { get; set; }
+
+    /// <summary>对应上游 colorControls 的 contrast（1 为不调整，0 会把画面压成中灰）。</summary>
+    public double Contrast { get; set; } = 1;
+    public double SurfaceOpacity { get; set; } = 0.06;
+    public double HighlightOpacity { get; set; } = 1.0;
+
+    /// <summary>边光样式，对应上游 HighlightStyle 的三种实现。</summary>
+    public HighlightStyle HighlightStyle { get; set; } = HighlightStyle.Default;
+    public double InnerShadowOpacity { get; set; } = 0.15;
+    public double ShadowRadius { get; set; } = 24;
+    public bool DepthEffect { get; set; } = true;
+    public bool ChromaticAberration { get; set; } = true;
+
+    public double RippleAmplitude { get; set; }
+    public double RipplePhase { get; set; }
+    public double RippleFrequency { get; set; } = 0.35;
+    public double RippleDecay { get; set; } = 28;
+    public double RippleDirectionX { get; set; } = 1;
+    public double RippleDirectionY { get; set; }
+    public double GlintPhase { get; set; }
+    public double GlintAmount { get; set; }
+}
+
+/// <summary>
+/// 用 Skia 的 RuntimeEffect 绘制液态玻璃。
+/// <para>
+/// 渲染顺序严格遵循 AndroidLiquidGlass 文档中的约定
+/// （color filter ⇒ blur ⇒ lens ⇒ surface ⇒ highlight ⇒ inner shadow），
+/// 并在最外层补上 24dp 的投影。

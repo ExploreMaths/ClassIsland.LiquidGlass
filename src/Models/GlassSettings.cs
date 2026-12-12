@@ -218,8 +218,8 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _excludeWindowFromCapture, value);
     }
 
-    /// <summary>是否走 DirectComposition 分层窗口渲染（2.0 的默认架构）。
-    /// 关掉或启动失败时回落到 1.x 的抓屏 + Skia 烘焙路径。切换需要重启 ClassIsland。</summary>
+    /// <summary>是否走 DirectComposition 分层窗口渲染。2.0 只剩这一条路径，
+    /// 关掉等于不画玻璃（保留给排障用）。切换需要重启 ClassIsland。</summary>
     public bool UseComposition
     {
         get => _useComposition;

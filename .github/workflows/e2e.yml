@@ -10,8 +10,8 @@ on:
       render:
         description: '渲染路径'
         type: choice
-        options: [legacy, dcomp, dcomp-exclude, both]
-        default: legacy
+        options: [dcomp, dcomp-exclude, both]
+        default: dcomp-exclude
       preset:
         description: '材质预设'
         type: choice
@@ -449,10 +449,7 @@ jobs:
           # 所以同时关掉捕获排除（正式使用不能关，会自抓形成回授）。
           # dcomp：关掉捕获排除，截图里能看见玻璃（会自抓，仅验证用）
           # dcomp-exclude：正式语义，玻璃不进任何截屏——截图里玻璃区显示的是它背后的内容
-          if ('${{ github.event.inputs.render }}' -eq 'legacy') {
-            # 2.0 起 DComp 是默认路径，要测旧路径必须显式关掉
-            $env:LG_RENDER = 'legacy'
-          } elseif ('${{ github.event.inputs.render }}' -eq 'dcomp') {
+          if ('${{ github.event.inputs.render }}' -eq 'dcomp') {
             $env:LG_RENDER = 'dcomp'
             $env:LG_DCOMP_NO_EXCLUDE = '1'
           } elseif ('${{ github.event.inputs.render }}' -eq 'dcomp-exclude') {
@@ -484,8 +481,6 @@ jobs:
           $env:LG_DIAG = '1'
           $env:LG_DUMP_TEXT = '1'
           $env:LG_DUMP_GEOM = '1'
-          # 旧路径烘焙图层也导出，与 DComp 交换链导出图同尺寸同坐标，可逐像素比
-          $env:LG_LEGACY_DUMP = '1'
           $env:LG_DUMP_DIR = "$env:LOCALAPPDATA\ClassIsland"
 
           # —— 运动背景：无边框全宽窗口，每 16ms 换一次颜色（12 色循环，不是两色交替）。
@@ -653,14 +648,13 @@ jobs:
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
-          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-legacy*.png" out/ -ErrorAction SilentlyContinue
           Copy-Item out/ab-*.png out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
 
-      - name: A/B 同机位对照（同一桌面先旧路径、后 DComp，各导出一张图层）
+      - name: 导出 DComp 图层（旧路径已移除，只留一张）
         if: ${{ github.event.inputs.render == 'both' }}
         shell: pwsh
         run: |
@@ -681,15 +675,8 @@ jobs:
           if ('${{ github.event.inputs.memlog }}' -ne '') { $env:LG_MEM_LOG_EVERY = '${{ github.event.inputs.memlog }}' }
           if ('${{ github.event.inputs.probe }}' -eq 'on') { $env:LG_PROBE_SPLIT = '1' }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
-          $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_LEGACY_DUMP = '1'; $env:LG_DUMP_DIR = $dir
-          Remove-Item "$dir\liquidglass-legacy.png", "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue
-
-          # 旧路径（2.0 起默认是 DComp，必须显式指定 legacy）
-          $env:LG_RENDER = 'legacy'
-          Start-Process $exe; Start-Sleep 20
-          Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
-          Start-Sleep 2
-          if (Test-Path "$dir\liquidglass-legacy.png") { Copy-Item "$dir\liquidglass-legacy.png" out/ab-legacy.png } else { Write-Host "缺少 liquidglass-legacy.png" }
+          $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_DUMP_DIR = $dir
+          Remove-Item "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue
 
           # DComp 路径（捕获排除关掉，导出的是它自己画的图层）
           $env:LG_RENDER = 'dcomp'; $env:LG_DCOMP_DUMP = '1'; $env:LG_DCOMP_NO_EXCLUDE = '1'

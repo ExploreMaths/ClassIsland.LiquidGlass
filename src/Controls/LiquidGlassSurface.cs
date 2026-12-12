@@ -16,7 +16,6 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.LiquidGlass.Animation;
 using ClassIsland.LiquidGlass.Models;
-using ClassIsland.LiquidGlass.Backdrop;
 using ClassIsland.LiquidGlass.Interop;
 using ClassIsland.LiquidGlass.Rendering;
 using ClassIsland.LiquidGlass.Services;
@@ -40,8 +39,10 @@ public sealed class LiquidGlassSurface : Control
 
     private readonly GlassSettings _settings;
     private readonly Window _window;
-    private readonly GlassRenderer _renderer = new();
     private readonly LiquidWobble _wobble = new();
+    private int _dirtyVersion;
+    private DateTime _lastGeometryLog = DateTime.MinValue;
+    private double _lastTextSyncGray = -1;
     private static readonly bool DemoWobble =
         Environment.GetEnvironmentVariable("LG_DEMO_WOBBLE") == "1";
 
@@ -56,8 +57,6 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _demoStart;
     private readonly GlassStyle _style = new();
 
-    private IBackdropSource? _source;
-    private BackdropFrame? _frame;
 
     private ItemsControl? _itemsControl;
     private DispatcherTimer? _timer;
@@ -65,44 +64,17 @@ public sealed class LiquidGlassSurface : Control
     private List<GlassRect> _rects = new();
     private PanelRect _panel;
 
-    private SKPointI _surfaceOrigin;
-    private float _pixelScale = 1;
 
-    // 烘焙缓存：把整块玻璃先画成一张位图，窗口因为时钟/文字变化重绘时只贴这张图，
-    // 不再重跑一遍折射与高光（这是闲置时 CPU 占用的主要来源）。
-    // 用引用计数外壳而不是裸 SKImage：渲染线程的绘制操作可能比这边退役得晚好几帧，
-    // 直接 Dispose 会让它在已释放的位图上 DrawImage（sk_canvas_draw_image_rect 越界读，进程闪退）。
-    private SharedBakedImage? _baked;
-
-    // 自动模式的分辨率上限用「窗口物理比例」实测（GetWindowRect ÷ TopLevel.Bounds）：
-    // TopLevel.RenderScaling 在岛窗口里返回 ≈1.0，拿它封顶会把烘焙压到 1.0 倍、边框发糊。
+    /// <summary>窗口物理比例（GetWindowRect ÷ TopLevel.Bounds）。TopLevel.RenderScaling
+    /// 在岛窗口里返回 ≈1.0，拿它换算会把玻璃按 1.0 倍画、边框发糊。</summary>
     private float _windowPixelScale;
-    // 抓屏耗时滑动均值：一帧要占多少毫秒，就至少给它几倍的时间，避免抓屏排队堆积。
-    private float _captureCostEma;
-    // 最近一次换帧的时刻：之后 400ms 内视为「背景还在动」，按约 30 次/秒抓，
-    // 超过这段时间都没有变化才退避到 66ms（约 15 次/秒）。
-    private DateTime _motionUntil = DateTime.MinValue;
-
     // [LG-STAT] 埋点：每 2 秒一行，把「抓了多久一次、烘了几次、被拦了几次」摊开看。
-    private int _statCaptures;
-    private int _statBakes;
-    private int _statGeom;
-    private int _statBlocked;
     private int _statTicks;
-    private int _statFail;
-    private DateTime _lastStatLog = DateTime.MinValue;
-    private float _bakedScale;
-    private bool _dirty = true;
-    private int _dirtyVersion;
-    private bool _bakeInFlight;
-    private bool _dumpedLegacy;
-    private bool _detachPending;
 
     // 自动前景色（对应上游 Experiments 里的 Adaptive luminance glass）：
     // 每隔一段时间量一次玻璃背后背景的平均亮度，亮就黑字、暗就白字，中间灰阶过渡。
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
-    private bool _luminanceMeasured;
 
     // 文字反色的「同帧门控」：亮度算出要翻档时先挂起，等 DComp 循环把带新参数的那一帧
     // Present 上屏（PresentedVersion ≥ 提交时的参数版本）之后，才在同一个 UI tick 里改文字，
@@ -116,7 +88,6 @@ public sealed class LiquidGlassSurface : Control
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
     private DateTime _lastTextSync;
     // 上一次文本跟色时用的档位：档位一变就立刻重刷，不再等 2 秒节流（用户实测文字变色明显慢于画面）。
-    private double _lastTextSyncGray = -1;
 
     // 宽度变化 / 文本重建时会新建 TextBlock，它们带的是宿主默认画刷（深色主题下就是白字），
     // 而兜底同步是 1 秒一次——这就是「主界面宽度一变，文本闪一下白色」。
@@ -135,7 +106,7 @@ public sealed class LiquidGlassSurface : Control
     private double _dynSaturation = 1.5;
     private bool _dynInitialized;
 
-    // 诊断用（LG_PERF=1 时每两秒打印一次烘焙次数与平均耗时）
+    // 诊断用（LG_PERF=1 时每两秒打印一次绘制次数与平均耗时）
     internal static double PerfDrawMs;
     internal static int PerfDrawCount;
     private static readonly bool PerfEnabled = Environment.GetEnvironmentVariable("LG_PERF") == "1";
@@ -168,26 +139,8 @@ public sealed class LiquidGlassSurface : Control
     // 在被杀之前先把能扔的图形缓存扔掉、强制回收一次，把峰值压回去。
     private DateTime _lastMemGuardCheck;
     private DateTime _lastMemGuardForce;
-    private DateTime _lastCapture = DateTime.MinValue;
-    // 端到端计时：最近一次抓屏发起时刻（TickCount64）、该帧对应的发起时刻，以及日志节流点。
-    private long _captureStartMs;
-    private long _frameStartMs;
-    private long _lastE2eLogMs;
-    // 异步抓屏：在途标记 + 几何串号（几何变化时递增，让旧几何的在途抓帧落地时作废）
-    private bool _captureInFlight;
-    private int _captureSerial;
-    private DateTime _lastGeometryLog = DateTime.MinValue;
-    private DateTime _lastRulerLog = DateTime.MinValue;
-    private long _lastPaintLog;
-    private long _lastShapeLog;
-
     private object? _appSettings;
     private bool _resolvedSettings;
-    private int _memoryLogCounter;
-    private bool _movedRetire;
-    private Size _knownBounds;
-    private int _idleStreak;
-    private int _lastBakeRequestMs = -1000;
 
     private static System.Reflection.PropertyInfo? _notificationPlayingProp;
     private static object? _notificationHost;
@@ -214,17 +167,17 @@ public sealed class LiquidGlassSurface : Control
         RenderOptions.SetEdgeMode(this, EdgeMode.Antialias);
     }
 
-    /// <summary>上一次渲染是否走了 Skia 路径（用于在日志/设置页里提示）。</summary>
-    public bool IsSkiaAvailable => _renderer.IsAvailable;
+    /// <summary>2.0 只剩 DirectComposition 一条渲染路径，Skia 光栅化器已移除。
+    /// 保留这两个属性只为兼容设置页/诊断的旧调用点。</summary>
+    public bool IsSkiaAvailable => false;
 
-    public string? ShaderError => _renderer.ShaderError;
+    public string? ShaderError => LastCompositionError;
 
     protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnAttachedToVisualTree(e);
 
         _itemsControl ??= FindItemsControl();
-        _source ??= BackdropSourceFactory.Create(_settings, _window);
 
         if (CompositionEnabled())
         {
@@ -304,59 +257,10 @@ public sealed class LiquidGlassSurface : Control
         _backdropTried = false;
         _timer?.Stop();
         _timer = null;
-        _source?.Dispose();
-        _source = null;
         RestoreForeground();
         RestorePatchedText();
-        _baked?.Release();
-        _baked = null;
-        _movedRetire = false;
-        _dirty = true;
-
-        // 后台烘焙可能正在用渲染器和当前帧，等它回来再释放，避免跨线程释放。
-        if (_bakeInFlight)
-        {
-            _detachPending = true;
-        }
-        else
-        {
-            DisposeRendererAndFrames();
-        }
 
         base.OnDetachedFromVisualTree(e);
-    }
-
-    /// <summary>烘焙图退役入口。渲染线程可能还压着绘制引用（卡顿期间会积压两帧以上），
-    /// 这里只归还「所有权」那一份租约，底下的位图要等渲染线程最后一笔绘制 Dispose 才真正释放。
-    /// 2026-12-03 崩溃实案：直接 Dispose 导致 sk_canvas_draw_image_rect 越界读。</summary>
-    private void RetireBaked(SharedBakedImage? image)
-    {
-        image?.Release();
-    }
-
-    /// <summary>渲染器、当前帧与退役帧的统一下葬处。后台烘焙在跑时不能调用——
-    /// 它手里握着这些对象的引用，提前 Dispose 等于让它在已释放的位图上画画。</summary>
-    private void DisposeRendererAndFrames()
-    {
-        _renderer.Dispose();
-        if (_captureInFlight)
-        {
-            // 逐像素对比搬到抓屏线程上了：这里若把当前帧 Dispose 掉，
-            // 那边正在读的 SKPixmap 就悬空了（越界读、进程闪退）。
-            // 卸载是终态，剩下的这几帧不再显式释放，交给 SKImage 的终结器。
-            _frame = null;
-            _retiredFrames.Clear();
-            return;
-        }
-
-        _frame?.Dispose();
-        _frame = null;
-        foreach (var f in _retiredFrames)
-        {
-            f.Dispose();
-        }
-
-        _retiredFrames.Clear();
     }
 
     private void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
@@ -364,10 +268,9 @@ public sealed class LiquidGlassSurface : Control
         MarkDirty();
     }
 
-    /// <summary>标记玻璃需要重画，并记一次版本号，供后台烘焙判断是否已经有更新的请求。</summary>
+    /// <summary>标记玻璃需要重画，并记一次版本号（DComp 下几何/参数变化会直接转发给循环，这里只留一致性）。</summary>
     private void MarkDirty()
     {
-        _dirty = true;
         _dirtyVersion++;
         InvalidateVisual();
     }
@@ -391,7 +294,7 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 内存自救：工作集超过 1.1GiB 就退役烘焙帧并强制 GC，宁可贵一次几十毫秒，
+    /// 内存自救：工作集超过 1.1GiB 就清图形缓存并强制 GC，宁可贵一次几十毫秒，
     /// 也不要被宿主的 1.4GiB 看门狗直接杀掉（用户机器上一天被杀 50 次）。
     /// </summary>
     private void MemoryGuard()
@@ -432,12 +335,6 @@ public sealed class LiquidGlassSurface : Control
 
         try
         {
-            if (_baked != null && !_bakeInFlight)
-            {
-                RetireBaked(_baked);
-                _baked = null;
-            }
-
             _backdrop?.TrimCaches();
             GC.Collect(2, GCCollectionMode.Aggressive, true, true);
             GC.WaitForPendingFinalizers();
@@ -486,270 +383,93 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        // 2.0 只有 DirectComposition 一条渲染路径：没有 backdrop 就不再画玻璃，
+        // 失败原因记在 LastCompositionError，设置页会显示出来。
+        if (_backdrop == null)
+        {
+            SetTickInterval(false, idle: true);
+            return;
+        }
+
+        if (_backdrop.HasStopped)
+        {
+            Diagnostics.Log("[DComp] 帧循环已停（捕获排除未生效等），本次运行不再绘制玻璃");
+            _backdrop.Dispose();
+            _backdrop = null;
+            SetTickInterval(false, idle: true);
+            return;
+        }
+
         var rects = MeasureRects();
         if (rects.Count == 0)
         {
-            // 没有任何可见的行：玻璃不绘制，也就不需要按刷新率抓屏与重烘焙。
-            // 只保留低频巡检，等行重新出现时再恢复，避免整块空转。
+            // 没有任何可见的行：把玻璃收起来，但保留低频巡检，等行重新出现再恢复。
             if (_rects.Count > 0)
             {
                 _rects = rects;
-                MarkDirty();
-                Diagnostics.Log("没有可见的行，玻璃暂停绘制与抓屏");
-            }
-
-            if (_baked != null && !_bakeInFlight)
-            {
-                // 2026-12-03 崩溃实案（事件 1000/1026）：翻摆期间此处每次直接 Dispose，
-                // 渲染线程还压着引用 → sk_canvas_draw_image_rect 越界读、进程闪退。
-                // 走同一套两格退役轮换，与烘焙完成分支一致。
-                RetireBaked(_baked);
-                _baked = null;
+                _backdrop.Hide();
+                Diagnostics.Log("没有可见的行，玻璃隐藏");
             }
 
             SetTickInterval(false, idle: true);
             return;
         }
 
-        if (_backdrop != null && _backdrop.HasStopped)
-        {
-            Diagnostics.Log("[DComp] 帧循环已停（捕获排除未生效等），回落到旧抓屏烘焙路径");
-            _backdrop.Dispose();
-            _backdrop = null;
-        }
-
-        if (_backdrop != null)
-        {
-            // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
-            // 必须自己把亮度送进 StepAdaptive*，否则 _dynBlur 永远是初值。
-            _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
-            SyncNotificationForeground();
-            StepForegroundFreeze();
-            if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
-            {
-                StepAdaptiveForeground(dt);
-                StepAdaptiveBackground(dt);
-            }
-
-            // 弹簧与预设无关：五个预设都走这一套，只在长度（X）上跟随
-            rects = StepSpring(rects, now, dt);
-
-            if (DemoShrink)
-            {
-                if (_shrinkStart == default)
-                {
-                    _shrinkStart = now;
-                }
-
-                var tDemo = (now - _shrinkStart).TotalSeconds % 30.0;
-                var kDemo = 1.0 - tDemo / 30.0 * 0.30;
-                var panelDemo = Union(rects);
-                var shrunk = new List<GlassRect>(rects.Count);
-                foreach (var r in rects)
-                {
-                    shrunk.Add(new GlassRect(r.X, r.Y, Math.Max(40, r.Width * kDemo), r.Height,
-                        r.Radius, r.Opacity));
-                }
-
-                if (!geometryLoggedDemo)
-                {
-                    geometryLoggedDemo = true;
-                    Diagnostics.Log($"[DEMO] 倒计时收缩压测开启，基准面板 {panelDemo.Width:0}×{panelDemo.Height:0}");
-                }
-
-                rects = shrunk;
-            }
-
-            var ver = ForwardToBackdrop(rects);
-            // 新参数已经提交进循环：把版本号记到挂起的文字反色上，等它上屏再翻
-            if (_pendingGray >= 0 && _pendingAckVersion <= 0 && ver > 0)
-            {
-                _pendingAckVersion = ver;
-            }
-
-            ApplyPendingForegroundIfPresented();
-            SyncTextForeground();
-            // 有挂起的文字反色时要逐帧盯 Present 回执，不能退到 250ms 的巡检节奏；
-            // 弹簧没停之前也必须是 16ms，否则一步跨几十毫秒，晃动会被抽成几帧的台阶。
-            var springing = !_wobble.IsIdle;
-            SetTickInterval(springing, idle: _pendingGray < 0 && !springing);
-            return;
-        }
-
-        var wobbled = StepSpring(rects, now, dt);
-
-        // 几何变化必须重画；抓屏仍按刷新率进行，但抓到的内容与上一帧相同就不换帧、不重烘焙。
-        var geometryChanged = !SameGeometry(wobbled, _rects);
-        _rects = wobbled;
-        var wobbling = !_wobble.IsIdle;
-        if (geometryChanged)
-        {
-            _statGeom++;
-            _lastCapture = DateTime.MinValue;
-            _idleStreak = 0;
-            _captureSerial++;
-            LogGeometry(wobbled);
-        }
-
-        // 实时桌面：静止时按「截取帧率」巡检；晃动/动画期间 tick 会提到 16ms，这时必须用同一个帧率
-        // 二次限流，否则会跑到 60fps，设置里写的帧率就不作数了。
-        // 静态图片（file）内容不会变，几秒刷新一次足够。
-        // 静止退避：连续抓到相同内容时抓屏间隔成倍拉长，但上限收紧到 66ms（约 15 次/秒）——
-        // 再长就会「背景变了玻璃还不知道」，肉眼上是慢半拍。
-        // 运动窗口：最近 400ms 内换过帧说明背景在动，这时按 32ms（约 30 次/秒）抓；
-        // 否则「刚好不变的那一拍」会立刻退回慢速，运动的节奏被打成锯齿。
-        // 占空比闸门：抓一帧要 X ms 就至少给它 2X 的间隔（上限 120ms），
-        // 否则请求排队堆积，每帧都在队列里变旧，比降频更卡。
-        var live = _source?.IsLive ?? false;
-        var rateMs = 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
-        var motion = now < _motionUntil;
-        var intervalMs = live
-            ? ((wobbling || motion)
-                ? Math.Max(rateMs, 32.0)
-                : Math.Min(rateMs * (1 << Math.Min(_idleStreak, 3)), 66.0))
-            : 5000.0;
-        if (live)
-        {
-            intervalMs = Math.Max(intervalMs, 20.0);
-            if (_captureCostEma > 0.01f)
-            {
-                intervalMs = Math.Max(intervalMs, Math.Min(_captureCostEma * 2.0, 120.0));
-            }
-        }
-
-        // 抓屏全异步：UI tick 只算几何并发起请求，阻塞往返（5~12ms）在线程池线程上等，
-        // 结果回 UI 线程换帧。之前同步等待会把 16ms tick 挤成 25~33ms，连续变化时玻璃
-        // 更新率腰斩、跟手卡顿（2026-12-05 滚动条纹实测）。
-        if ((_lastCapture == DateTime.MinValue || (now - _lastCapture).TotalMilliseconds >= intervalMs)
-            && !_captureInFlight)
-        {
-            if (TryBeginCapture())
-            {
-                _lastCapture = now;
-                _statCaptures++;
-            }
-        }
-        else if (_captureInFlight)
-        {
-            // 上一次还没回来：这不是「间隔没到」，是真的被在途请求拦住了
-            Interlocked.Increment(ref _statBlocked);
-        }
-
-        // 帧内容没变时也要把第一次的亮度量出来，否则静态壁纸下会一直沿用初值；
-        // 换帧后的亮度刷新移到了 CompleteCapture。
-        if (!_luminanceMeasured)
-        {
-            UpdateLuminance();
-        }
-
+        // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
+        // 必须自己把亮度送进 StepAdaptive*，否则 _dynBlur 永远是初值。
+        _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
         SyncNotificationForeground();
         StepForegroundFreeze();
-        StepAdaptiveForeground(dt);
-        StepAdaptiveBackground(dt);
+        if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
+        {
+            StepAdaptiveForeground(dt);
+            StepAdaptiveBackground(dt);
+        }
+
+        // 弹簧与预设无关：五个预设都走这一套，只在长度（X）上跟随
+        rects = StepSpring(rects, now, dt);
+
+        if (DemoShrink)
+        {
+            if (_shrinkStart == default)
+            {
+                _shrinkStart = now;
+            }
+
+            var tDemo = (now - _shrinkStart).TotalSeconds % 30.0;
+            var kDemo = 1.0 - tDemo / 30.0 * 0.30;
+            var panelDemo = Union(rects);
+            var shrunk = new List<GlassRect>(rects.Count);
+            foreach (var r in rects)
+            {
+                shrunk.Add(new GlassRect(r.X, r.Y, Math.Max(40, r.Width * kDemo), r.Height,
+                    r.Radius, r.Opacity));
+            }
+
+            if (!geometryLoggedDemo)
+            {
+                geometryLoggedDemo = true;
+                Diagnostics.Log($"[DEMO] 倒计时收缩压测开启，基准面板 {panelDemo.Width:0}×{panelDemo.Height:0}");
+            }
+
+            rects = shrunk;
+        }
+
+        _rects = rects;
+        var ver = ForwardToBackdrop(rects);
+        // 新参数已经提交进循环：把版本号记到挂起的文字反色上，等它上屏再翻
+        if (_pendingGray >= 0 && _pendingAckVersion <= 0 && ver > 0)
+        {
+            _pendingAckVersion = ver;
+        }
+
         ApplyPendingForegroundIfPresented();
-
-        if (geometryChanged || wobbling)
-        {
-            MarkDirty();
-        }
-
-        // Issue #1 Bug 1「瞬移半高」：增删行时主窗口高度变化、岛屿在窗内重新居中，
-        // 玻璃行整体平移约半高；旧烘焙图带着旧原点继续画，要等下一次抓屏+重烘才归位。
-        // 这里的对策：检测到原点/尺寸变化立刻抓一帧同步（不等静止退避，否则要错位到
-        // 下一次抓屏）；原点未同步期间暂停重烘（避免拿旧原点烘错位图）；旧图不丢弃，
-        // Render 里按原始尺寸 1:1 贴着（Bounds 变了也不再拉伸），新烘焙落地前玻璃
-        // 位置依然正确，视觉上不再「跳一下再弹回」。
-        if (VisualRoot != null)
-        {
-            var posNow = this.PointToScreen(new Point(0, 0));
-            var tol = Math.Max(2.0, _pixelScale * 1.5);
-            var moved = Math.Abs(posNow.X - _surfaceOrigin.X) > tol || Math.Abs(posNow.Y - _surfaceOrigin.Y) > tol;
-            var boundsChanged = Math.Abs(Bounds.Width - _knownBounds.Width) > 1.5 ||
-                                Math.Abs(Bounds.Height - _knownBounds.Height) > 1.5;
-            _knownBounds = Bounds.Size;
-            if (moved || boundsChanged)
-            {
-                // 注意：这里绝不能递增 _captureSerial——移动期间原点一直与 _surfaceOrigin 有差，
-                // 每 tick 递增会把所有在途抓帧打成旧帧（落地即弃），原点永远同步不上、
-                // 移动永远成立，形成作废死锁（2026-12-05 实测）。移动中的抓帧自带一致性
-                // （矩形与原点同一次 tick 算出），落地后下一帧自然追上。
-                _lastCapture = DateTime.MinValue;
-                _idleStreak = 0;
-                _dirty = true;
-                if (moved && !_movedRetire)
-                {
-                    _movedRetire = true;
-                    Diagnostics.Log("窗口位置/尺寸跳变，保持旧图并立即同步原点");
-                }
-            }
-            if (!moved && _movedRetire)
-            {
-                // 原点已由抓屏刷新，恢复重烘
-                _movedRetire = false;
-                _dirty = true;
-            }
-        }
-
         SyncTextForeground();
 
-        // 约每 3 分钟记一次内存占用：2026-12-04 实机 MLE（CI 看门狗 1.5GiB 杀进程，KillCount=8）
-        // 需要区分「CI 自身增长」与「插件泄漏」，进程工作集与插件持有的帧/烘焙图分开记。
-        var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 6000;
-        if (++_memoryLogCounter >= memEvery)
-        {
-            _memoryLogCounter = 0;
-            try
-            {
-                var ws = System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576;
-                var gc = GC.GetTotalMemory(false) / 1048576;
-                Diagnostics.Log($"内存 进程={ws}MB 托管={gc}MB 帧缓存={_retiredFrames.Count + (_frame != null ? 1 : 0)} " +
-                              $"烘焙={(_baked != null ? 1 : 0)}");
-            }
-            catch
-            {
-                // ignored
-            }
-        }
-
-        SetTickInterval(wobbling || DemoWobble);
-        LogStat(now, intervalMs);
-    }
-
-    /// <summary>
-    /// [LG-STAT] 每 2 秒一行：抓屏/烘焙/几何变化的实际频率，加上「设定间隔 vs 实际间隔」。
-    /// 排查「设了 60 帧却只跑 12 次」这类问题时，看这一行比看单帧日志快得多。
-    /// </summary>
-    private void LogStat(DateTime now, double intervalMs)
-    {
-        if (!PerfEnabled)
-        {
-            return;
-        }
-
-        if (_lastStatLog == DateTime.MinValue)
-        {
-            _lastStatLog = now;
-            return;
-        }
-
-        var secs = (now - _lastStatLog).TotalSeconds;
-        if (secs < 2)
-        {
-            return;
-        }
-
-        _lastStatLog = now;
-        var captures = Interlocked.Exchange(ref _statCaptures, 0);
-        var bakes = Interlocked.Exchange(ref _statBakes, 0);
-        var geom = Interlocked.Exchange(ref _statGeom, 0);
-        var blocked = Interlocked.Exchange(ref _statBlocked, 0);
-        var ticks = Interlocked.Exchange(ref _statTicks, 0);
-        var fail = Interlocked.Exchange(ref _statFail, 0);
-        Diagnostics.Log(
-            $"[LG-STAT] 抓屏={captures / secs:0.0}/s 烘焙={bakes / secs:0.0}/s 几何变={geom / secs:0.0}/s " +
-            $"空闲={(_idleStreak > 0 ? "是" : "否")} 抓屏成本={_captureCostEma:0}ms " +
-            $"tick={_timer?.Interval.TotalMilliseconds:0}ms 间隔={intervalMs:0}ms " +
-            $"被拦={blocked / secs:0.0}/s tick数={ticks / secs:0.0}/s 失败={fail / secs:0.0}/s");
+        // 有挂起的文字反色时要逐帧盯 Present 回执，不能退到 250ms 的巡检节奏；
+        // 弹簧没停之前也必须是 16ms，否则一步跨几十毫秒，晃动会被抽成几帧的台阶。
+        var springing = !_wobble.IsIdle;
+        SetTickInterval(springing, idle: _pendingGray < 0 && !springing);
     }
 
     /// <summary>动画期间按 60fps 走，其余时间按「截取帧率」巡检，避免空转。</summary>
@@ -775,26 +495,6 @@ public sealed class LiquidGlassSurface : Control
         {
             _timer.Interval = TimeSpan.FromMilliseconds(want);
         }
-    }
-
-    private static bool SameGeometry(List<GlassRect> a, List<GlassRect> b)
-    {
-        if (a.Count != b.Count)
-        {
-            return false;
-        }
-
-        for (var i = 0; i < a.Count; i++)
-        {
-            if (Math.Abs(a[i].X - b[i].X) > 0.02 || Math.Abs(a[i].Y - b[i].Y) > 0.02 ||
-                Math.Abs(a[i].Width - b[i].Width) > 0.02 || Math.Abs(a[i].Height - b[i].Height) > 0.02 ||
-                Math.Abs(a[i].Opacity - b[i].Opacity) > 0.01)
-            {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private ItemsControl? FindItemsControl()
@@ -1121,125 +821,11 @@ public sealed class LiquidGlassSurface : Control
         return result;
     }
 
-    /// <summary>玻璃层的实际分辨率：自动模式跟随「窗口物理比例」（封顶在那里），不再降采样后放大
-    /// 导致发虚；手动模式按用户指定的上限（Issue #1 Bug 3：4K/359% 机器上旧默认 1.5 会把
-    /// 玻璃放大 2.4 倍）。Render 与换帧直启烘焙共用，两处必须一致。
-    ///
-    /// 2026-12-06：自动模式的封顶从写死的 3.0 改成实测的窗口物理比例。
-    /// 岛根自己带 1.6 布局缩放，再乘系统 1.5，总比例 2.4，烘焙出 2714×361——
-    /// 而玻璃实际只显示 1696×225 物理像素，多烘的那 40% 全靠 GPU 回读，实测回读 35ms。
-    /// 封顶到窗口物理比例后回读 9ms、端到端 63→16ms，三档截图（2.4/1.5/1.0）肉眼看不出
-    /// 2.4 与 1.5 的差别，1.0 才明显发糊。</summary>
-    private float CurrentRenderScale()
-    {
-        var targetScale = _pixelScale > 0.05f ? _pixelScale : 1f;
-        // 自动模式最高 2.0：超过 200% 缩放肉眼已经看不出差别，但每张烘焙纹理的内存是平方放大
-        //（用户机器日志里出现过 2.25~3.6 的渲染比例 + 每帧重烘焙，这是内存冲 1.4GiB 的主要放大器）。
-        var cap = _settings.MaxRenderScaleAuto
-            ? (_windowPixelScale > 0.05f ? Math.Clamp(_windowPixelScale, 1.0f, 2.0f) : 2.0f)
-            : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
-        return Math.Min(targetScale, (float)cap);
-    }
-
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-
-        if (!_settings.Enabled || _rects.Count == 0 || !IsEffectivelyVisible)
-        {
-            return;
-        }
-
-        if (_backdrop != null)
-        {
-            // DComp 路径：玻璃由独立的分层窗口画，这里保持全透明，让下面的窗口透上来
-            return;
-        }
-
-        var renderScale = CurrentRenderScale();
-
-        // 烘焙合流：_bakeInFlight 本身串行化（同时最多一笔在烘），不再加最小间隔门限——
-        // 25ms 门限会让连续变化时玻璃额外滞后一拍（用户要求与桌面画面尽量同步）。
-        // 冗余中间帧仍被天然丢弃：烘焙期间到达的新帧只置脏，完成后立刻续烘最新帧。
-        var bakeDue = _baked == null || _dirty || Math.Abs(renderScale - _bakedScale) > 0.01f;
-        if (bakeDue && !_bakeInFlight && !_movedRetire)
-        {
-            _lastBakeRequestMs = Environment.TickCount;
-            RequestBake(renderScale);
-        }
-
-        if (_baked == null)
-        {
-            return;
-        }
-
-        // 按烘焙时的原始尺寸 1:1 贴图，不随当前 Bounds 拉伸：增删行时窗口高度先变、
-        // 新烘焙后到，旧图若被拉进新 Bounds 会瞬间变形（视觉上也是「瞬移」的一部分）。
-        var dipW = _bakedScale > 0.01f ? _baked.Width / _bakedScale : Bounds.Width;
-        var dipH = _bakedScale > 0.01f ? _baked.Height / _bakedScale : Bounds.Height;
-        context.Custom(new BakedGlassDrawOperation(new Rect(0, 0, dipW, dipH), _baked));
-    }
-
-    /// <summary>
-    /// 量一次玻璃背后背景的平均亮度（0~1，Rec.709 系数），做法和上游一致：
-    /// 把玻璃区域缩到 5×5 再取 25 个像素的均值。
-    /// </summary>
-    private void UpdateLuminance()
-    {
-        // 提醒播放期间保持 CI 原生颜色、一行不改：波纹特效窗口盖在主界面之上，亮度采样根本采不到它，
-        // 这时改文字色只会添乱（Issue #1 Bug 2：浅色主题色+黑字）。冻结目标值，提醒结束自然回归。
-        if (IsNotificationPlaying())
-        {
-            return;
-        }
-
-        if (_frame == null || _rects.Count == 0 || _pixelScale <= 0)
-        {
-            return;
-        }
-
-        try
-        {
-            var union = Union(_rects);
-            // 只取中间 70%，避开折射边缘和边光，取到的才是“玻璃下面真实是什么颜色”
-            var w = union.Width * 0.7;
-            var h = union.Height * 0.7;
-            // _surfaceOrigin 已经是屏幕物理像素，玻璃矩形是 DIP，只有后者需要乘缩放
-            var left = _surfaceOrigin.X - _frame.ScreenRect.Left + (float)((union.X + (union.Width - w) / 2) * _pixelScale);
-            var top = _surfaceOrigin.Y - _frame.ScreenRect.Top + (float)((union.Y + (union.Height - h) / 2) * _pixelScale);
-            var src = new SKRect(left, top, left + (float)(w * _pixelScale), top + (float)(h * _pixelScale));
-
-            using var surface = SKSurface.Create(new SKImageInfo(5, 5, SKColorType.Rgba8888, SKAlphaType.Premul));
-            if (surface == null)
-            {
-                return;
-            }
-
-            surface.Canvas.DrawImage(_frame.Image, src, new SKRect(0, 0, 5, 5));
-            using var snapshot = surface.Snapshot();
-            using var bitmap = new SKBitmap(new SKImageInfo(5, 5, SKColorType.Rgba8888, SKAlphaType.Unpremul));
-            if (!snapshot.ReadPixels(bitmap.Info, bitmap.GetPixels(), bitmap.RowBytes, 0, 0))
-            {
-                return;
-            }
-
-            var sum = 0f;
-            for (var y = 0; y < 5; y++)
-            {
-                for (var x = 0; x < 5; x++)
-                {
-                    var c = bitmap.GetPixel(x, y);
-                    sum += (0.2126f * c.Red + 0.7152f * c.Green + 0.0722f * c.Blue) / 255f;
-                }
-            }
-
-            _luminanceTarget = sum / 25f;
-            _luminanceMeasured = true;
-        }
-        catch
-        {
-            // 取不到就沿用上一次的值
-        }
+        // 2.0 起玻璃全部由 DirectComposition 的分层窗口绘制，这里保持全透明，
+        // 让下面的背景窗口透上来；旧的 Skia 烘焙贴图路径已经移除。
     }
 
     /// <summary>
@@ -1605,8 +1191,7 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 旧抓屏烘焙路径没有 DComp 交换链可等，直接落地；
-        // DComp 路径只有材质会随亮度变（Adaptive Full）时才需要等新玻璃帧上屏，
+        // 只有材质会随亮度变（Adaptive Full）时才需要等新玻璃帧上屏，
         // 材质固定的档（默认 Adaptive / Transparent 等）等不到任何画面变化，直接落地。
         if (_backdrop == null || !_settings.ActiveAdaptiveBackground)
         {
@@ -2067,212 +1652,6 @@ public sealed class LiquidGlassSurface : Control
 
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
-    /// <summary>
-    /// 把整块玻璃离屏画成一张位图，供后续重绘直接复用。
-    /// 绘制放到线程池执行，避免折射与模糊阻塞 UI 线程；同一时刻只跑一个烘焙任务。
-    /// </summary>
-    private void RequestBake(float renderScale)
-    {
-        var w = (int)Math.Ceiling(Bounds.Width * renderScale);
-        var h = (int)Math.Ceiling(Bounds.Height * renderScale);
-        if (w <= 0 || h <= 0 || w > 16384 || h > 16384)
-        {
-            return;
-        }
-
-        if (_bakeInFlight)
-        {
-            return;
-        }
-
-        _statBakes++;
-
-        // 取快照：后台线程只读这些值，不再碰 UI 线程上的字段。
-        var frame = _frame;
-        var rects = _rects.ToArray();
-        var pixelScale = _pixelScale;
-        var origin = _surfaceOrigin;
-        var style = BuildStyle();
-        var version = _dirtyVersion;
-        var frameStartMs = _frameStartMs;
-
-        _bakeInFlight = true;
-        Task.Run(() =>
-        {
-            SKImage? image = null;
-            var sw = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                var info = new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Premul);
-                // GPU 烘焙优先：独立 WGL 上下文 + GRContext（宿主的拿不到——
-                // 虚拟显示器上 ANGLE 失败、Avalonia 软件渲染）。失败原样回落 CPU。
-                image = BakeWithGpu(info, renderScale, rects, frame, pixelScale, origin, style);
-                if (image == null)
-                {
-                    using var surface = SKSurface.Create(info);
-                    if (surface != null)
-                    {
-                        var canvas = surface.Canvas;
-                        canvas.Clear(SKColors.Transparent);
-                        canvas.Save();
-                        canvas.Scale(renderScale);
-                        _renderer.Draw(canvas, rects, frame, pixelScale, origin, style);
-                        canvas.Restore();
-                        image = surface.Snapshot();
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine("[LG-DIAG] bake failed " + ex.Message);
-            }
-            sw.Stop();
-
-            // 诊断用：把旧路径烘出来的整块图层导出，和 DComp 的交换链导出图同尺寸、同坐标，可逐像素比
-            if (image != null && !_dumpedLegacy && Environment.GetEnvironmentVariable("LG_LEGACY_DUMP") == "1")
-            {
-                try
-                {
-                    var dir = Environment.GetEnvironmentVariable("LG_DUMP_DIR") ?? ".";
-                    var path = System.IO.Path.Combine(dir, "liquidglass-legacy.png");
-                    using var data = image.Encode(SKEncodedImageFormat.Png, 100);
-                    if (data != null)
-                    {
-                        using var fs = System.IO.File.Create(path);
-                        data.SaveTo(fs);
-                            _dumpedLegacy = true;
-                        Diagnostics.Log($"[LG-DUMP] 旧路径图层已导出 {path}（{w}×{h}）");
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Diagnostics.Log("[LG-DUMP] 旧路径图层导出失败：" + ex.Message);
-                }
-            }
-
-            Dispatcher.UIThread.Post(() =>
-            {
-                _bakeInFlight = false;
-                // 烘焙结束，烘焙线程已经不再持有这些帧：把上限期间攒下的退役帧立刻收到 2。
-                while (_retiredFrames.Count > 2)
-                {
-                    _retiredFrames[0].Dispose();
-                    _retiredFrames.RemoveAt(0);
-                }
-
-                PerfDrawMs += sw.Elapsed.TotalMilliseconds;
-                PerfDrawCount++;
-                ReportPerf();
-
-                // 绘制面已经卸载：这时才轮到释放渲染器和帧。
-                if (_detachPending)
-                {
-                    _detachPending = false;
-                    DisposeRendererAndFrames();
-                    image?.Dispose();
-                    return;
-                }
-
-                if (image == null)
-                {
-                    return;
-                }
-
-                // 绘制面已经卸载，这张图没有用了。
-                if (VisualRoot == null)
-                {
-                    image.Dispose();
-                    return;
-                }
-
-                // 旧的图可能还被渲染线程引用：交回租约，等渲染线程最后一笔绘制放掉才真正释放。
-                RetireBaked(_baked);
-                _baked = new SharedBakedImage(image);
-                _bakedScale = renderScale;
-
-                // 烘焙期间如果又有新的改动，保留脏标记，并立刻续烘最新帧——
-                // 不等下一次 Render，省掉一拍合成延迟（同步优先）。
-                if (_dirtyVersion == version)
-                {
-                    _dirty = false;
-                }
-                else
-                {
-                    _lastBakeRequestMs = Environment.TickCount;
-                    RequestBake(renderScale);
-                }
-
-                // 烘焙完成到「本帧能画上新图」之间不再干等半拍：把重绘排进下一帧的
-                // 渲染回调，InvalidateVisual 必然赶在该帧合成之前，不会被随机相位甩到再下一帧。
-                var top = TopLevel.GetTopLevel(this);
-                if (top != null)
-                {
-                    top.RequestAnimationFrame(_ => InvalidateVisual());
-                }
-                else
-                {
-                    InvalidateVisual();
-                }
-
-                if (frameStartMs > 0 && Environment.TickCount64 - _lastE2eLogMs > 1000)
-                {
-                    _lastE2eLogMs = Environment.TickCount64;
-                    Diagnostics.Log($"端到端 抓屏开始→可上屏 {Environment.TickCount64 - frameStartMs}ms");
-                }
-            });
-        });
-    }
-
-    /// <summary>
-    /// 把烘焙请求丢给独立 WGL GPU 线程并同步等待结果。超时或失败返回 null，调用方回落 CPU。
-    /// </summary>
-    private SKImage? BakeWithGpu(SKImageInfo info, float renderScale, GlassRect[] rects,
-        BackdropFrame? frame, float pixelScale, SKPointI origin, GlassStyle style)
-    {
-        // LG_NO_GPU=1：A/B 对照专用逃生门，强制走 CPU Legacy 烘焙
-        if (string.Equals(Environment.GetEnvironmentVariable("LG_NO_GPU"), "1", StringComparison.Ordinal))
-        {
-            return null;
-        }
-
-        if (!_gpuTried)
-        {
-            _gpuTried = true;
-            var engine = new GpuBakeEngine();
-            if (engine.Start())
-            {
-                _gpuEngine = engine;
-            }
-        }
-
-        var eng = _gpuEngine;
-        if (eng == null)
-        {
-            return null;
-        }
-
-        using var done = new ManualResetEventSlim();
-        SKImage? result = null;
-        eng.Enqueue(new GpuBakeEngine.Request
-        {
-            Info = info,
-            RenderScale = renderScale,
-            Rects = rects,
-            Frame = frame,
-            PixelScale = pixelScale,
-            Origin = origin,
-            Style = style,
-            Done = img =>
-            {
-                result = img;
-                done.Set();
-            }
-        });
-        return done.Wait(TimeSpan.FromMilliseconds(150)) ? result : null;
-    }
-
-    private GpuBakeEngine? _gpuEngine;
-    private bool _gpuTried;
 
     // DirectComposition 路径（LG_RENDER=dcomp）：玻璃画在独立的分层窗口里，
     // 本控件只负责量矩形与转发参数，不再烘焙、不再回读。
@@ -2319,7 +1698,6 @@ public sealed class LiquidGlassSurface : Control
                 _backdrop.Luminance += v =>
                 {
                     _luminanceTarget = (float)v;
-                    _luminanceMeasured = true;
                 };
                 // 上屏回执一到就把挂起的文字反色丢回 UI 线程，不再等下一个 16ms tick
                 _backdrop.Presented += v =>
@@ -2506,438 +1884,6 @@ public sealed class LiquidGlassSurface : Control
         return _style;
     }
 
-    private bool TryBeginCapture()
-    {
-        var topLevel = TopLevel.GetTopLevel(this);
-        if (topLevel == null || _source == null || _captureInFlight)
-        {
-            return false;
-        }
-
-        try
-        {
-            // —— 物理坐标真值：控件→窗内 DIP（TranslatePoint，含岛根的 1.6 布局缩放）
-            // × 窗口物理/DIP（GetWindowRect ÷ TopLevel.Bounds）。不能用 PointToScreen：
-            // 它的缩放链在本机实测为 2.375，而真实合成比例是 2.4（布局 1.6 × 系统 1.5），
-            // 用它算捕获矩形会让玻璃背景以屏幕原点为中心放大约 1.011 倍（Issue #1 背景偏移）。
-            var p2sOrigin = this.PointToScreen(new Point(0, 0));
-            var tl0 = this.TranslatePoint(new Point(0, 0), topLevel) ?? default;
-            var tl64 = this.TranslatePoint(new Point(64, 64), topLevel) ?? new Point(64, 64);
-            var layoutScaleX = (tl64.X - tl0.X) / 64.0;
-            var layoutScaleY = (tl64.Y - tl0.Y) / 64.0;
-            var winScaleX = topLevel.RenderScaling;
-            var winScaleY = topLevel.RenderScaling;
-            double winPhysX = p2sOrigin.X, winPhysY = p2sOrigin.Y;
-            var haveWinRect = false;
-            var hwnd = topLevel.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-            if (hwnd != IntPtr.Zero && Win32.GetWindowRect(hwnd, out var wrc) &&
-                topLevel.Bounds.Width > 1 && topLevel.Bounds.Height > 1)
-            {
-                winScaleX = (wrc.Right - wrc.Left) / topLevel.Bounds.Width;
-                winScaleY = (wrc.Bottom - wrc.Top) / topLevel.Bounds.Height;
-                winPhysX = wrc.Left;
-                winPhysY = wrc.Top;
-                haveWinRect = true;
-                // 自动模式的烘焙封顶用这个值（见 CurrentRenderScale）：这才是「一个 DIP 对应
-                // 多少物理像素」，TopLevel.RenderScaling 在岛窗口里返回 ≈1.0 不可用。
-                if (double.IsFinite(winScaleX) && winScaleX > 0.05)
-                {
-                    _windowPixelScale = (float)winScaleX;
-                }
-            }
-            if (!double.IsFinite(layoutScaleX) || layoutScaleX <= 0) layoutScaleX = 1;
-            if (!double.IsFinite(layoutScaleY) || layoutScaleY <= 0) layoutScaleY = 1;
-
-            // 控件 (0,0) 的真实物理位置与 X/Y 各自的总缩放（窗口无边框，客户区原点=窗口原点）。
-            var originXd = haveWinRect ? winPhysX + tl0.X * winScaleX : p2sOrigin.X;
-            var originYd = haveWinRect ? winPhysY + tl0.Y * winScaleY : p2sOrigin.Y;
-            var scaleX = layoutScaleX * winScaleX;
-            var scaleY = layoutScaleY * winScaleY;
-            var scale = Math.Max(0.5f, (float)scaleX);
-            if (!double.IsFinite(scaleX) || scaleX <= 0)
-            {
-                scale = (float)(topLevel.RenderScaling <= 0 ? 1 : topLevel.RenderScaling);
-                scaleX = scaleY = scale;
-            }
-            // 变更检测用的整数原点（沿用旧语义）。
-            var origin = new PixelPoint((int)Math.Round(originXd), (int)Math.Round(originYd));
-
-            if (PerfEnabled && (DateTime.Now - _lastRulerLog).TotalSeconds >= 3)
-            {
-                _lastRulerLog = DateTime.Now;
-                Diagnostics.Log($"[标尺] 真原点=({originXd:F1},{originYd:F1}) 真比例X={scaleX:F4} Y={scaleY:F4} " +
-                                $"P2S原点=({p2sOrigin.X},{p2sOrigin.Y}) RenderScaling={topLevel.RenderScaling:F4} " +
-                                $"布局比例=({layoutScaleX:F4},{layoutScaleY:F4}) 窗口比例=({winScaleX:F4},{winScaleY:F4})");
-            }
-
-            // 只抓玻璃行并集，不抓整块窗口：全窗口 BitBlt 与 DWM/输入处理抢 CPU 和显存带宽，
-            // 会拖慢其它窗口的拖动响应（Issue #1 卡顿）。玻璃外的画面本就不可见——
-            // 折射/亮度采样都落在玻璃行内，阴影与边光也不依赖抓屏内容。
-            var hasRect = false;
-            double uLeft = 0, uTop = 0, uRight = 0, uBottom = 0;
-            foreach (var r in _rects)
-            {
-                if (!hasRect)
-                {
-                    uLeft = r.X;
-                    uTop = r.Y;
-                    uRight = r.X + r.Width;
-                    uBottom = r.Y + r.Height;
-                    hasRect = true;
-                }
-                else
-                {
-                    uLeft = Math.Min(uLeft, r.X);
-                    uTop = Math.Min(uTop, r.Y);
-                    uRight = Math.Max(uRight, r.X + r.Width);
-                    uBottom = Math.Max(uBottom, r.Y + r.Height);
-                }
-            }
-
-            if (!hasRect)
-            {
-                return false;
-            }
-
-            // 抓取边距必须盖住折射采样可能探出玻璃边缘的最远距离，否则越界像素被 Clamp 拉伸成
-            // 「假反射」色带（Issue #1 Bug 5）。上游 backdrop 由合成器提供、天然无界；我们自行抓屏，
-            // 用边距换同样的无界采样——着色器本身保持上游 Skia 语义（越界即 Clamp，见 GlassRenderer）。
-            // 最大探出 = 折射位移（按短边收缩后）×2（色散角在角点可达 2 倍位移）+ 晃动采样偏移 3 DIP + 余量。
-            var unionShort = Math.Min(uRight - uLeft, uBottom - uTop);
-            var refractDip = Math.Min(_settings.ActiveRefractionAmount, unionShort * 0.5);
-            // pad（抓取边距）保持保守：色散角在角点可达 2 倍位移 + 晃动采样偏移 3 + 余量 2，
-            // 保证着色器采样永不越界（越界会被 Clamp 拉出「假反射」色带，Issue #1 Bug 5）。
-            var reachDip = refractDip * 2.0 + 3.0 + 2.0;
-            var pad = (int)Math.Ceiling(Math.Max(PaddingDip, reachDip) * scale);
-
-            var leftPx = (int)Math.Floor(originXd + uLeft * scaleX) - pad;
-            var topPx = (int)Math.Floor(originYd + uTop * scaleY) - pad;
-            var rightPx = (int)Math.Ceiling(originXd + uRight * scaleX) + pad;
-            var bottomPx = (int)Math.Ceiling(originYd + uBottom * scaleY) + pad;
-            var width = rightPx - leftPx;
-            var height = bottomPx - topPx;
-            if (width <= 0 || height <= 0 || width > 8192 || height > 8192)
-            {
-                return false;
-            }
-
-            var screenRect = new SKRectI(leftPx, topPx, rightPx, bottomPx);
-
-            // 有效采样区：每行玻璃外扩 reachPx（帧坐标，相对捕获原点）。着色器对背景的采样
-            // 最多探出玻璃行 reachPx 远，只有这些区域的像素会影响玻璃画面；补边带的其余部分是
-            // 行外的桌面（常见被最大化窗口的标题栏/文本），变化影响不到玻璃，不该触发重烘。
-            // Issue（2026-12-05 希沃全天日志）：补边带里的文本每次变化都触发整块玻璃重绘。
-            // 1.3.24 实测：reachPx 直接取了 pad 的公式，二者恒等，对比区==整帧，修复名存实亡。
-            // 这里改用「真光学足迹」：折射位移（色散开启时角点 2 倍）+ 液面波最大振幅 7 DIP + 余量 2，
-            // 与渲染器实际能采到的最远距离一致；色散关闭时比 pad 小约 10 DIP，这部分边带不参与对比。
-            var opticalDip = refractDip * (_settings.ActiveChromaticAberration ? 2.0 : 1.0) + 7.0 + 2.0;
-            var reachPx = (int)Math.Ceiling(opticalDip * scale);
-            var sampleRegions = new List<SKRectI>(_rects.Count);
-            foreach (var r in _rects)
-            {
-                // 帧坐标 = 控件 DIP × 真比例 + 真原点 − 捕获原点，与上面的捕获矩形同一套映射。
-                var l = (int)Math.Floor(originXd + r.X * scaleX) - leftPx - reachPx;
-                var t = (int)Math.Floor(originYd + r.Y * scaleY) - topPx - reachPx;
-                var rr = (int)Math.Ceiling(originXd + (r.X + r.Width) * scaleX) - leftPx + reachPx;
-                var bb = (int)Math.Ceiling(originYd + (r.Y + r.Height) * scaleY) - topPx + reachPx;
-                sampleRegions.Add(new SKRectI(l, t, rr, bb));
-            }
-
-            // 阻塞往返放到线程池：mag 线程抓帧 + 像素拷贝 + 逐像素对比都在那边完成，UI 线程不等。
-            // 对比也要搬下来：整帧逐像素扫一遍在 UI 线程上会跟重绘抢同一拍（p90 3ms 也是钱）。
-            // 结果由 CompleteCapture 回 UI 线程换帧；串号作废落地晚于几何变化的旧帧。
-            var source = _source;
-            var serial = _captureSerial;
-            var originSnap = new SKPointI(origin.X, origin.Y);
-            var prevFrame = _frame;
-            var hadBaked = _baked != null;
-            _captureInFlight = true;
-            _captureStartMs = Environment.TickCount64;
-            Task.Run(() =>
-            {
-                BackdropFrame? frame = null;
-                long capMs = 0;
-                try
-                {
-                    var swCap = System.Diagnostics.Stopwatch.StartNew();
-                    frame = source.Capture(screenRect, scale);
-                    swCap.Stop();
-                    capMs = swCap.ElapsedMilliseconds;
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine("[LG-DIAG] capture failed: " + ex.GetType().Name + " " + ex.Message);
-                    Interlocked.Increment(ref _statFail);
-                }
-
-                // 逐像素比对放在这里：内容一模一样就不必换帧、不必重烘。
-                var sameFrame = false;
-                long diffMs = 0;
-                if (frame != null && prevFrame != null && hadBaked)
-                {
-                    try
-                    {
-                        var swDiff = System.Diagnostics.Stopwatch.StartNew();
-                        sameFrame = !FrameDiffers(prevFrame, frame, sampleRegions);
-                        swDiff.Stop();
-                        diffMs = swDiff.ElapsedMilliseconds;
-                    }
-                    catch (Exception ex)
-                    {
-                        Console.WriteLine("[LG-DIAG] diff failed: " + ex.GetType().Name + " " + ex.Message);
-                    }
-                }
-
-                Dispatcher.UIThread.Post(() =>
-                    CompleteCapture(frame, capMs, diffMs, sameFrame, serial, sampleRegions, originSnap, leftPx, topPx, scale));
-            });
-            return true;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine("[LG-DIAG] capture failed: " + ex.GetType().Name + " " + ex.Message);
-            return false;
-        }
-    }
-
-    /// <summary>抓帧落地（UI 线程）：对比换帧、刷新亮度、触发重烘与续抓。</summary>
-    private void CompleteCapture(BackdropFrame? frame, long capMs, long diffMs, bool sameFrame, int serial,
-        List<SKRectI> sampleRegions, SKPointI origin, int leftPx, int topPx, float scale)
-    {
-        _captureInFlight = false;
-
-        // 抓屏耗时的滑动均值：一帧要 40ms 就别按 16ms 去排队，否则请求越堆越多、
-        // 每一帧都在排队里变旧（占空比闸门在 tick 里用）。
-        if (capMs > 0)
-        {
-            _captureCostEma = _captureCostEma <= 0.01f
-                ? capMs
-                : _captureCostEma * 0.82f + capMs * 0.18f;
-            _captureCostEma = Math.Clamp(_captureCostEma, 1f, 400f);
-        }
-
-        if (frame == null)
-        {
-            // 抓不到（失败）不算空闲，保持全速重试
-            return;
-        }
-
-        if (serial != _captureSerial)
-        {
-            // 几何已经变了，这帧是旧原点/旧矩形抓的，换上去必错位——直接丢弃，
-            // 下一次 tick 会立刻按新几何重抓（_lastCapture 已被置 MinValue）。
-            if (Environment.GetEnvironmentVariable("LG_PERF") == "1")
-            {
-                Diagnostics.Log($"[LG-PERF] 抓帧作废：串号 {serial}≠{_captureSerial}");
-            }
-            frame.Dispose();
-            return;
-        }
-
-        try
-        {
-            // 抓屏照旧按刷新率进行，但内容没变就不必换帧、也就不必重烘焙。
-            // 例外：采样原点或屏幕缩放变了（窗口平移、跨显示器），或抓取矩形变了（玻璃行并集
-            // 整体平移）。原点和矩形决定背景贴在玻璃的哪个位置，此时即使像素相同也必须换帧，
-            // 否则玻璃里的画面会与窗口错开。
-            // 另一个例外：还没有任何烘焙结果（_baked == null）。启动首帧常常正赶上「窗口位置
-            // 跳变、保持旧图」，直启烘焙被 _movedRetire 拦下；此后桌面静止，帧内容一直相同，
-            // 若继续走下面的「相同就返回」，就永远烘不出第一张图，玻璃整层空白，直到桌面上
-            // 恰有任何一个像素变化才突然出现（用户实测启动后要等很久才显示）。
-            if (_baked != null && _frame != null && sameFrame)
-            {
-                var moved = _surfaceOrigin.X != origin.X
-                            || _surfaceOrigin.Y != origin.Y
-                            || _frame.ScreenRect.Left != leftPx
-                            || _frame.ScreenRect.Top != topPx
-                            || Math.Abs(_pixelScale - scale) > 0.001f;
-                if (!moved)
-                {
-                    frame.Dispose();
-                    // 抓到且相同才退避
-                    _idleStreak = Math.Min(_idleStreak + 1, 20);
-                    if (Environment.GetEnvironmentVariable("LG_PERF") == "1" && _idleStreak <= 3)
-                    {
-                        Diagnostics.Log($"[LG-PERF] 帧完全一致，对比={diffMs}ms 跳过换帧，退避 {_idleStreak}");
-                    }
-                    return;
-                }
-            }
-
-            if (Environment.GetEnvironmentVariable("LG_PERF") == "1")
-            {
-                Diagnostics.Log($"[LG-PERF] 抓屏={capMs}ms 对比={diffMs}ms 换帧");
-            }
-            _idleStreak = 0;
-            // 刚换帧说明背景在动：之后 400ms 内保持高频率抓屏（运动窗口）。
-            _motionUntil = DateTime.UtcNow.AddMilliseconds(400);
-            _surfaceOrigin = origin;
-            _pixelScale = scale;
-            if (_frame != null)
-            {
-                _retiredFrames.Add(_frame);
-            }
-            // 烘焙在跑时不能 Dispose（烘焙线程手里握着这些位图），但也不能任它无限涨：
-            // 用户机器日志里 帧缓存 从 3 涨到 47，进程工作集同步从 130MB 冲到 900MB+，
-            // 最后撞上宿主 1.4GiB 的看门狗被杀。这里留一个硬上限，烘焙结束时统一回收。
-            var cap = _bakeInFlight ? 6 : 2;
-            while (_retiredFrames.Count > cap)
-            {
-                _retiredFrames[0].Dispose();
-                _retiredFrames.RemoveAt(0);
-            }
-            _frame = frame;
-            _frameStartMs = _captureStartMs;
-
-            // 换帧立即生效：亮度、脏标记（MarkDirty 内含 InvalidateVisual）。
-            UpdateLuminance();
-            MarkDirty();
-
-            // 直启烘焙：不再等 InvalidateVisual 触发的下一拍 Render 才发现 bakeDue，
-            // 省一整拍合成延迟（最多 ~16ms，用户实测延迟仍肉眼可辨，2026-12-05）。
-            // 烘焙完成回调里已有 InvalidateVisual，会把新图送呈。
-            if (!_bakeInFlight && !_movedRetire && VisualRoot != null)
-            {
-                _lastBakeRequestMs = Environment.TickCount;
-                RequestBake(CurrentRenderScale());
-            }
-
-            // 背景在连续变化：按设定帧率的精确相位续抓，不等 16ms tick 栅格——
-            // tick 对齐会把 60fps 别名到 30~45fps，运动时玻璃帧率肉眼可见地低。
-            ScheduleNextCapture();
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine("[LG-DIAG] capture complete failed: " + ex.GetType().Name + " " + ex.Message);
-            frame.Dispose();
-        }
-    }
-
-    private bool _chainCaptureScheduled;
-
-    /// <summary>换帧后按设定帧率的精确相位预约下一次抓屏（仅活跃期自续：帧再次相同就
-    /// 在 CompleteCapture 早退，不再续链，静止退避仍由 tick 负责）。</summary>
-    private void ScheduleNextCapture()
-    {
-        if (_chainCaptureScheduled)
-        {
-            return;
-        }
-
-        var rateMs = 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
-        var delay = rateMs - (DateTime.UtcNow - _lastCapture).TotalMilliseconds;
-        if (delay <= 0)
-        {
-            if (!_captureInFlight && TryBeginCapture())
-            {
-                _lastCapture = DateTime.UtcNow;
-                _statCaptures++;
-            }
-            return;
-        }
-
-        _chainCaptureScheduled = true;
-        DispatcherTimer.RunOnce(() =>
-        {
-            _chainCaptureScheduled = false;
-            if (!_captureInFlight && TryBeginCapture())
-            {
-                _lastCapture = DateTime.UtcNow;
-                // 运动时绝大多数抓屏由这条续抓链发起，主巡检只负责「没在动」时的节流；
-                // 这里不计数的话 [LG-STAT] 会把 20 次/秒报成 1 次/秒（1.3.29 的错）。
-                _statCaptures++;
-            }
-        }, TimeSpan.FromMilliseconds(delay), DispatcherPriority.Input);
-    }
-
-    /// <summary>
-    /// 比较两帧在有效采样区（每行玻璃外扩 reach，帧坐标）内是否有任何差异。
-    /// 规则只有一条：逐像素完全相同才视为没变化；背景动一个像素也必须换帧重烘，
-    /// 让玻璃跟住背景。
-    ///
-    /// 2026-12-06 之前这里是稀疏网格（按短边 48 格自适应，步长 2~16px），
-    /// 只查了 6% 左右的像素：4×4 的格子里变化没落在采样点上就判成「帧相同」，
-    /// 玻璃滞留旧画面（用户实测：背景逐帧变化时玻璃明显慢半拍）。
-    /// 现在按 8 字节一组（两个像素）整块比，行尾剩单像素再退回三通道比；
-    /// 第 4 字节是 GDI 写入的填充位，用掩码剔掉不参与比较。
-    /// 实测整帧全扫 p50 1.9ms / p90 3.0ms，且已经搬到抓屏线程上跑，不占 UI 线程。
-    /// 有效区之外的补边带不参与比较——那里可能是最大化窗口的文本，变了也照不进玻璃。
-    /// </summary>
-    private static unsafe bool FrameDiffers(BackdropFrame a, BackdropFrame b, List<SKRectI> regions)
-    {
-        var ia = a.Image;
-        var ib = b.Image;
-        if (ia.Width != ib.Width || ia.Height != ib.Height)
-        {
-            return true;
-        }
-
-        if (regions == null || regions.Count == 0)
-        {
-            return true;
-        }
-
-        using var pa = ia.PeekPixels();
-        using var pb = ib.PeekPixels();
-        if (pa == null || pb == null)
-        {
-            return true;
-        }
-
-        var baseA = (byte*)pa.GetPixels();
-        var baseB = (byte*)pb.GetPixels();
-        if (baseA == null || baseB == null)
-        {
-            return true;
-        }
-
-        // 两个像素共 8 字节：低 24 位是左像素的 BGR、第 32~55 位是右像素的 BGR，
-        // 第 4 与第 8 字节（X 填充位）清零。
-        const ulong PairMask = 0x00FFFFFF00FFFFFFUL;
-
-        var w = ia.Width;
-        var h = ia.Height;
-        foreach (var region in regions)
-        {
-            var left = Math.Clamp(region.Left, 0, w);
-            var top = Math.Clamp(region.Top, 0, h);
-            var right = Math.Clamp(region.Right, 0, w);
-            var bottom = Math.Clamp(region.Bottom, 0, h);
-            if (right <= left || bottom <= top)
-            {
-                continue;
-            }
-
-            for (var y = top; y < bottom; y++)
-            {
-                var rowA = baseA + (long)y * pa.RowBytes;
-                var rowB = baseB + (long)y * pb.RowBytes;
-                var x = left;
-                for (; x + 1 < right; x += 2)
-                {
-                    var va = Unsafe.ReadUnaligned<ulong>(rowA + (long)x * 4) & PairMask;
-                    var vb = Unsafe.ReadUnaligned<ulong>(rowB + (long)x * 4) & PairMask;
-                    if (va != vb)
-                    {
-                        return true;
-                    }
-                }
-
-                // 行尾剩一个像素：只比 BGR 三通道。
-                if (x < right)
-                {
-                    var pA = rowA + (long)x * 4;
-                    var pB = rowB + (long)x * 4;
-                    if (pA[0] != pB[0] || pA[1] != pB[1] || pA[2] != pB[2])
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        return false;
-    }
 
     #region 读取宿主设置（通过反射，避免引用 ClassIsland 应用程序集）
 

@@ -491,6 +491,25 @@ internal sealed class BackdropWindow : IDisposable
         return version;
     }
 
+    /// <summary>主界面没有任何可见的玻璃行：把已提交的玻璃带清空，窗口保持透明。</summary>
+    public void Hide()
+    {
+        lock (_gate)
+        {
+            if (_bands.Length == 0)
+            {
+                return;
+            }
+
+            _bands = Array.Empty<GlassLayer>();
+            _dirty = true;
+            _shadowDirty = true;
+            _paramVersion++;
+        }
+
+        _wake.Set();
+    }
+
     /// <summary>等下一次合成器节拍；签名取自 dcomp.h：DWORD DCompositionWaitForCompositorClock(UINT, const HANDLE*, DWORD)。</summary>
     [DllImport("dcomp.dll", ExactSpelling = true)]
     private static extern uint DCompositionWaitForCompositorClock(uint count, IntPtr handles, uint timeoutInMs);
