@@ -68,7 +68,8 @@ foreach ($w in $wins) {
 if ($glassHwnd -eq [IntPtr]::Zero) { throw "找不到玻璃窗口句柄" }
 Write-Host ("玻璃窗口句柄=" + $glassHwnd)
 [ZOrder]::RaiseToTop($glassHwnd)
-Start-Sleep -Milliseconds 1500
+# 200ms 远小于轮询兜底的 500ms 周期：此处能回到底部，说明靠的是重排事件或上屏前校验，而不是轮询。
+Start-Sleep -Milliseconds 200
 $wins2 = [ZOrder]::List()
 $glass2 = -1
 $island2 = -1
@@ -79,4 +80,7 @@ for ($i = 0; $i -lt $wins2.Count; $i++) {
 }
 Write-Host "强制置顶后 z 序：玻璃=$glass2 岛屿=$island2"
 if ($glass2 -lt $island2) { throw "玻璃被提到上层后没有自动回到岛屿下方" }
-Write-Host "PASS: 玻璃窗口在岛屿之下，且被提到上层后 1.5s 内自动回到下方"
+if (-not (($lines -join "`n") -match '已安装窗口重排监听')) { throw "没有安装窗口重排监听" }
+Write-Host "[ZOrder] 重排监听已安装"
+
+Write-Host "PASS: 玻璃窗口在岛屿之下，且被提到上层后 200ms 内自动回到下方"

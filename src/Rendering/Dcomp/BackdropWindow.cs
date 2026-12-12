@@ -68,6 +68,12 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>命中测试结果：本窗口透明，继续向下层窗口投递。</summary>
     private static readonly IntPtr HTTRANSPARENT = new(-1);
 
+    /// <summary>窗口重排事件：z 序变化时投递。</summary>
+    private const uint EVENT_OBJECT_REORDER = 0x8004;
+
+    /// <summary>事件在本线程消息队列中投递，不注入目标进程。</summary>
+    private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+
     /// <summary>GetWindow 命令：取 z 序中位于该窗口之上的窗口。</summary>
     private const uint GW_HWNDPREV = 0x0003;
 
@@ -115,6 +121,13 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint evMin, uint evMax, IntPtr module,
+        WinEventProc proc, uint pid, uint tid, uint flags);
+    [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+
+    /// <summary>窗口事件回调。</summary>
+    private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild,
+        uint thread, uint time);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hwnd, int cmd);
     [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
     [StructLayout(LayoutKind.Sequential)]
@@ -301,6 +314,8 @@ internal sealed class BackdropWindow : IDisposable
         {
             Diagnostics.Log($"[DComp] 宿主窗口句柄={below}");
         }
+        // 重排监听必须由带消息循环的线程安装：钩子事件投递到安装线程的消息队列，
+        // 帧循环每轮都会 PeekMessage 抽空队列，回调因此能被及时派发。
         _thread = new Thread(Loop) { IsBackground = true, Name = "LG-DComp" };
         _thread.Start();
     }
@@ -594,6 +609,8 @@ internal sealed class BackdropWindow : IDisposable
     private void Loop()
     {
         var sincePresent = Stopwatch.StartNew();
+        // 在本线程安装重排监听：事件进入本线程队列，由下面的 PumpMessages 派发。
+        InstallReorderHook();
         var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 600;
         var loopTick = 0;
         while (!_stop)
@@ -833,6 +850,8 @@ internal sealed class BackdropWindow : IDisposable
                         Draw(rect, bands, p);
                         _statDraw++;
                     }
+                    // 上屏前确认层级：玻璃必须紧贴宿主下方，否则这一帧就会盖住文字。
+                    ForceZOrder();
                     if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
                     DumpBackBuffer(rect);
                     if (_clockAlign) WaitCompositorClock(8);
@@ -1438,24 +1457,80 @@ internal sealed class BackdropWindow : IDisposable
     /// 玻璃窗口被重新插入（切换 TOPMOST、宿主重建、系统重排）后会跑到更前面，
     /// 表现为「玻璃长时间盖住文字、直到某次布局变化才恢复」；此处按固定间隔兜底纠正。
     /// </summary>
-    private void EnsureZOrder()
+    /// <summary>
+    /// 立即确认玻璃窗口紧贴在宿主窗口下方，不在就当场重插。
+    /// 每次 Present 之前调用，错误层级因此不会被合成出去。
+    /// </summary>
+    private void ForceZOrder()
     {
         if (_below == IntPtr.Zero || _hwnd == IntPtr.Zero) return;
+        if (GetWindow(_hwnd, GW_HWNDPREV) == _below) return;
+        // 重插本身会再触发一次重排事件，用该标记避免回调里互相递归。
+        if (_fixingZOrder) return;
+        _fixingZOrder = true;
+        try
+        {
+            SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            if (_zOrderFixed++ < 5)
+            {
+                Diagnostics.Log("[DComp] 玻璃窗口不在宿主下方，已重新插入");
+            }
+        }
+        finally
+        {
+            _fixingZOrder = false;
+        }
+    }
+
+    /// <summary>轮询兜底：窗口重排事件可能被系统丢弃，这里每 500ms 再确认一次。</summary>
+    private void EnsureZOrder()
+    {
         if (Environment.TickCount64 - _lastZCheck < 500) return;
         _lastZCheck = Environment.TickCount64;
+        ForceZOrder();
+    }
 
-        if (GetWindow(_hwnd, GW_HWNDPREV) == _below) return;
-
-        SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        if (_zOrderFixed++ < 5)
+    /// <summary>
+    /// 监听窗口重排事件：宿主被重建、其他程序置顶等都会引起重排，
+    /// 事件到达时立即纠正，不必等到轮询。
+    /// </summary>
+    private void InstallReorderHook()
+    {
+        if (_reorderHook != IntPtr.Zero) return;
+        _reorderProc = (hook, ev, hwnd, idObject, idChild, thread, time) =>
         {
-            Diagnostics.Log("[DComp] 玻璃窗口不在宿主下方，已重新插入");
+            try
+            {
+                ForceZOrder();
+            }
+            catch
+            {
+                // 回调内不得抛异常，否则会打断消息派发。
+            }
+        };
+        _reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero,
+            _reorderProc, 0, 0, WINEVENT_OUTOFCONTEXT);
+        if (_reorderHook != IntPtr.Zero)
+        {
+            Diagnostics.Log("[DComp] 已安装窗口重排监听");
         }
+    }
+
+    /// <summary>删除窗口重排监听。窗口销毁前必须调用。</summary>
+    private void UninstallReorderHook()
+    {
+        if (_reorderHook == IntPtr.Zero) return;
+        UnhookWinEvent(_reorderHook);
+        _reorderHook = IntPtr.Zero;
+        _reorderProc = null;
     }
 
     private long _lastZCheck;
     private int _zOrderFixed;
+    private bool _fixingZOrder;
+    private IntPtr _reorderHook;
+    private WinEventProc? _reorderProc;
 
     private void SyncTopmost()
     {
@@ -1962,6 +2037,7 @@ internal sealed class BackdropWindow : IDisposable
     public void Dispose()
     {
         _stop = true;
+        UninstallReorderHook();
         _wake.Set();
         if (!_thread.Join(1500))
         {
