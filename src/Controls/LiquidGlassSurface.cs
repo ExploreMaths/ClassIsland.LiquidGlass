@@ -163,6 +163,11 @@ public sealed class LiquidGlassSurface : Control
     }
     private DateTime _lastTick;
     private DateTime _lastTickErrorLog;
+
+    // 内存自救：宿主的 MemoryWatchDog 到 1.4GiB 会直接把进程杀掉（用户机器上实测被杀了 50 次）。
+    // 在被杀之前先把能扔的图形缓存扔掉、强制回收一次，把峰值压回去。
+    private DateTime _lastMemGuardCheck;
+    private DateTime _lastMemGuardForce;
     private DateTime _lastCapture = DateTime.MinValue;
     // 端到端计时：最近一次抓屏发起时刻（TickCount64）、该帧对应的发起时刻，以及日志节流点。
     private long _captureStartMs;
@@ -385,8 +390,82 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
+    /// <summary>
+    /// 内存自救：工作集超过 1.1GiB 就退役烘焙帧并强制 GC，宁可贵一次几十毫秒，
+    /// 也不要被宿主的 1.4GiB 看门狗直接杀掉（用户机器上一天被杀 50 次）。
+    /// </summary>
+    private void MemoryGuard()
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastMemGuardCheck).TotalSeconds < 3)
+        {
+            return;
+        }
+
+        _lastMemGuardCheck = now;
+
+        long workingSet;
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            proc.Refresh();
+            workingSet = proc.WorkingSet64;
+        }
+        catch
+        {
+            return;
+        }
+
+        const long Threshold = 1100L * 1024 * 1024;
+        if (workingSet < Threshold)
+        {
+            return;
+        }
+
+        if ((now - _lastMemGuardForce).TotalSeconds < 20)
+        {
+            return;
+        }
+
+        _lastMemGuardForce = now;
+        var before = workingSet / 1048576;
+
+        try
+        {
+            if (_baked != null && !_bakeInFlight)
+            {
+                RetireBaked(_baked);
+                _baked = null;
+            }
+
+            _backdrop?.TrimCaches();
+            GC.Collect(2, GCCollectionMode.Aggressive, true, true);
+            GC.WaitForPendingFinalizers();
+        }
+        catch
+        {
+            // 自救失败也不能把进程带走
+        }
+
+        long after = before;
+        try
+        {
+            using var proc = System.Diagnostics.Process.GetCurrentProcess();
+            proc.Refresh();
+            after = proc.WorkingSet64 / 1048576;
+        }
+        catch
+        {
+            // ignored
+        }
+
+        Diagnostics.Log($"[MEM] 工作集 {before}MB 超过 1.1GiB，已回收图形缓存并强制 GC → {after}MB");
+    }
+
     private void OnTickCore(object? sender, EventArgs e)
     {
+        MemoryGuard();
+
         if (_settings == null || !_settings.Enabled)
         {
             return;
@@ -1054,8 +1133,10 @@ public sealed class LiquidGlassSurface : Control
     private float CurrentRenderScale()
     {
         var targetScale = _pixelScale > 0.05f ? _pixelScale : 1f;
+        // 自动模式最高 2.0：超过 200% 缩放肉眼已经看不出差别，但每张烘焙纹理的内存是平方放大
+        //（用户机器日志里出现过 2.25~3.6 的渲染比例 + 每帧重烘焙，这是内存冲 1.4GiB 的主要放大器）。
         var cap = _settings.MaxRenderScaleAuto
-            ? (_windowPixelScale > 0.05f ? Math.Clamp(_windowPixelScale, 1.0f, 3.0f) : 3.0f)
+            ? (_windowPixelScale > 0.05f ? Math.Clamp(_windowPixelScale, 1.0f, 2.0f) : 2.0f)
             : Math.Clamp(_settings.MaxRenderScale <= 0 ? 1.5 : _settings.MaxRenderScale, 0.5, 3.0);
         return Math.Min(targetScale, (float)cap);
     }

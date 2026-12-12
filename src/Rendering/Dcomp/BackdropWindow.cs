@@ -429,6 +429,32 @@ internal sealed class BackdropWindow : IDisposable
     public event Action<int>? Presented;
 
     /// <summary>提交一次参数，返回本次提交的参数版本号（供 UI 线程做同帧门控）。</summary>
+    /// <summary>
+    /// 内存吃紧时调用：把只用于诊断/录制的缓存扔掉（不碰交换链与半分辨率中间纹理，
+    /// 那些是每帧必须的）。返回是否真的释放了东西。
+    /// </summary>
+    public bool TrimCaches()
+    {
+        var trimmed = false;
+        lock (_gate)
+        {
+            if (_recordMeta.Count > 0)
+            {
+                _recordMeta.Clear();
+                trimmed = true;
+            }
+
+            if (_frozenScreen != null && !_holdLive)
+            {
+                _frozenScreen.Dispose();
+                _frozenScreen = null;
+                trimmed = true;
+            }
+        }
+
+        return trimmed;
+    }
+
     public int Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters)
     {
         if (_paramsLogged++ == 0)
