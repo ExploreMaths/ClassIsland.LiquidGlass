@@ -1249,16 +1249,64 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _notificationStartedAt = DateTime.MinValue;
 
     /// <summary>
-    /// 提醒播放期间（波纹把整个主界面刷成主题色、准备上课倒计时把岛刷成主题色）
-    /// 一律冻结文字取色，交给宿主自己的对比色。
+    /// 主题色遮罩（波纹）铺开期间冻结文字取色：这段时间一律回到宿主原生画刷，不写任何颜色。
     /// <para>
-    /// 曾经把冻结窗口收窄到开头 2.5 秒，结果窗口一过，自适应就按「玻璃背后的壁纸亮度」
-    /// 把文字刷成黑色——可这时岛是主题色（深蓝）的，黑字直接糊掉，而且亮度采样每一拍都在
-    /// 两种背景之间跳，文字跟着每 200ms 黑白翻一次（E2E 日志里 2 秒内 400 多次翻档）。
-    /// 波纹和倒计时都是「整岛换底色」，底色不是壁纸，这时任何按壁纸亮度做的取色都是错的。
+    /// 遮罩铺开时宿主会把 <c>GridContentRoot</c> 的 Opacity 压到 0，画面上只剩遮罩自己的文字，
+    /// 它用的是 <c>TextOnAccentFillColorPrimaryBrush</c>（主题色上的对比色，浅色主题就是白字），
+    /// 本来就是对的；而收拢过程中遮罩文字和岛上的行会同时可见，
+    /// 这时「整岛一个颜色」必然有一种是错的——遮罩上的字必须白，岛上的行必须跟着背景自适应。
+    /// 所以这里既不改遮罩里的文字、也不在遮罩期间改岛上的文字，颜色各归各的。
     /// </para>
     /// </summary>
-    private bool ForegroundFrozen => _notificationPlaying && AccentMaskActive();
+    private bool ForegroundFrozen => AccentMaskActive();
+
+    /// <summary>主题色遮罩当前是否铺开（波纹/整岛刷色）。铺开期间文字一律用宿主原生画刷。</summary>
+    private bool _maskOpen;
+
+    /// <summary>
+    /// 遮罩开合只做一件事：铺开时把之前写过的文字颜色全部还原（含宿主的前景色设置），
+    /// 收回时清掉档位缓存，让自适应在下一帧重新判定。
+    /// <para>
+    /// 绝不能按「主题色上的对比色」整岛刷一遍：遮罩收拢时遮罩文字和岛上行同时可见，
+    /// 统一刷黑会把遮罩上的白字刷成黑（压深蓝糊掉），统一刷白会把亮壁纸上的行刷成白（看不见）。
+    /// </para>
+    /// </summary>
+    private void SetMaskOpen(bool open)
+    {
+        if (open == _maskOpen) return;
+        _maskOpen = open;
+
+        if (open)
+        {
+            RestorePatchedText();
+            // 只还原宿主设置、保留 _foregroundSaved，收回遮罩后还要用这份原始值兜底
+            try
+            {
+                if (_foregroundSaved)
+                {
+                    if (_originalForeground != null) WriteAppSetting("CustomForegroundColor", _originalForeground);
+                    if (_originalForegroundEnabled != null) WriteAppSetting("IsCustomForegroundColorEnabled", _originalForegroundEnabled);
+                }
+            }
+            catch
+            {
+                // 宿主设置拿不到就算了，文字已经还原成原画刷
+            }
+            _appliedGray = -1;
+            _pendingGray = -1;
+            _pendingAckVersion = 0;
+            _luminanceMeasured = false;
+            Diagnostics.Log("主题色遮罩：铺开，文字交还宿主原生画刷（遮罩上的字不跟背景）");
+        }
+        else
+        {
+            _freezeLifted = false;
+            _appliedGray = -1;
+            _lastTextSync = DateTime.MinValue;
+            _luminanceMeasured = false;
+            Diagnostics.Log("主题色遮罩：收回，文字回自适应");
+        }
+    }
 
     private long _lastMaskProbe;
     private bool _maskActive;
@@ -1323,15 +1371,10 @@ public sealed class LiquidGlassSurface : Control
         var playing = IsNotificationPlaying();
         if (playing == _notificationPlaying)
         {
-            // 提醒还在放，但遮罩可能刚铺开或刚收回：跟着切档
-            if (playing && AccentMaskActive())
+            // 遮罩铺开/收回都在这里切状态：铺开时把文字还给宿主原生画刷，收回时重新交还自适应。
+            if (playing && AccentMaskActive() != _maskOpen)
             {
-                var tierNow = AccentForegroundTier();
-                if (Math.Abs(tierNow - _appliedGray) > 0.001)
-                {
-                    ApplyForegroundLevel(tierNow);
-                    Diagnostics.Log($"主题色遮罩铺开：文字切到对比色（{(tierNow >= 0.5 ? "白" : "黑")}）");
-                }
+                SetMaskOpen(AccentMaskActive());
             }
             return;
         }
@@ -1343,26 +1386,23 @@ public sealed class LiquidGlassSurface : Control
             _freezeLifted = false;
             _pendingGray = -1;
             _pendingAckVersion = 0;
-            // 只有整岛真的被刷成主题色（斜切遮罩铺开）时才用「主题色上的对比色」。
-            // 准备上课 120 秒倒计时只是普通玻璃行 + 一根进度条，那段时间文字要照常按背景自适应。
-            if (AccentMaskActive())
-            {
-                var tier = AccentForegroundTier();
-                ApplyForegroundLevel(tier);
-                Diagnostics.Log($"波纹提醒开始：文字改用主题色对比色（{(tier >= 0.5 ? "白" : "黑")}）");
-            }
-            else
-            {
-                _appliedGray = -1;
-                _luminanceMeasured = false;
-                Diagnostics.Log("提醒开始：无主题色遮罩，文字继续按背景自适应");
-            }
+            // 波纹/倒计时都一样：提醒本身不改文字颜色。
+            // 遮罩铺开就交给宿主原生画刷（遮罩上的字由它自己的对比色画），
+            // 没收遮罩就继续按玻璃背后的背景亮度自适应。
+            SetMaskOpen(AccentMaskActive());
+            _appliedGray = -1;
+            _luminanceMeasured = false;
+            Diagnostics.Log(AccentMaskActive()
+                ? "提醒开始：遮罩铺开，文字交还宿主原生画刷"
+                : "提醒开始：无遮罩，文字继续按背景自适应");
         }
         else
         {
-            // 提醒结束：重新测量背景亮度并按需写回自适应前景色
+            // 提醒结束：遮罩已收回，重新测量背景亮度并按需写回自适应前景色
+            SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
             _luminanceMeasured = false;
+            _freezeLifted = false;
             Diagnostics.Log("波纹提醒结束：恢复自适应前景色");
         }
     }
@@ -1613,6 +1653,12 @@ public sealed class LiquidGlassSurface : Control
 
         foreach (var tb in top.GetVisualDescendants().OfType<TextBlock>())
         {
+            // 遮罩（波纹）里的字用自己的对比色，不参与背景自适应
+            if (IsInsideAccentMask(tb))
+            {
+                continue;
+            }
+
             if (tb.Foreground is not ISolidColorBrush brush)
             {
                 continue;
@@ -1649,6 +1695,22 @@ public sealed class LiquidGlassSurface : Control
             RememberText(tb, tb.Foreground);
             tb.Foreground = new SolidColorBrush(Color.FromArgb(c.A, target.R, target.G, target.B));
         }
+    }
+
+    /// <summary>
+    /// 文本是否画在主题色遮罩里（波纹的斜切遮罩 / 遮罩根 Border 之内）。
+    /// 这些字的颜色由宿主按 <c>TextOnAccentFillColorPrimaryBrush</c> 决定，插件不能改。
+    /// </summary>
+    private static bool IsInsideAccentMask(Visual? node)
+    {
+        for (var depth = 0; depth < 14 && node != null; depth++)
+        {
+            if (node.GetType().Name == "SlantedMaskControl") return true;
+            if (node is StyledElement se && se.Name is "OverlayMask" or "OverlayMaskShadowRoot" or "OverlayMaskContent") return true;
+            node = node.GetVisualParent();
+        }
+
+        return false;
     }
 
     /// <summary>
