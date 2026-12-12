@@ -41,6 +41,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
     private bool _edgeRefraction = true;
+    private bool _useComposition = true;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -215,6 +216,14 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _excludeWindowFromCapture;
         set => Set(ref _excludeWindowFromCapture, value);
+    }
+
+    /// <summary>是否走 DirectComposition 分层窗口渲染（2.0 的默认架构）。
+    /// 关掉或启动失败时回落到 1.x 的抓屏 + Skia 烘焙路径。切换需要重启 ClassIsland。</summary>
+    public bool UseComposition
+    {
+        get => _useComposition;
+        set => Set(ref _useComposition, value);
     }
 
     /// <summary>是否由插件直接把主界面行背景设为透明（不依赖主题包）。</summary>

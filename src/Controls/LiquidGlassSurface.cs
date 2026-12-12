@@ -226,7 +226,7 @@ public sealed class LiquidGlassSurface : Control
         _itemsControl ??= FindItemsControl();
         _source ??= BackdropSourceFactory.Create(_settings, _window);
 
-        if (Environment.GetEnvironmentVariable("LG_RENDER") == "dcomp")
+        if (CompositionEnabled())
         {
             StartDcomp();
         }
@@ -2279,6 +2279,27 @@ public sealed class LiquidGlassSurface : Control
     private BackdropWindow? _backdrop;
     private bool _backdropTried;
 
+    /// <summary>上一次 DComp 启动失败的原因；设置页把它显示出来，免得用户以为自己在跑 2.0。</summary>
+    public static string? LastCompositionError { get; private set; }
+
+    /// <summary>是否走 DirectComposition。2.0 默认开启；LG_RENDER=legacy 或设置页关掉才回落旧路径。</summary>
+    private bool CompositionEnabled()
+    {
+        var env = Environment.GetEnvironmentVariable("LG_RENDER");
+        if (string.Equals(env, "legacy", StringComparison.OrdinalIgnoreCase))
+        {
+            LastCompositionError = "环境变量 LG_RENDER=legacy，强制使用旧路径";
+            return false;
+        }
+
+        if (string.Equals(env, "dcomp", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        return _settings.UseComposition;
+    }
+
     private void StartDcomp()
     {
         if (_backdropTried)
@@ -2308,10 +2329,12 @@ public sealed class LiquidGlassSurface : Control
                         Avalonia.Threading.Dispatcher.UIThread.Post(ApplyPendingForegroundIfPresented);
                     }
                 };
+                LastCompositionError = null;
                 Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
             }
             else
             {
+                LastCompositionError = error;
                 Diagnostics.Log("[DComp] 启动失败，回落旧的抓屏烘焙路径：" + error);
             }
         }
@@ -2319,6 +2342,7 @@ public sealed class LiquidGlassSurface : Control
         {
             // 典型：cipx 里漏了 Vortice.*.dll，JIT 到这里才抛 FileNotFoundException。
             // 必须吞掉并回落，否则整个控件的挂载流程会中断，玻璃直接不出现。
+            LastCompositionError = ex.GetType().Name + " " + ex.Message;
             Diagnostics.Log("[DComp] 初始化异常，回落旧路径：" + ex.GetType().Name + " " + ex.Message);
         }
     }
