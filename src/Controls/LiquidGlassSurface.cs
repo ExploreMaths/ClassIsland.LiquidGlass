@@ -1295,7 +1295,8 @@ public sealed class LiquidGlassSurface : Control
             _appliedGray = -1;
             _pendingGray = -1;
             _pendingAckVersion = 0;
-            _luminanceMeasured = false;
+            // 这里不能清 _luminanceMeasured：DComp 路径的亮度只在抓到新帧时才有，
+            // 静态壁纸下清掉就再也量不到，遮罩收回后文字会停在半档上（实测深灰压深灰）。
             Diagnostics.Log("主题色遮罩：铺开，文字交还宿主原生画刷（遮罩上的字不跟背景）");
         }
         else
@@ -1303,7 +1304,6 @@ public sealed class LiquidGlassSurface : Control
             _freezeLifted = false;
             _appliedGray = -1;
             _lastTextSync = DateTime.MinValue;
-            _luminanceMeasured = false;
             Diagnostics.Log("主题色遮罩：收回，文字回自适应");
         }
     }
@@ -1391,7 +1391,6 @@ public sealed class LiquidGlassSurface : Control
             // 没收遮罩就继续按玻璃背后的背景亮度自适应。
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
-            _luminanceMeasured = false;
             Diagnostics.Log(AccentMaskActive()
                 ? "提醒开始：遮罩铺开，文字交还宿主原生画刷"
                 : "提醒开始：无遮罩，文字继续按背景自适应");
@@ -1401,7 +1400,6 @@ public sealed class LiquidGlassSurface : Control
             // 提醒结束：遮罩已收回，重新测量背景亮度并按需写回自适应前景色
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
-            _luminanceMeasured = false;
             _freezeLifted = false;
             Diagnostics.Log("波纹提醒结束：恢复自适应前景色");
         }
@@ -1466,7 +1464,6 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        _luminanceMeasured = false;
         _lastTextSync = DateTime.MinValue;
         Diagnostics.Log("提醒冻结窗口结束（提醒仍在播放）：恢复自适应前景色");
     }
