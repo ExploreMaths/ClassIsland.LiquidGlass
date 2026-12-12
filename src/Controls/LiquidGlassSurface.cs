@@ -1279,13 +1279,18 @@ public sealed class LiquidGlassSurface : Control
         // 岛上的行始终按背景自适应（波纹期间也一样），只是遮罩自己的字永远跳过。
         // 之前这里把颜色还原成宿主原生画刷，深色壁纸下就等于强制黑字——用户实测中暗底波纹期间整行变黑。
         // 现在开合只记日志：档位、已打过的文字颜色都不动，遮罩收回时自然就还是自适应那一档。
+        // 开合各强制刷一次：铺开时压在遮罩上的行要立刻翻成对比色，收回时要立刻回自适应
+        _lastTextSync = DateTime.MinValue;
+        _lastTextSyncGray = -1;
         Diagnostics.Log(open
-            ? "主题色遮罩：铺开（岛上文字保持自适应，遮罩内的字不跟背景）"
-            : "主题色遮罩：收回（岛上文字仍是自适应）");
+            ? "主题色遮罩：铺开（遮罩上的行用对比色，其余仍自适应）"
+            : "主题色遮罩：收回（岛上文字回自适应）");
     }
 
     private long _lastMaskProbe;
     private bool _maskActive;
+    /// <summary>遮罩矩形（控件坐标）。非空表示有文字压在主题色上，要用对比色。</summary>
+    private Rect _maskRect;
     private int _maskLogged;
 
     /// <summary>
@@ -1300,6 +1305,7 @@ public sealed class LiquidGlassSurface : Control
         _lastMaskProbe = now;
 
         var active = false;
+        var maskRect = default(Rect);
         try
         {
             var top = TopLevel.GetTopLevel(this);
@@ -1310,7 +1316,16 @@ public sealed class LiquidGlassSurface : Control
                     if (v.GetType().Name != "SlantedMaskControl") continue;
                     if (v is not Control c || !c.IsVisible || c.Bounds.Height < 8) continue;
                     var op = v.GetType().GetProperty("IsOpened")?.GetValue(v);
-                    if (op is true) { active = true; break; }
+                    if (op is not true) continue;
+                    active = true;
+                    // 遮罩自身的矩形（换算到本控件坐标）：落在里面的文字要用主题色上的对比色，
+                    // 露在玻璃上的行仍然按背景亮度自适应——波纹收拢时两者同屏，不能整岛一个颜色。
+                    var m = c.TransformToVisual(this);
+                    if (m != null)
+                    {
+                        maskRect = new Rect(0, 0, c.Bounds.Width, c.Bounds.Height).TransformToAABB(m.Value);
+                    }
+                    break;
                 }
             }
         }
@@ -1318,6 +1333,8 @@ public sealed class LiquidGlassSurface : Control
         {
             active = false;
         }
+
+        _maskRect = active ? maskRect : default;
 
         if (active != _maskActive && _maskLogged++ < 40)
         {
@@ -1624,8 +1641,11 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var wantWhite = _appliedGray >= 0.5;
-        var target = wantWhite ? Colors.White : Colors.Black;
-        var targetLum = wantWhite ? 1.0 : 0.0;
+        var adaptiveTarget = wantWhite ? Colors.White : Colors.Black;
+        var adaptiveLum = wantWhite ? 1.0 : 0.0;
+        // 遮罩铺开时，主题色上的字一律用对比色（浅色主题就是白），和遮罩里的「即将上课/上课」一致
+        var maskRect = _maskRect;
+        var hasMask = maskRect.Width > 1 && maskRect.Height > 1;
 
         foreach (var tb in top.GetVisualDescendants().OfType<TextBlock>())
         {
@@ -1658,6 +1678,21 @@ public sealed class LiquidGlassSurface : Control
             // 容差不能放大：0.35 会把 CI 的次级文字（约 0.65 的灰）判成「已经够白了」而不改，
             // 深色壁纸下那行就一直是深灰压深灰（实测「距离中考还有 554天」那行看不见）。
             // 只要不是纯黑/纯白，就按档位压到端点，保证可读。
+            // 这个文本框是否压在遮罩（主题色）上
+            var onMask = false;
+            if (hasMask)
+            {
+                var tm = tb.TransformToVisual(this);
+                if (tm != null)
+                {
+                    var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
+                    onMask = maskRect.Contains(r.Center);
+                }
+            }
+
+            var target = onMask ? AccentContrastColor() : adaptiveTarget;
+            var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
+
             var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
             if (Math.Abs(lum - targetLum) < 0.12 && c.A >= 240)
             {
@@ -1678,6 +1713,29 @@ public sealed class LiquidGlassSurface : Control
             tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
         }
     }
+
+    /// <summary>
+    /// 主题色上应该用的对比色（遮罩里的「即将上课」「上课」就是这个颜色）。
+    /// 取宿主的 <c>TextOnAccentFillColorPrimaryBrush</c>，与遮罩内文字完全一致；取不到就退回白。
+    /// </summary>
+    private Color AccentContrastColor()
+    {
+        try
+        {
+            if (this.TryFindResource("TextOnAccentFillColorPrimaryBrush", out var res) && res is ISolidColorBrush sb)
+            {
+                return sb.Color;
+            }
+        }
+        catch
+        {
+            // ignored
+        }
+
+        return Colors.White;
+    }
+
+    private static bool IsLightColor(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0 >= 0.5;
 
     /// <summary>
     /// 文本是否画在主题色遮罩里（波纹的斜切遮罩 / 遮罩根 Border 之内）。
