@@ -1686,7 +1686,9 @@ public sealed class LiquidGlassSurface : Control
                 if (tm != null)
                 {
                     var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
-                    onMask = maskRect.Contains(r.Center);
+                    // 用相交而不是中心点：遮罩下沿那道半透明斜切扫过第二行时，
+                    // 只要有一块面积压在蓝色上，这一行也要翻成对比色，否则就是黑字压蓝。
+                    onMask = r.Intersects(maskRect);
                 }
             }
 
