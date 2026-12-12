@@ -2153,6 +2153,13 @@ public sealed class LiquidGlassSurface : Control
             Dispatcher.UIThread.Post(() =>
             {
                 _bakeInFlight = false;
+                // 烘焙结束，烘焙线程已经不再持有这些帧：把上限期间攒下的退役帧立刻收到 2。
+                while (_retiredFrames.Count > 2)
+                {
+                    _retiredFrames[0].Dispose();
+                    _retiredFrames.RemoveAt(0);
+                }
+
                 PerfDrawMs += sw.Elapsed.TotalMilliseconds;
                 PerfDrawCount++;
                 ReportPerf();
@@ -2746,13 +2753,14 @@ public sealed class LiquidGlassSurface : Control
             {
                 _retiredFrames.Add(_frame);
             }
-            if (!_bakeInFlight)
+            // 烘焙在跑时不能 Dispose（烘焙线程手里握着这些位图），但也不能任它无限涨：
+            // 用户机器日志里 帧缓存 从 3 涨到 47，进程工作集同步从 130MB 冲到 900MB+，
+            // 最后撞上宿主 1.4GiB 的看门狗被杀。这里留一个硬上限，烘焙结束时统一回收。
+            var cap = _bakeInFlight ? 6 : 2;
+            while (_retiredFrames.Count > cap)
             {
-                while (_retiredFrames.Count > 2)
-                {
-                    _retiredFrames[0].Dispose();
-                    _retiredFrames.RemoveAt(0);
-                }
+                _retiredFrames[0].Dispose();
+                _retiredFrames.RemoveAt(0);
             }
             _frame = frame;
             _frameStartMs = _captureStartMs;
