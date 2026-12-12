@@ -117,6 +117,12 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _lastTextSync;
     // 上一次文本跟色时用的档位：档位一变就立刻重刷，不再等 2 秒节流（用户实测文字变色明显慢于画面）。
     private double _lastTextSyncGray = -1;
+
+    // 宽度变化 / 文本重建时会新建 TextBlock，它们带的是宿主默认画刷（深色主题下就是白字），
+    // 而兜底同步是 1 秒一次——这就是「主界面宽度一变，文本闪一下白色」。
+    // 布局一稳定就立刻补色，不再等兜底节流。
+    private bool _layoutTextDirty;
+    private bool _syncingText;
     private double _appliedGray = -1;
     private object? _originalForeground;
     private object? _originalForegroundEnabled;
@@ -229,6 +235,9 @@ public sealed class LiquidGlassSurface : Control
 
         // 设置页改了预设或参数时，几何没变也要重新烘焙一次
         _settings.PropertyChanged += OnSettingsChanged;
+
+        // 布局（宽度、行内容、模板重建）一变就标记，下一次 tick 立刻补色
+        LayoutUpdated += OnLayoutUpdatedText;
 
         if (Environment.GetEnvironmentVariable("LG_DUMP_TEXT") == "1")
         {
@@ -1598,6 +1607,17 @@ public sealed class LiquidGlassSurface : Control
     /// 让主界面里颜色写死的文本跟随当前前景色。只处理灰阶颜色，
     /// 彩色文字（倒计时绿字、标签白字）保持原样。
     /// </summary>
+    /// <summary>布局发生变化（宽度变化、文本重建）时，下一个 tick 必须重扫文本并补色。</summary>
+    private void OnLayoutUpdatedText(object? sender, EventArgs e)
+    {
+        if (_syncingText)
+        {
+            return;
+        }
+
+        _layoutTextDirty = true;
+    }
+
     private void SyncTextForeground()
     {
         if (!_settings.ActiveAdaptiveForeground)
@@ -1619,9 +1639,12 @@ public sealed class LiquidGlassSurface : Control
         var now = DateTime.UtcNow;
         // 档位切换（黑↔白）必须立刻跟：之前统一 2 秒节流，背景明暗一跳，
         // 玻璃画面当帧就换了，文字却要等到下一次节流点，最多滞后 2 秒。
-        // 现在只在档位没变时走低频兜底（覆盖新出现的文本块、样式重建）。
+        // 布局一变（宽度变化、文本重建）也要立刻补一次：新建的 TextBlock 带的是宿主默认画刷，
+        // 等 1 秒兜底就会看到「宽度一变文本闪一下白色」。
         var grayChanged = Math.Abs(_appliedGray - _lastTextSyncGray) > 0.001;
-        if (!grayChanged && (now - _lastTextSync).TotalSeconds < 1)
+        var layoutDirty = _layoutTextDirty;
+        _layoutTextDirty = false;
+        if (!grayChanged && !layoutDirty && (now - _lastTextSync).TotalSeconds < 1)
         {
             return;
         }
@@ -1643,76 +1666,91 @@ public sealed class LiquidGlassSurface : Control
         var wantWhite = _appliedGray >= 0.5;
         var adaptiveTarget = wantWhite ? Colors.White : Colors.Black;
         var adaptiveLum = wantWhite ? 1.0 : 0.0;
-        // 遮罩铺开时，主题色上的字一律用对比色（浅色主题就是白），和遮罩里的「即将上课/上课」一致
+
+        // 遮罩铺开时，压在主题色上的字要用对比色，和遮罩里的「即将上课/上课」一致
         var maskRect = _maskRect;
         var hasMask = maskRect.Width > 1 && maskRect.Height > 1;
 
-        foreach (var tb in top.GetVisualDescendants().OfType<TextBlock>())
+        var repainted = 0;
+        _syncingText = true;
+        try
         {
-            // 遮罩（波纹）里的字用自己的对比色，不参与背景自适应
-            if (IsInsideAccentMask(tb))
+            foreach (var tb in top.GetVisualDescendants().OfType<TextBlock>())
             {
-                continue;
-            }
-
-            if (tb.Foreground is not ISolidColorBrush brush)
-            {
-                LogTextSkip(tb, "非纯色画刷");
-                continue;
-            }
-
-            var c = brush.Color;
-            if (c.A == 0)
-            {
-                continue;
-            }
-
-            // 有彩色倾向的保持不动
-            var max = Math.Max(c.R, Math.Max(c.G, c.B));
-            var min = Math.Min(c.R, Math.Min(c.G, c.B));
-            if (max - min > 24)
-            {
-                continue;
-            }
-
-            // 容差不能放大：0.35 会把 CI 的次级文字（约 0.65 的灰）判成「已经够白了」而不改，
-            // 深色壁纸下那行就一直是深灰压深灰（实测「距离中考还有 554天」那行看不见）。
-            // 只要不是纯黑/纯白，就按档位压到端点，保证可读。
-            // 这个文本框是否压在遮罩（主题色）上
-            var onMask = false;
-            if (hasMask)
-            {
-                var tm = tb.TransformToVisual(this);
-                if (tm != null)
+                // 遮罩（波纹）里的字用自己的对比色，不参与背景自适应
+                if (IsInsideAccentMask(tb))
                 {
-                    var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
-                    // 用相交而不是中心点：遮罩下沿那道半透明斜切扫过第二行时，
-                    // 只要有一块面积压在蓝色上，这一行也要翻成对比色，否则就是黑字压蓝。
-                    onMask = r.Intersects(maskRect);
+                    continue;
                 }
+
+                if (tb.Foreground is not ISolidColorBrush brush)
+                {
+                    LogTextSkip(tb, "非纯色画刷");
+                    continue;
+                }
+
+                var c = brush.Color;
+                if (c.A == 0)
+                {
+                    continue;
+                }
+
+                // 有彩色倾向的保持不动
+                var max = Math.Max(c.R, Math.Max(c.G, c.B));
+                var min = Math.Min(c.R, Math.Min(c.G, c.B));
+                if (max - min > 24)
+                {
+                    continue;
+                }
+
+                // 容差不能放大：0.35 会把 CI 的次级文字（约 0.65 的灰）判成「已经够白了」而不改，
+                // 深色壁纸下那行就一直是深灰压深灰（实测「距离中考还有 554天」那行看不见）。
+                // 只要不是纯黑/纯白，就按档位压到端点，保证可读。
+                var onMask = false;
+                if (hasMask)
+                {
+                    var tm = tb.TransformToVisual(this);
+                    if (tm != null)
+                    {
+                        var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
+                        // 用相交而不是中心点：遮罩下沿那道半透明斜切扫过第二行时，
+                        // 只要有一块面积压在蓝色上，这一行也要翻成对比色，否则就是黑字压蓝。
+                        onMask = r.Intersects(maskRect);
+                    }
+                }
+
+                var target = onMask ? AccentContrastColor() : adaptiveTarget;
+                var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
+
+                var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+                if (Math.Abs(lum - targetLum) < 0.12 && c.A >= 240)
+                {
+                    continue;
+                }
+
+                // 彩色胶囊上的白字不能跟着背景亮度走：「明天」「生信语体化道英数」这些是画在
+                // 自己的色块上的，色块颜色跟玻璃外面的明暗没关系。硬改成黑字就变成
+                // 「黑字压蓝绿胶囊」（用户实测截图），所以祖先链上有饱和背景色就直接跳过。
+                if (HasChromaticSurface(tb))
+                {
+                    LogTextSkip(tb, "彩色底");
+                    continue;
+                }
+
+                RememberText(tb, tb.Foreground);
+                // alpha 也拉满：半透明的次级文字压在深色背景上同样看不见
+                tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
+                repainted++;
             }
+        }
+        finally
+        {
+            _syncingText = false;
+        }
 
-            var target = onMask ? AccentContrastColor() : adaptiveTarget;
-            var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
-
-            var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
-            if (Math.Abs(lum - targetLum) < 0.12 && c.A >= 240)
-            {
-                continue;
-            }
-
-            // 彩色胶囊上的白字不能跟着背景亮度走：「明天」「生信语体化道英数」这些是画在
-            // 自己的色块上的，色块颜色跟玻璃外面的明暗没关系。硬改成黑字就变成
-            // 「黑字压蓝绿胶囊」（用户实测截图），所以祖先链上有饱和背景色就直接跳过。
-            if (HasChromaticSurface(tb))
-            {
-                LogTextSkip(tb, "彩色底");
-                continue;
-            }
-
-            RememberText(tb, tb.Foreground);
-            // alpha 也拉满：半透明的次级文字压在深色背景上同样看不见
-            tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
+        if (layoutDirty && !grayChanged && repainted > 0)
+        {
+            Diagnostics.Log($"[TEXT] 布局变化后补色 {repainted} 个文本（原来要等 1 秒兜底）");
         }
     }
 
