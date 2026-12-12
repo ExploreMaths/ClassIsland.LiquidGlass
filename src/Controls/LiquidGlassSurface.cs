@@ -1723,6 +1723,15 @@ public sealed class LiquidGlassSurface : Control
                 var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
 
                 var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+
+                // 抓「闪白」：档位要黑字，这块文本却是白的 —— 说明它刚被宿主重建、
+                // 换回了默认画刷，我们这一帧才补回来，中间那几帧肉眼就是闪一下白。
+                // 只记是谁，不改行为；用户报的这个 bug 不是每次都能复现，靠这条日志抓现行。
+                if (!wantWhite && !onMask && lum > 0.85 && c.A >= 200)
+                {
+                    LogWhiteFlash(tb);
+                }
+
                 if (Math.Abs(lum - targetLum) < 0.12 && c.A >= 240)
                 {
                     continue;
@@ -1752,6 +1761,30 @@ public sealed class LiquidGlassSurface : Control
         {
             Diagnostics.Log($"[TEXT] 布局变化后补色 {repainted} 个文本（原来要等 1 秒兜底）");
         }
+    }
+
+    private DateTime _lastWhiteFlashLog;
+
+    /// <summary>档位要黑字却遇到白字时记一条（限频 500ms），用于定位「宽度变化时闪白」到底是哪块文本。</summary>
+    private void LogWhiteFlash(TextBlock tb)
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastWhiteFlashLog).TotalMilliseconds < 500)
+        {
+            return;
+        }
+
+        _lastWhiteFlashLog = now;
+        var chain = new List<string>();
+        Visual? node = tb;
+        for (var i = 0; i < 5 && node != null; i++)
+        {
+            var name = node is StyledElement se && !string.IsNullOrEmpty(se.Name) ? $"#{se.Name}" : string.Empty;
+            chain.Add(node.GetType().Name + name);
+            node = node.GetVisualParent();
+        }
+
+        Diagnostics.Log($"[TEXT] 抓到白字（档位要黑）：\"{tb.Text}\" 类={string.Join(">", tb.Classes)} 祖先={string.Join("<", chain)}");
     }
 
     /// <summary>
