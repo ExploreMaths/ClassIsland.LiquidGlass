@@ -1658,6 +1658,7 @@ public sealed class LiquidGlassSurface : Control
 
             if (tb.Foreground is not ISolidColorBrush brush)
             {
+                LogTextSkip(tb, "非纯色画刷");
                 continue;
             }
 
@@ -1689,6 +1690,7 @@ public sealed class LiquidGlassSurface : Control
             // 「黑字压蓝绿胶囊」（用户实测截图），所以祖先链上有饱和背景色就直接跳过。
             if (HasChromaticSurface(tb))
             {
+                LogTextSkip(tb, "彩色底");
                 continue;
             }
 
@@ -1747,6 +1749,21 @@ public sealed class LiquidGlassSurface : Control
         }
 
         return false;
+    }
+
+    private readonly HashSet<string> _textSkipLogged = new();
+
+    /// <summary>诊断用：记下哪些文字块没被跟色、为什么（同一个文本只记一次）。</summary>
+    private void LogTextSkip(TextBlock tb, string reason)
+    {
+        if (Environment.GetEnvironmentVariable("LG_DIAG") != "1" || _textSkipLogged.Count >= 60) return;
+        var text = tb.Text;
+        if (string.IsNullOrWhiteSpace(text)) return;
+        if (text.Length > 16) text = text[..16];
+        if (_textSkipLogged.Add(reason + "|" + text))
+        {
+            Diagnostics.Log($"文字跳过（{reason}）：{text}");
+        }
     }
 
     private void RememberText(TextBlock tb, IBrush? original)
