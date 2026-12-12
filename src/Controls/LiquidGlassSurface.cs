@@ -1675,8 +1675,11 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
+            // 容差不能放大：0.35 会把 CI 的次级文字（约 0.65 的灰）判成「已经够白了」而不改，
+            // 深色壁纸下那行就一直是深灰压深灰（实测「距离中考还有 554天」那行看不见）。
+            // 只要不是纯黑/纯白，就按档位压到端点，保证可读。
             var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
-            if (Math.Abs(lum - targetLum) < 0.35)
+            if (Math.Abs(lum - targetLum) < 0.12 && c.A >= 240)
             {
                 continue;
             }
@@ -1690,7 +1693,8 @@ public sealed class LiquidGlassSurface : Control
             }
 
             RememberText(tb, tb.Foreground);
-            tb.Foreground = new SolidColorBrush(Color.FromArgb(c.A, target.R, target.G, target.B));
+            // alpha 也拉满：半透明的次级文字压在深色背景上同样看不见
+            tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
         }
     }
 
