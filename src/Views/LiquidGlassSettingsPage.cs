@@ -135,18 +135,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "\uE895",
             SliderRow(5, 60, 1, v => _settings.CaptureFrameRate = (int)Math.Round(v), _settings.CaptureFrameRate)));
 
-        // ── 渲染 ────────────────────────────────────────────────
-        panel.Children.Add(Group("渲染", "\uE7F4"));
-
-        var compositionNote = ClassIsland.LiquidGlass.Controls.LiquidGlassSurface.LastCompositionError;
-        panel.Children.Add(ToggleRow("DirectComposition 渲染",
-            (compositionNote == null
-                ? "2.0 的唯一渲染路径：玻璃画在独立的分层窗口里，抓屏永远抓不到自己，背后仍是真实桌面。关掉等于不画玻璃。"
-                : "本次运行没能启用 DirectComposition，玻璃不会显示：" + compositionNote + "。")
-            + "切换需要重启 ClassIsland 生效。",
-            "\uE7F8",
-            v => _settings.UseComposition = v, _settings.UseComposition));
-
         // ── 行为 ────────────────────────────────────────────────
         panel.Children.Add(Group("行为", "\uE713"));
 

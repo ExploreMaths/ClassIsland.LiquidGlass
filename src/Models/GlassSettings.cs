@@ -41,7 +41,6 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
     private bool _edgeRefraction = true;
-    private bool _useComposition = true;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -216,14 +215,6 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _excludeWindowFromCapture;
         set => Set(ref _excludeWindowFromCapture, value);
-    }
-
-    /// <summary>是否启用 DirectComposition 分层窗口渲染。2.0 仅保留该路径，
-    /// 关闭后不绘制玻璃（保留供排障使用）。切换需要重启 ClassIsland。</summary>
-    public bool UseComposition
-    {
-        get => _useComposition;
-        set => Set(ref _useComposition, value);
     }
 
     /// <summary>是否由插件直接把主界面行背景设为透明（不依赖主题包）。</summary>

@@ -179,10 +179,7 @@ public sealed class LiquidGlassSurface : Control
 
         _itemsControl ??= FindItemsControl();
 
-        if (CompositionEnabled())
-        {
-            StartDcomp();
-        }
+        StartDcomp();
 
         _lastTick = DateTime.UtcNow;
         // 优先级必须为 Input 而非 Render：挂载于 Render 的定时器会被宿主的每帧重绘
@@ -1662,23 +1659,6 @@ public sealed class LiquidGlassSurface : Control
     public static string? LastCompositionError { get; private set; }
 
     /// <summary>是否启用 DirectComposition。2.0 默认开启；设置页关闭或环境变量指定时方可不启用。</summary>
-    private bool CompositionEnabled()
-    {
-        var env = Environment.GetEnvironmentVariable("LG_RENDER");
-        if (string.Equals(env, "legacy", StringComparison.OrdinalIgnoreCase))
-        {
-            LastCompositionError = "环境变量 LG_RENDER=legacy，强制使用旧路径";
-            return false;
-        }
-
-        if (string.Equals(env, "dcomp", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return _settings.UseComposition;
-    }
-
     private void StartDcomp()
     {
         if (_backdropTried)
@@ -1713,7 +1693,7 @@ public sealed class LiquidGlassSurface : Control
             else
             {
                 LastCompositionError = error;
-                Diagnostics.Log("[DComp] 启动失败，回落旧的抓屏烘焙路径：" + error);
+                Diagnostics.Log("[DComp] 启动失败，本次不绘制玻璃：" + error);
             }
         }
         catch (Exception ex)
@@ -1721,7 +1701,7 @@ public sealed class LiquidGlassSurface : Control
             // 典型情形：cipx 中缺少 Vortice.*.dll，JIT 执行至此才抛出 FileNotFoundException。
             // 必须捕获并处理，否则控件挂载流程将中断，玻璃完全不显示。
             LastCompositionError = ex.GetType().Name + " " + ex.Message;
-            Diagnostics.Log("[DComp] 初始化异常，回落旧路径：" + ex.GetType().Name + " " + ex.Message);
+            Diagnostics.Log("[DComp] 初始化异常，本次不绘制玻璃：" + ex.GetType().Name + " " + ex.Message);
         }
     }
 
