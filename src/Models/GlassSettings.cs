@@ -22,8 +22,8 @@ public class GlassSettings : INotifyPropertyChanged
     private double _refractionAmount = 24;
     private bool _depthEffect = false;
     private bool _chromaticAberration = false;
-    // 默认取上游 Transparent Liquid Button 的配置：不模糊、不增饱和、不叠加白色，
-    // 玻璃中呈现原样的桌面，仅在边缘发生折射。
+    // 默认采用上游 Transparent Liquid Button 的配置：不模糊、不提高饱和度、不叠加白色，
+    // 玻璃中呈现原始桌面，仅在边缘产生折射。
     private double _blurRadius = 0;
     private double _saturation = 1.0;
     private double _surfaceOpacity = 0.0;
@@ -86,8 +86,8 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 渲染倍率自动跟随屏幕物理缩放（封顶 3）：4K/高缩放屏上玻璃按原生分辨率烘焙，不再降采样放大发虚。
-    /// 旧配置缺少该字段时默认为开——等于自动升级（Issue #1 Bug 3）。
+    /// 渲染倍率自动跟随屏幕物理缩放（封顶 3）：4K/高缩放屏上玻璃按原生分辨率烘焙，不再降采样放大导致模糊。
+    /// 旧配置缺少该字段时默认为开启，等同于自动升级（Issue #1 Bug 3）。
     /// </summary>
     public bool MaxRenderScaleAuto
     {
@@ -146,8 +146,8 @@ public class GlassSettings : INotifyPropertyChanged
 
     /// <summary>
     /// 边光强度，语义等同上游 Highlight.alpha：1 为上游默认值。
-    /// 上游高光着色器里的 color 不透明度会被 copy(alpha = 1f) 覆盖，真正起作用的是
-    /// 图层整体 alpha，因此这里不再重复乘一次 0.5。
+    /// 上游高光着色器中的 color 不透明度会被 copy(alpha = 1f) 覆盖，实际起作用的是图层整体 alpha，
+    /// 因此此处不再额外乘以 0.5。
     /// </summary>
     public double HighlightOpacity
     {
@@ -211,15 +211,15 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>是否在系统截图/截图工具中排除本窗口（WDA_EXCLUDEFROMCAPTURE）。
-    /// 仅影响用户截图；玻璃自身的实时抓屏走 Magnification 按窗口过滤，恒排除、不受此开关影响。</summary>
+    /// 仅影响用户截图；玻璃自身的实时抓取走 Desktop Duplication 并排除本进程窗口，恒排除，不受该开关影响。</summary>
     public bool ExcludeWindowFromCapture
     {
         get => _excludeWindowFromCapture;
         set => Set(ref _excludeWindowFromCapture, value);
     }
 
-    /// <summary>是否走 DirectComposition 分层窗口渲染。2.0 只剩这一条路径，
-    /// 关掉等于不画玻璃（保留给排障用）。切换需要重启 ClassIsland。</summary>
+    /// <summary>是否启用 DirectComposition 分层窗口渲染。2.0 仅保留该路径，
+    /// 关闭后不绘制玻璃（保留供排障使用）。切换需要重启 ClassIsland。</summary>
     public bool UseComposition
     {
         get => _useComposition;
@@ -247,8 +247,8 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public GlassPresetValues? ActivePreset => GlassPresets.Active(_preset);
 
-    /// <summary>是否为透镜系预设（Transparent / Adaptive）——这两个预设的边缘效果由
-    /// 「开启边缘反射」「边缘彩色」两个开关接管，而不是预设内固定值。</summary>
+    /// <summary>是否为透镜类预设（Transparent / Adaptive）：该两类预设的边缘效果由
+    /// 「开启边缘反射」「边缘彩色」两个开关接管，而非预设内的固定值。</summary>
     [JsonIgnore]
     public bool IsLensPreset
     {
@@ -285,8 +285,8 @@ public class GlassSettings : INotifyPropertyChanged
     public bool IsCustomPreset => ActivePreset == null;
 
     // 下列 Active* 属性为渲染实际读取的值：优先取预设，否则回落到用户自定义字段。
-    // 透镜系预设（Transparent / Adaptive）下「边缘折射」「边缘反射」分别独立控制
-    // 基础折射与向心反射分量（用户要求分开，2026-12-05）。
+    // 下列 Active* 属性为渲染实际读取的值：优先取预设，否则回落到用户自定义字段。
+    // 透镜类预设（Transparent / Adaptive）下，「边缘折射」「边缘反射」分别独立控制基础折射与向心反射分量（按需求分别控制，2026-12-05）。
     [JsonIgnore]
     public double ActiveRefractionHeight =>
         IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionHeight ?? _refractionHeight);

@@ -3,18 +3,18 @@ using System;
 namespace ClassIsland.LiquidGlass.Animation;
 
 /// <summary>
-/// 液态玻璃的弹性形变模拟，驱动主界面长度变化时的“晃动”。
+/// 液态玻璃的弹性形变模拟，驱动主界面长度变化时的弹簧形变。
 /// <para>
-/// AndroidLiquidGlass 本身只有交互反馈用的欠阻尼 spring（<c>spring(dampingRatio, stiffness)</c>），
-/// 没有「尺寸变化 → 液面晃动」的逻辑，这一层是本项目补上的：
-/// 玻璃的几何尺寸不直接跟随布局，而是作为二阶系统去追赶目标尺寸，
-/// 于是长度变化时玻璃先「慢半拍」（被拉伸），再带着一次过冲弹回，像水面一样晃两下。
-/// 同时把变化量换成沿边缘传播、向内指数衰减的液面波（着色器里的 ripple）与扫光（glint）。
+/// AndroidLiquidGlass 仅提供交互反馈用的欠阻尼 spring（<c>spring(dampingRatio, stiffness)</c>），
+/// 不含「尺寸变化 → 液面晃动」逻辑，该层为本项目补充：
+/// 玻璃几何尺寸不直接跟随布局，而作为二阶系统逼近目标尺寸，
+/// 因此长度变化时玻璃先滞后（被拉伸），随后带一次过冲回弹，形成液面式摆动。
+/// 同时将变化量转换为沿边缘传播、向内侧指数衰减的液面波（着色器中的 ripple）与扫光（glint）。
 /// </para>
 /// </summary>
 internal sealed class LiquidWobble
 {
-    // 玻璃当前的几何尺寸（DIP），由弹簧追赶 _targetWidth/_targetHeight
+    // 玻璃当前几何尺寸（DIP），由弹簧逼近 _targetWidth/_targetHeight。
     private double _width;
     private double _height;
     private double _targetWidth;
@@ -32,13 +32,13 @@ internal sealed class LiquidWobble
 
     private bool _initialized;
 
-    /// <summary>跟随刚度（Hz，换算成角频率）。越大越快追上布局。</summary>
+    /// <summary>跟随刚度（Hz，换算为角频率）。数值越大，逼近布局尺寸越快。</summary>
     public double Stiffness { get; set; } = 2.5;
 
-    /// <summary>阻尼比。0.4~0.6 会留下一次可见的余摆，接近 iOS 液态玻璃的手感。</summary>
+    /// <summary>阻尼比。0.4~0.6 会保留一次可见余摆，接近 iOS 液态玻璃的观感。</summary>
     public double Damping { get; set; } = 0.6;
 
-    /// <summary>变长时玻璃先超出目标尺寸的比例（0~1），即“撑开”的幅度。</summary>
+    /// <summary>变长时玻璃超出目标尺寸的比例（0~1），即「撑开」幅度。</summary>
     public double InflateGain { get; set; } = 0.0;
 
     /// <summary>液面波的最大振幅（DIP）。</summary>
@@ -56,7 +56,7 @@ internal sealed class LiquidWobble
         Math.Abs(_widthVelocity) < 0.1 && Math.Abs(_heightVelocity) < 0.1 &&
         _rippleAmplitude < 0.005 && _glintAmplitude < 0.005;
 
-    /// <summary>玻璃当前绘制宽度（DIP），与目标尺寸之间存在相位差，这就是「晃动」。</summary>
+    /// <summary>玻璃当前绘制宽度（DIP）。与目标尺寸之间存在相位差，即产生弹簧形变。</summary>
     public double Width => Math.Max(1.0, _width);
 
     /// <summary>玻璃当前绘制高度（DIP）。</summary>
@@ -73,7 +73,7 @@ internal sealed class LiquidWobble
 
     public double GlintAmplitude => _glintAmplitude;
 
-    /// <summary>通知布局的新尺寸；变化量会激发出液面波与扫光。</summary>
+    /// <summary>接收布局的新尺寸；变化量将激发液面波与扫光。</summary>
     public void SetTarget(double width, double height, double deltaTime)
     {
         if (!_initialized)
@@ -87,10 +87,10 @@ internal sealed class LiquidWobble
         var dx = width - _targetWidth;
         var dy = height - _targetHeight;
 
-        // 布局级尺寸跳变：弹簧按绝对比例追赶会把整块玻璃压扁再带过冲弹回，
-        // 视觉上像「瞬移半高、1 秒恢复」（Issue #1 Bug 1）。
-        // 宽度这一维要的就是「被拉长」——组件突然出现时弹簧必须接住，所以阈值放宽到
-        // 缩放上限（0.6~1.6）之外才吸附；高度仍然按 35% 吸附，因为增删行时岛屿会重新居中，
+        // 布局级尺寸跳变：弹簧按绝对比例逼近会使整块玻璃先压扁再带过冲弹回，
+        // 视觉上表现为「瞬移半高、约 1 秒恢复」（Issue #1 Bug 1）。
+        // 宽度方向需保留「被拉长」效果——组件突然出现时弹簧必须承接，故阈值放宽至
+        // 缩放上限（0.6~1.6）之外才吸附；高度方向仍按 35% 吸附，因为增删行时岛屿会重新居中，
         // 纵向弹簧会把玻璃画到行外面去。
         if (Math.Abs(dx) > Math.Max(60.0, _targetWidth * 0.6) ||
             Math.Abs(dy) > Math.Max(20.0, _targetHeight * 0.35))
@@ -106,9 +106,9 @@ internal sealed class LiquidWobble
             return;
         }
 
-        // 液态玻璃的「晃」：几何尺寸不跟着布局一起跳变，而是交给弹簧去追新尺寸——
-        // 追的过程里先慢半拍，再带着一次过冲弹回，跟手的是水面而不是刚体。
-        // InflateGain > 0 时额外把目标放大一点，作为可选的“撑开”手感。
+        // 液态玻璃的弹簧形变：几何尺寸不随布局跳变，而交由弹簧逼近新尺寸——
+        // 逼近过程中先滞后，随后带一次过冲回弹，呈现液面特性而非刚体。
+        // InflateGain > 0 时额外放大目标尺寸，作为可选的「撑开」效果。
         if (InflateGain > 0)
         {
             _targetWidth += Math.Max(0.0, dx) * InflateGain;
@@ -121,7 +121,7 @@ internal sealed class LiquidWobble
         _ripplePhase = 0.0;
         _glintPhase = 0.0;
 
-        // 液面波沿变化更大的方向传播（宽度变了就从左右推、高度变了就从上下推）
+        // 液面波沿变化量更大的方向传播（宽度变化时沿左右，高度变化时沿上下）。
         var dirX = Math.Abs(dx) >= Math.Abs(dy) ? Math.Sign(dx) : 0.0;
         var dirY = dirX == 0.0 ? Math.Sign(dy) : 0.0;
         if (dirX == 0.0 && dirY == 0.0)
@@ -196,7 +196,7 @@ internal sealed class LiquidWobble
         }
     }
 
-    /// <summary>直接重置（首帧、窗口重建、切换主题时用）。</summary>
+    /// <summary>直接重置（用于首帧、窗口重建与主题切换）。</summary>
     public void Reset(double width, double height)
     {
         _width = _targetWidth = width;

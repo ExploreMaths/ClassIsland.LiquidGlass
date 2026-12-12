@@ -6,7 +6,7 @@ namespace ClassIsland.LiquidGlass.Interop;
 /// <summary>
 /// Windows Magnification API 互操作。
 /// 选它的原因：MagSetWindowFilterList 可以把指定窗口从桌面捕获里过滤掉——
-/// 内部抓屏看不到岛自己，但系统截图/截图工具走的是另一条路径、完全不受影响。
+/// 内部抓屏不可见岛自己，但系统截图/截图工具走的是另一条路径、完全不受影响。
 /// （用户侧「截屏时排除本窗口」仍用 SetWindowDisplayAffinity，由背景源按设置另行管理。）
 /// </summary>
 internal static class MagNative
@@ -77,7 +77,7 @@ internal static class MagNative
 
     // 返回值是「上一个回调」的原始函数指针。绝不能声明成委托类型：
     // CLR 会把返回值封送成委托，走 GetDelegateForFunctionPointerInternal 直接
-    // 触发 0x80131506 内部错误崩进程（1.3.25 实测，独立复现确认）。
+    // 会触发 0x80131506 内部错误并终止进程（1.3.25 实测，已独立复现）。
     [DllImport("Magnification.dll", SetLastError = true)]
     public static extern IntPtr MagSetImageScalingCallback(IntPtr hwnd, MagImageScalingCallback? callback);
 

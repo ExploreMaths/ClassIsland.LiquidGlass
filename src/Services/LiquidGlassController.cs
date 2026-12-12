@@ -87,7 +87,7 @@ public sealed class LiquidGlassController : IDisposable
         _surface = new LiquidGlassSurface(_settings, _window);
         _root.Children.Insert(0, _surface);
 
-        // [诊断] 主界面自带的整块背景如果是不透明的，会盖在玻璃层上面
+        // [诊断] 主界面自带的整块背景若不透明，将覆盖在玻璃层之上。
         try
         {
             _root.Background = Brushes.Transparent;
@@ -108,9 +108,9 @@ public sealed class LiquidGlassController : IDisposable
         if (!_themeHandled)
         {
             _themeHandled = true;
-            // 不再使用主题包：玻璃完全由插件自身绘制与设置承载（用户要求，2026-12-05）。
-            // 这里只做一次性清理——把旧版可能启用过的 LiquidGlass 主题从启用列表移除、
-            // 删除已安装的主题文件；不触发 LoadAllThemes，避免和启动期异步数据抢时序。
+            // 不再使用主题包：玻璃完全由插件自身绘制与设置承载（按需求，2026-12-05）。
+            // 此处仅执行一次性清理：将旧版可能启用过的 LiquidGlass 主题从启用列表移除、
+            // 删除已安装的主题文件；不触发 LoadAllThemes，避免与启动期异步数据竞争时序。
             ThemeInstaller.Uninstall();
         }
 
@@ -157,7 +157,7 @@ public sealed class LiquidGlassController : IDisposable
                 TryAttach();
                 break;
             case nameof(GlassSettings.ExcludeWindowFromCapture):
-                // 无需重建：Magnification 源每帧按当前设置回读并重挂 display affinity
+                // 无需重建：DComp 路径每 0.5s 重新扫描并应用窗口排除。
                 break;
             case nameof(GlassSettings.ForceTransparentBackground):
                 if (_settings.ForceTransparentBackground)
@@ -187,7 +187,7 @@ public sealed class LiquidGlassController : IDisposable
         {
             foreach (var border in _window.GetVisualDescendants().OfType<Border>())
             {
-                // 2.1.x 的类名是 LineBackground，1.x 是 line-background，两个都认
+                // 2.1.x 中类名为 LineBackground，1.x 中为 line-background，两者均需识别。
                 if (!border.Classes.Contains("line-background") && !border.Classes.Contains("LineBackground"))
                 {
                     continue;

@@ -237,15 +237,15 @@ internal static class BackdropShaders
 
         // 单次折射采样：坐标 = coord + d*(1+factor*intensity)*gradNormalized。
         // 旧路径取的是「正好一条玻璃带」的裁剪图，位移采到图外就是透明（不做 clamp），
-        // 边缘因此有一圈半透明的过渡；这里必须同样处理，否则边角会多出旧路径没有的彩色环。
+        // 边缘因此存在一圈半透明过渡；此处需采用相同处理，否则边角会出现旧路径没有的彩色环。
         float2 TapCoord(float2 coord, float2 gradNorm, float d, float factor, float intensity)
         {
             return coord + d * (1.0 + factor * intensity) * gradNorm;
         }
 
-        // 旧路径里每个 tap 都是一张「越界即透明」的图层，用 Plus 叠加：
-        // 越界的 tap 不加颜色，但只要还有一个 tap 落在图内，整层 alpha 就是 1。
-        // 所以这里不能把颜色归一化回去——边沿那圈暗色正是缺掉的那几份颜色。
+        // 旧路径中每个 tap 均为「越界即透明」的图层，以 Plus 叠加：
+        // 越界的 tap 不贡献颜色，但只要仍有 tap 落在图内，整层 alpha 即为 1。
+        // 因此此处不可对颜色做归一化：边沿的暗色正对应缺失的那几份颜色。
         float TapIn(float2 p, float2 lo, float2 hi)
         {
             return (p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y) ? 0.0 : 1.0;
@@ -279,7 +279,7 @@ internal static class BackdropShaders
                 float radius = min(BandRadiusOf(k), min(halfSize.x, halfSize.y));
                 float sd = sdRoundedRect(c, halfSize, radius);
                 float alpha = saturate(0.5 - sd);
-                // 每一行在界面里设置的透明度直接作用在这块玻璃上：0 就是没有岛，0.6 就是半透明
+                // 界面中为每一行设置的透明度直接作用于该块玻璃：0 表示无岛屿，0.6 表示半透明。
                 alpha *= saturate(BandOpacityOf(k));
                 if (alpha <= 0.0) continue;
 
@@ -333,7 +333,7 @@ internal static class BackdropShaders
                         acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -2.0 / 3.0, intensity), lo, hi));
                         smp = SampleTap(coord, gradNorm, d, -1.0, intensity, lo, hi, winSize);
                         acc.r += smp.r / 7.0; acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -1.0, intensity), lo, hi));
-                        // 不归一化：越界的 tap 就是少一份颜色（旧路径边沿的暗色来自这里）
+                        // 不做归一化：越界的 tap 即缺少一份颜色（旧路径边沿的暗色来源）。
                         col = acc;
                         coverage = anyIn;
                     }
@@ -348,7 +348,7 @@ internal static class BackdropShaders
                 // 3. 表面（SurfaceOpacity）
                 col = lerp(col, 1.0.xxx, Opacity);
 
-                // 折射层自身带 coverage（旧路径裁剪图外为透明），先按预乘形式拿内容
+                // 折射层自带 coverage（旧路径裁剪图外为透明），先按预乘形式读取内容
                 float3 contentPremul = col * (alpha * coverage);
                 float contentAlpha = alpha * coverage;
 
@@ -395,7 +395,7 @@ internal static class BackdropShaders
                 outAlpha = aOut + outAlpha * (1.0 - aOut);
             }
 
-            // 投影在最底层（纯黑 0.1）；行的透明度也要压在影子上，否则岛淡了影子还是实心的
+            // 投影位于最底层（纯黑 0.1）；行的透明度同样作用于投影，否则岛屿淡出后投影仍为实心。
             float shadow = ShadowTex.Sample(Samp, i.uv).a;
             float shadowScale = 0.0;
             [unroll]

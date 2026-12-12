@@ -14,7 +14,7 @@ namespace ClassIsland.LiquidGlass;
 
 /// <summary>
 /// 插件入口。「液态玻璃」是一个主题类插件：
-/// 它把主界面背景换成由 Skia 实时折射的玻璃，并在主界面长度变化时驱动晃动。
+/// 它将主界面背景换为由 DirectComposition 实时合成的玻璃，并在主界面长度变化时驱动弹簧动画。
 /// </summary>
 [PluginEntrance]
 public class Plugin : PluginBase
@@ -26,16 +26,16 @@ public class Plugin : PluginBase
         var settingsPath = Path.Combine(PluginConfigFolder, "GlassSettings.json");
         Settings = ConfigureFileHelper.LoadConfig<GlassSettings>(settingsPath);
 
-        // 装了就必须启用：旧的「启用液态玻璃」开关已经移除，老配置里关着的话在这里纠正过来。
+        // 安装后即启用：旧的「启用液态玻璃」开关已移除；旧配置中若为关闭状态，在此修正。
         Settings.Enabled = true;
         if (string.IsNullOrWhiteSpace(Settings.Preset))
         {
             Settings.Preset = GlassPresets.Adaptive;
         }
 
-        // 1.3.21 一次性迁移：「刷新率 30 + 渲染倍率 1.5」恰好是旧版双默认值，视为从未动过的
-        // 出厂配置，跟着新默认走（60fps / 渲染倍率自动跟随屏幕缩放），老用户无需手动改设置
-        // （Issue #1 Bug 3/4）。渲染倍率有 MaxRenderScaleAuto（旧配置缺该字段默认为开）兜底。
+        // 1.3.21 一次性迁移：「刷新率 30 + 渲染倍率 1.5」为旧版两项默认值，视为从未修改的
+        // 出厂配置，随新默认值迁移（60fps / 渲染倍率自动跟随屏幕缩放），既有用户无需手动修改
+        // （Issue #1 Bug 3/4）。渲染倍率由 MaxRenderScaleAuto 兜底（旧配置缺少该字段时默认为开启）。
         if (Settings.CaptureFrameRate == 30 && Settings.MaxRenderScale == 1.5)
         {
             Settings.CaptureFrameRate = 60;

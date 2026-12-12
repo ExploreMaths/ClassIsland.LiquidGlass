@@ -24,16 +24,16 @@ using SkiaSharp;
 namespace ClassIsland.LiquidGlass.Controls;
 
 /// <summary>
-/// 液态玻璃绘制面。插入主界面 GridRoot 的第 0 层，负责：
-/// 1. 找出主界面每一行/整块岛屿的位置（包括“岛屿分离”模式）；
-/// 2. 抓取窗口背后的桌面像素，交给 <see cref="GlassRenderer"/> 做折射；
-/// 3. 在主界面长度变化时用 <see cref="LiquidWobble"/> 驱动晃动。
+// 液态玻璃绘制面。插入主界面 GridRoot 的第 0 层，职责如下：
+// 1. 计算主界面每一行及整块岛屿的位置（含“岛屿分离”模式）；
+// 2. 将玻璃矩形与材质参数转发至 DirectComposition 分层窗口；
+// 3. 主界面长度变化时，由 <see cref="LiquidWobble"/> 驱动弹簧动画。
 /// </summary>
 public sealed class LiquidGlassSurface : Control
 {
     private const double PaddingDip = 18;
 
-    /// <summary>弹簧/投影超出布局边界的余量（DIP），交给交换链留白，避免过冲被裁掉。</summary>
+    /// <summary>弹簧与投影超出布局边界的余量（DIP）。该余量由交换链留白承载，避免过冲部分被裁切。</summary>
     private const double SpringMarginDip = 64;
     private const double Overscan = 32;
 
@@ -46,8 +46,8 @@ public sealed class LiquidGlassSurface : Control
     private static readonly bool DemoWobble =
         Environment.GetEnvironmentVariable("LG_DEMO_WOBBLE") == "1";
 
-    // 仅 E2E：模拟课前/课后倒计时那根逐帧缩短的进度条，每 30 秒从 100% 缩到 70% 再来，
-    // 用来在 CI 上复现「倒计时期间内存涨到 1.4GiB」。
+    // 仅限 E2E：模拟课前/课后倒计时中逐帧缩短的进度条，每 30 秒由 100% 缩至 70% 后循环，
+    // 用于在 CI 中复现「倒计时期间内存增长至 1.4GiB」。
     private static readonly bool DemoShrink =
         Environment.GetEnvironmentVariable("LG_DEMO_SHRINK") == "1";
 
@@ -66,31 +66,31 @@ public sealed class LiquidGlassSurface : Control
 
 
     /// <summary>窗口物理比例（GetWindowRect ÷ TopLevel.Bounds）。TopLevel.RenderScaling
-    /// 在岛窗口里返回 ≈1.0，拿它换算会把玻璃按 1.0 倍画、边框发糊。</summary>
+    /// 在岛屿窗口中返回约 1.0，以其换算会按 1.0 倍绘制玻璃，导致边框模糊。</summary>
     private float _windowPixelScale;
-    // [LG-STAT] 埋点：每 2 秒一行，把「抓了多久一次、烘了几次、被拦了几次」摊开看。
+    // [LG-STAT] 诊断记录：每 2 秒输出一行，分别记录抓取间隔、烘焙次数与阻塞次数。
     private int _statTicks;
 
-    // 自动前景色（对应上游 Experiments 里的 Adaptive luminance glass）：
-    // 每隔一段时间量一次玻璃背后背景的平均亮度，亮就黑字、暗就白字，中间灰阶过渡。
+    // 自动前景色（对应上游 Experiments 的 Adaptive luminance glass）：
+    // 周期性测量玻璃背后背景的平均亮度：亮则黑字，暗则白字，中间灰阶平滑过渡。
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
 
-    // 文字反色的「同帧门控」：亮度算出要翻档时先挂起，等 DComp 循环把带新参数的那一帧
-    // Present 上屏（PresentedVersion ≥ 提交时的参数版本）之后，才在同一个 UI tick 里改文字，
-    // 这样眼睛看到的是「这一帧玻璃的明暗」和「这一帧文字的颜色」同时变。
+    // 文字反色的同帧门控：亮度判定需要切换档位时先行挂起，待 DComp 循环将携带新参数的帧
+    // Present 上屏（PresentedVersion ≥ 提交时的参数版本）后，再于同一 UI tick 内修改文字颜色，
+    // 使该帧玻璃明暗与该帧文字颜色同时生效。
     private double _pendingGray = -1;
     private int _pendingAckVersion;
     private DateTime _pendingSince;
 
-    // 主界面里有少数文本把颜色写成了本地值（例如「无作业日」和课表汇总），
-    // 宿主切换前景色时不会带着它们走，这里单独记录并校正。
+    // 主界面中有少量文本将颜色写为本地值（如「无作业日」与课表汇总），
+    // 宿主切换前景色时不会一并更新，此处单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
     private DateTime _lastTextSync;
-    // 上一次文本跟色时用的档位：档位一变就立刻重刷，不再等 2 秒节流（用户实测文字变色明显慢于画面）。
+    // 上一次文本跟色所用档位。档位变化时立即重刷，不再等待 2 秒节流（实测文字变色明显滞后于画面）。
 
-    // 宽度变化 / 文本重建时会新建 TextBlock，它们带的是宿主默认画刷（深色主题下就是白字），
-    // 而兜底同步是 1 秒一次——这就是「主界面宽度一变，文本闪一下白色」。
+    // 宽度变化或文本重建时会新建 TextBlock，其画刷为宿主默认值（深色主题下为白色），
+    // 而兜底同步周期为 1 秒，表现为「主界面宽度变化时文本短暂显示为白色」。
     // 布局一稳定就立刻补色，不再等兜底节流。
     private bool _layoutTextDirty;
     private bool _syncingText;
@@ -99,14 +99,14 @@ public sealed class LiquidGlassSurface : Control
     private object? _originalForegroundEnabled;
     private bool _foregroundSaved;
 
-    // 全自适应（AdaptiveFull）：材质本身也跟着亮度走，这里存平滑后的当帧值。
+    // 全自适应（AdaptiveFull）：材质随亮度变化，此处保存平滑后的当前帧取值。
     private double _dynBrightness;
     private double _dynContrast = 1;
     private double _dynBlur = 8;
     private double _dynSaturation = 1.5;
     private bool _dynInitialized;
 
-    // 诊断用（LG_PERF=1 时每两秒打印一次绘制次数与平均耗时）
+    // 诊断用（LG_PERF=1 时每 2 秒输出一次绘制次数与平均耗时）。
     internal static double PerfDrawMs;
     internal static int PerfDrawCount;
     private static readonly bool PerfEnabled = Environment.GetEnvironmentVariable("LG_PERF") == "1";
@@ -135,8 +135,8 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _lastTick;
     private DateTime _lastTickErrorLog;
 
-    // 内存自救：宿主的 MemoryWatchDog 到 1.4GiB 会直接把进程杀掉（用户机器上实测被杀了 50 次）。
-    // 在被杀之前先把能扔的图形缓存扔掉、强制回收一次，把峰值压回去。
+    // 内存主动回收：宿主的 MemoryWatchDog 在 1.4GiB 时终止进程（实测被终止 50 次）。
+    // 在达到阈值前释放可回收的图形缓存并执行一次强制回收，以压低峰值。
     private DateTime _lastMemGuardCheck;
     private DateTime _lastMemGuardForce;
     private object? _appSettings;
@@ -158,8 +158,8 @@ public sealed class LiquidGlassSurface : Control
         ClipToBounds = false;
         Focusable = false;
 
-        // 负边距把绘制面撑到布局范围之外：玻璃晃动 / 投影会溢出岛屿边界，
-        // 若紧贴 GridRoot 的尺寸，那部分会被裁掉，晃动就看不见了。
+        // 负边距将绘制面扩展至布局范围之外：弹簧与投影会溢出岛屿边界，
+        // 若绘制面紧贴 GridRoot 尺寸，溢出部分将被裁切，弹簧动画即不可见。
         Margin = new Thickness(-Overscan);
         HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Stretch;
         VerticalAlignment = Avalonia.Layout.VerticalAlignment.Stretch;
@@ -167,8 +167,8 @@ public sealed class LiquidGlassSurface : Control
         RenderOptions.SetEdgeMode(this, EdgeMode.Antialias);
     }
 
-    /// <summary>2.0 只剩 DirectComposition 一条渲染路径，Skia 光栅化器已移除。
-    /// 保留这两个属性只为兼容设置页/诊断的旧调用点。</summary>
+    /// <summary>2.0 仅保留 DirectComposition 一条渲染路径，Skia 光栅化器已移除。
+    /// 保留以上属性仅为兼容设置页与诊断的既有调用点。</summary>
     public bool IsSkiaAvailable => false;
 
     public string? ShaderError => LastCompositionError;
@@ -185,16 +185,16 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _lastTick = DateTime.UtcNow;
-        // 优先级必须是 Input 而不是 Render：挂在 Render 上的定时器会被宿主每帧重绘
-        // （时钟/进度条/文本）饿住，实测设定 17ms 实际 70~90ms 才跑一拍，抓屏只剩 11~17 次/秒，
-        // 这就是「背景明显慢半拍、拖影」的根因。改成 Input 后 tick 41~47 次/秒、抓屏 30~43 次/秒。
+        // 优先级必须为 Input 而非 Render：挂载于 Render 的定时器会被宿主的每帧重绘
+        //（时钟、进度条、文本）阻塞；实测设定 17ms 时实际 70~90ms 才执行一次，抓取仅 11~17 次/秒，
+        // 这是「背景明显滞后、出现拖影」的根因。改为 Input 后 tick 41~47 次/秒、抓取 30~43 次/秒。
         _timer = new DispatcherTimer(TimeSpan.FromMilliseconds(33), DispatcherPriority.Input, OnTick);
         _timer.Start();
 
         // 设置页改了预设或参数时，几何没变也要重新烘焙一次
         _settings.PropertyChanged += OnSettingsChanged;
 
-        // 布局（宽度、行内容、模板重建）一变就标记，下一次 tick 立刻补色
+        // 布局（宽度、行内容、模板重建）变化时置标记，下一 tick 立即补色。
         LayoutUpdated += OnLayoutUpdatedText;
 
         if (Environment.GetEnvironmentVariable("LG_DUMP_TEXT") == "1")
@@ -203,7 +203,7 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>诊断用：把主窗口里每条文字的颜色、透明度、可用状态打出来。</summary>
+    /// <summary>诊断用：输出主窗口中每条文字的颜色、透明度与可用状态。</summary>
     private void DumpText()
     {
         try
@@ -268,7 +268,7 @@ public sealed class LiquidGlassSurface : Control
         MarkDirty();
     }
 
-    /// <summary>标记玻璃需要重画，并记一次版本号（DComp 下几何/参数变化会直接转发给循环，这里只留一致性）。</summary>
+    /// <summary>标记玻璃需要重画并递增版本号（DComp 下几何与参数变化会直接转发至帧循环，此处仅保持一致）。</summary>
     private void MarkDirty()
     {
         _dirtyVersion++;
@@ -283,8 +283,8 @@ public sealed class LiquidGlassSurface : Control
         }
         catch (Exception ex)
         {
-            // 定时器在 UI 线程上跑：任何漏网异常都会变成未处理异常带走整个进程。
-            // 吞掉并限频记录，宁可玻璃一时不刷新，不让 CI 闪退。
+            // 定时器在 UI 线程上跑：任何未捕获异常都会变成未处理异常导致进程终止。
+            // 捕获后限频记录。玻璃可短暂停止刷新，但不得导致进程终止。
             if ((DateTime.UtcNow - _lastTickErrorLog).TotalSeconds > 5)
             {
                 _lastTickErrorLog = DateTime.UtcNow;
@@ -294,8 +294,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 内存自救：工作集超过 1.1GiB 就清图形缓存并强制 GC，宁可贵一次几十毫秒，
-    /// 也不要被宿主的 1.4GiB 看门狗直接杀掉（用户机器上一天被杀 50 次）。
+    /// 内存主动回收：工作集超过 1.1GiB 时清理图形缓存并强制 GC；以一次数十毫秒的代价，
+    /// 避免被宿主的 1.4GiB 内存监控终止（现场曾一天被终止 50 次）。
     /// </summary>
     private void MemoryGuard()
     {
@@ -341,7 +341,7 @@ public sealed class LiquidGlassSurface : Control
         }
         catch
         {
-            // 自救失败也不能把进程带走
+            // 回收失败不得导致进程退出
         }
 
         long after = before;
@@ -383,8 +383,8 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 2.0 只有 DirectComposition 一条渲染路径：没有 backdrop 就不再画玻璃，
-        // 失败原因记在 LastCompositionError，设置页会显示出来。
+        // 2.0 仅有 DirectComposition 一条渲染路径：无 backdrop 时不绘制玻璃，
+        // 失败原因记录于 LastCompositionError，并在设置页显示。
         if (_backdrop == null)
         {
             SetTickInterval(false, idle: true);
@@ -403,7 +403,7 @@ public sealed class LiquidGlassSurface : Control
         var rects = MeasureRects();
         if (rects.Count == 0)
         {
-            // 没有任何可见的行：把玻璃收起来，但保留低频巡检，等行重新出现再恢复。
+            // 无任何可见行：收起玻璃，但保留低频巡检，待行重新出现后恢复。
             if (_rects.Count > 0)
             {
                 _rects = rects;
@@ -415,8 +415,8 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 自适应预设的模糊/饱和度全部来自亮度，DComp 路径没有旧抓屏管线，
-        // 必须自己把亮度送进 StepAdaptive*，否则 _dynBlur 永远是初值。
+        // 自适应预设的模糊与饱和度均来源于亮度。DComp 路径没有旧抓屏管线，
+        // 必须主动将亮度送入 StepAdaptive*，否则 _dynBlur 始终保持初值。
         _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
         SyncNotificationForeground();
         StepForegroundFreeze();
@@ -426,7 +426,7 @@ public sealed class LiquidGlassSurface : Control
             StepAdaptiveBackground(dt);
         }
 
-        // 弹簧与预设无关：五个预设都走这一套，只在长度（X）上跟随
+        // 弹簧与预设无关：五个预设共用同一实现，仅在长度（X）方向跟随。
         rects = StepSpring(rects, now, dt);
 
         if (DemoShrink)
@@ -457,7 +457,7 @@ public sealed class LiquidGlassSurface : Control
 
         _rects = rects;
         var ver = ForwardToBackdrop(rects);
-        // 新参数已经提交进循环：把版本号记到挂起的文字反色上，等它上屏再翻
+        // 新参数已提交至帧循环：将版本号记录到挂起的文字反色请求，待其上屏后生效。
         if (_pendingGray >= 0 && _pendingAckVersion <= 0 && ver > 0)
         {
             _pendingAckVersion = ver;
@@ -466,13 +466,13 @@ public sealed class LiquidGlassSurface : Control
         ApplyPendingForegroundIfPresented();
         SyncTextForeground();
 
-        // 有挂起的文字反色时要逐帧盯 Present 回执，不能退到 250ms 的巡检节奏；
-        // 弹簧没停之前也必须是 16ms，否则一步跨几十毫秒，晃动会被抽成几帧的台阶。
+        // 存在挂起的文字反色时，需逐帧等待 Present 回执，不可退回 250ms 巡检周期；
+        // 弹簧未停止前同样保持 16ms，否则单步跨越数十毫秒，动画将被抽成数个台阶。
         var springing = !_wobble.IsIdle;
         SetTickInterval(springing, idle: _pendingGray < 0 && !springing);
     }
 
-    /// <summary>动画期间按 60fps 走，其余时间按「截取帧率」巡检，避免空转。</summary>
+    /// <summary>动画期间按 60fps 执行，其余时间按「抓取帧率」巡检，避免空转。</summary>
     private void SetTickInterval(bool animating, bool idle = false)
     {
         if (_timer == null)
@@ -480,12 +480,12 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 有挂起的文字反色时按 8ms 跑，等 Present 回执的窗口越短越好
-        // idle：没有可见行时的低频巡检，只用来等行重新出现
+        // 存在挂起的文字反色时按 8ms 执行，以缩短等待 Present 回执的窗口。
+        // idle：无可见行时的低频巡检，仅用于等待行重新出现。
         var want = _pendingGray >= 0
             ? 8.0
             : idle
-                // 自适应前景要在背景变暗/变亮后尽快翻档：空闲巡检不能压到 250ms，
+                // 自适应前景需在背景变暗或变亮后尽快切换档位：空闲巡检不可延长至 250ms，
                 // 否则采样点稀疏，倒计时结束后文字要等两三拍才反色。
                 ? (_settings.ActiveAdaptiveForeground ? 100.0 : 250.0)
                 : animating
@@ -527,7 +527,7 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>把 ItemsControl 里每个已实现的容器换算成本控件的坐标。</summary>
+    /// <summary>将 ItemsControl 中每个已实现的容器换算为本控件坐标。</summary>
     private List<GlassRect> MeasureRects()
     {
         var list = new List<GlassRect>();
@@ -562,7 +562,7 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
-            // 真正看得见的是容器里那条 .line-background 边框（宽度可能小于整行的容器），
+            // 实际可见的是容器内的 .line-background 边框（宽度可能小于整行容器），
             // 优先按它描出玻璃形状，找不到才退回容器本身。
             var shapes = new List<GlassRect>();
             var anyLineBorder = false;
@@ -586,19 +586,19 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 主题里有些行（例如只放文字的副行）虽然有 line-background 边框，但界面把它整体设成全透明，
-                // 并没有可见的岛屿。透明度可能写在边框上，也可能写在外层容器甚至行元素上，
-                // 因此按祖先链累乘后的实际不透明度判断；只看边框自身会把看不见的行也算进来，
-                // 多行合并后玻璃就会被撑大或整体下移。全透明的行不产生岛。
+                // 主题中部分行（如仅放置文字的副行）虽带有 line-background 边框，但界面将其整体设为全透明，
+                // 并不存在可见岛屿。透明度可能定义在边框上，也可能定义在外层容器或行元素上，
+                // 因此按祖先链累乘后的实际不透明度判断；仅检查边框自身会将不可见的行计入，
+                // 多行合并后玻璃将被扩大或整体下移。全透明的行不产生岛屿。
                 var visualOpacity = RowOpacity(border);
                 if (visualOpacity < 0.02)
                 {
                     continue;
                 }
 
-                // 玻璃的透明度不跟岛的「背景不透明度」走，也不乘行自己的「不透明度」——
-                // 岛只要有背景（BackgroundOpacity > 0）就整块显示满不透明的玻璃，BackgroundOpacity=0
-                // 就没有岛，整行不出玻璃。岛那层半透明底色已经被本插件置空，玻璃再乘一次 0.5
+                // 玻璃透明度不随岛屿的「背景不透明度」变化，也不乘以行自身的「不透明度」：
+                // 只要岛屿存在背景（BackgroundOpacity > 0），即整块显示为不透明玻璃；BackgroundOpacity=0
+                // 则无岛屿，整行不产生玻璃。岛屿的半透明底色已由本插件置空，玻璃若再乘一次 0.5，
                 // 只会和背后没折射过的桌面混叠，把折射、色散全冲淡。
                 var islandOpacity = Math.Clamp(border.Opacity, 0.0, 1.0);
                 if (islandOpacity <= 0.001)
@@ -606,8 +606,8 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 悬浮淡出（IsLineFaded 把 MainWindowLine 的 Opacity 打到 0.05）仍要跟着玻璃走；
-                // 整条链里还含岛 α 与行不透明度设置，先除回去，只留淡出与窗口级不透明度。
+                // 悬浮淡出（IsLineFaded 将 MainWindowLine 的 Opacity 设为 0.05）仍需作用于玻璃；
+                // 整条链中还包含岛屿 α 与行不透明度设置，需先除回，仅保留淡出与窗口级不透明度。
                 var rowSettingOpacity = ReadRowSettingOpacity(container);
                 var fade = visualOpacity / Math.Max(islandOpacity * rowSettingOpacity, 0.000001);
                 var alpha = Math.Clamp(fade, 0.0, 1.0);
@@ -618,8 +618,8 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // border.Bounds 是「相对父容器」的坐标，而 borderMatrix 是「边框自身坐标系 → 本控件」，
-                // 直接乘会把父容器里的偏移算两遍，玻璃就会整体偏到右边去。
+                // border.Bounds 为相对父容器的坐标，borderMatrix 为「边框自身坐标系 → 本控件」的变换，
+                // 直接相乘会重复计算父容器偏移，导致玻璃整体右移。
                 var shape = new Rect(0, 0, border.Bounds.Width, border.Bounds.Height)
                     .TransformToAABB(borderMatrix.Value);
                 var bg = border.Background;
@@ -638,7 +638,7 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
-            // 这一行确实有行底色边框，但它是透明的（主题里没有可见岛屿）——原版界面本来就没有底色，
+            // 该行确实带有行底色边框，但边框为透明（主题中无可见岛屿）：原版界面本就没有底色，
             // 这里不能退回容器矩形，否则会凭空给空行糊一块玻璃。
             if (anyLineBorder)
             {
@@ -650,7 +650,7 @@ public sealed class LiquidGlassSurface : Control
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
         }
 
-        // 合并成整岛只看真的会画出来的行；Opacity=0 的行没有岛，不能把它也并进来撑大玻璃
+        // 合并整岛时仅考虑实际会绘制的行；Opacity=0 的行不含岛屿，不可并入，否则会扩大玻璃。
         var visible = list.FindAll(r => r.Opacity >= 0.02);
         if (visible.Count == 0)
         {
@@ -671,8 +671,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 这一行实际的不透明度：沿祖先链一直乘到窗口本身（包含玻璃控件自身与主窗口的 Opacity）。
-    /// 主界面在鼠标悬浮时会整体/逐行淡掉，玻璃是独立的分层窗口，不跟着乘就会「文字淡了、玻璃还在」。
+    /// 该行的实际不透明度：沿祖先链累乘至窗口本身（含玻璃控件自身与主窗口的 Opacity）。
+    /// 主界面在鼠标悬浮时会整体或逐行淡出；玻璃为独立分层窗口，若不参与累乘，将出现「文字已淡出、玻璃仍不透明」。
     /// </summary>
     private double RowOpacity(Visual visual)
     {
@@ -693,8 +693,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 这一行自己在「行设置」里设的不透明度（MainWindowLineSettings/ComponentSettings.Opacity）。
-    /// 它只决定这一行看不看得见，不参与玻璃的透明度计算；取不到时按 1 处理。
+    /// 该行在「行设置」中配置的不透明度（MainWindowLineSettings/ComponentSettings.Opacity）。
+    /// 该值仅决定该行是否可见，不参与玻璃透明度计算；不可取得时按 1 处理。
     /// </summary>
     private static double ReadRowSettingOpacity(Control container)
     {
@@ -758,9 +758,9 @@ public sealed class LiquidGlassSurface : Control
     /// 推进一次弹簧，并把「弹簧当前长度」应用到玻璃带上。两个渲染路径共用，
     /// 与预设无关：transparent / surface / adaptive / adaptivefull / custom 都有。
     /// <para>
-    /// 只跟随长度（X）：主界面变长变短时玻璃先慢半拍、再带着一次过冲弹回，
-    /// 组件突然出现的那一下就是「被拉长」的感觉。高度不跟弹簧——增删行时岛屿会在窗内
-    /// 重新居中，整块纵向缩放会把玻璃画到行外面去（Issue #1 Bug 1 那个「瞬移半高」）。
+    /// 仅在长度（X）方向跟随：主界面变长或变短时，玻璃先滞后一帧，再带一次过冲回弹；
+    /// 组件突然出现时即表现为「被拉长」。高度方向不参与弹簧——增删行时岛屿会在窗口内
+    /// 重新居中，整块纵向缩放会将玻璃绘制到行外（Issue #1 Bug 1 的「瞬移半高」）。
     /// </para>
     /// </summary>
     private List<GlassRect> StepSpring(List<GlassRect> rects, DateTime now, double dt)
@@ -771,7 +771,7 @@ public sealed class LiquidGlassSurface : Control
         var panel = Union(rects);
         if (DemoWobble)
         {
-            // 仅用于录制/压测：把面板目标宽度阶跃拉动，复现「行里多/少了一个组件」
+            // 仅供录制与压测：将面板目标宽度阶跃拉动，复现「行内多出或少了一个组件」。
             if (_demoStart == default)
             {
                 _demoStart = now;
@@ -798,8 +798,8 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var factor = (panel.Width + (_wobble.Width - panel.Width) * strength) / panel.Width;
-        // 上限卡在交换链留白能装下的比例：玻璃比布局宽出去的那一截会被窗口边缘裁掉，
-        // 所以「过冲」最多只能到 margin 用满为止；收窄方向没有裁切问题，留 0.5 的余量。
+        // 上限受交换链留白容纳比例限制：玻璃超出布局宽度的部分会被窗口边缘裁切，
+        // 因此「过冲」最多只能达到 margin 用满为止；收窄方向无裁切问题，保留 0.5 余量。
         var headroom = SpringMarginDip * 2.0 / panel.Width;
         factor = Math.Clamp(factor, Math.Max(0.5, 1.0 - headroom), Math.Min(1.6, 1.0 + headroom));
         if (Math.Abs(factor - 1) < 0.0005)
@@ -807,7 +807,7 @@ public sealed class LiquidGlassSurface : Control
             return rects;
         }
 
-        // 以面板中心为锚点缩放：岛在窗口里是居中的，变长时左右同时长出去才像「被拉开」
+        // 以面板中心为锚点缩放：岛屿在窗口中居中，变长时左右同时扩展，视觉上方符合「被拉开」。
         var centerX = panel.X + panel.Width / 2;
         var result = new List<GlassRect>(rects.Count);
         foreach (var r in rects)
@@ -824,13 +824,13 @@ public sealed class LiquidGlassSurface : Control
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        // 2.0 起玻璃全部由 DirectComposition 的分层窗口绘制，这里保持全透明，
-        // 让下面的背景窗口透上来；旧的 Skia 烘焙贴图路径已经移除。
+        // 2.0 起玻璃全部由 DirectComposition 分层窗口绘制，此处保持全透明，
+        // 使下层背景窗口透出；旧的 Skia 烘焙贴图路径已移除。
     }
 
     /// <summary>
-    /// 提醒是否正在播放。提醒主机具体类（ClassIsland.Services.NotificationHostService）的
-    /// IsNotificationsPlaying 是 public，接口上却是 internal——反射读取，任何一步失败都视为无提醒。
+    /// 提醒是否正在播放。提醒主机的具体类型（ClassIsland.Services.NotificationHostService）中
+    /// IsNotificationsPlaying 为 public，接口上为 internal，故以反射读取；任一步失败均视为无提醒。
     /// </summary>
     private static bool IsNotificationPlaying()
     {
@@ -846,9 +846,9 @@ public sealed class LiquidGlassSurface : Control
 
                 // 关键：提醒服务在 DI 里是按接口注册的
                 // （AddSingleton<INotificationHostService, NotificationHostService>），
-                // 拿实现类型去 GetService 永远是 null。之前就是这样：_notificationHost 一直为空、
-                // 属性缓存却被填上，之后每次 GetValue(null) 抛 TargetException 被吞掉，
-                // IsNotificationsPlaying 恒为 false —— 提醒期间文本照样被自适应刷色。
+                // 以实现类型调用 GetService 始终返回 null。此前即因此导致 _notificationHost 恒为空、
+                // 属性缓存却被填充，之后每次 GetValue(null) 抛出 TargetException 并被吞掉，
+                // IsNotificationsPlaying 恒为 false，提醒期间文本仍按自适应刷色。
                 var serviceType = AppDomain.CurrentDomain.GetAssemblies()
                     .Select(a =>
                     {
@@ -921,30 +921,30 @@ public sealed class LiquidGlassSurface : Control
     private bool _notificationPlaying;
     private long _lastNotifProbe;
 
-    /// <summary>提醒开始的时刻。冻结只在波纹动画那一段生效，见 <see cref="ForegroundFrozen"/>。</summary>
+    /// <summary>提醒开始时刻。冻结仅在波纹动画期间生效，见 <see cref="ForegroundFrozen"/>。</summary>
     private DateTime _notificationStartedAt = DateTime.MinValue;
 
     /// <summary>
-    /// 主题色遮罩（波纹）铺开期间冻结文字取色：这段时间一律回到宿主原生画刷，不写任何颜色。
+    /// 主题色遮罩（波纹）铺开期间冻结文字取色：该时段一律还原为宿主原生画刷，不写入任何颜色。
     /// <para>
-    /// 遮罩铺开时宿主会把 <c>GridContentRoot</c> 的 Opacity 压到 0，画面上只剩遮罩自己的文字，
-    /// 它用的是 <c>TextOnAccentFillColorPrimaryBrush</c>（主题色上的对比色，浅色主题就是白字），
-    /// 本来就是对的；而收拢过程中遮罩文字和岛上的行会同时可见，
-    /// 这时「整岛一个颜色」必然有一种是错的——遮罩上的字必须白，岛上的行必须跟着背景自适应。
-    /// 所以这里既不改遮罩里的文字、也不在遮罩期间改岛上的文字，颜色各归各的。
+    /// 遮罩铺开时宿主会将 <c>GridContentRoot</c> 的 Opacity 压至 0，画面仅剩遮罩自身文字，
+    /// 其颜色为 <c>TextOnAccentFillColorPrimaryBrush</c>（主题色上的对比色，浅色主题下为白色），
+    /// 本身即为正确取值。遮罩收拢过程中，遮罩文字与岛屿上的行同时可见，
+    /// 此时「整岛统一颜色」必然导致其中一方错误：遮罩文字应为白色，岛屿行应随背景自适应。
+    /// 因此此处既不修改遮罩内文字，也不在遮罩期间修改岛屿行文字，颜色各自独立设置。
     /// </para>
     /// </summary>
     private bool ForegroundFrozen => false;
 
-    /// <summary>主题色遮罩当前是否铺开（波纹/整岛刷色）。铺开期间文字一律用宿主原生画刷。</summary>
+    /// <summary>主题色遮罩当前是否铺开（波纹/整岛刷色）。铺开期间文字一律使用宿主原生画刷。</summary>
     private bool _maskOpen;
 
     /// <summary>
-    /// 遮罩开合只做一件事：铺开时把之前写过的文字颜色全部还原（含宿主的前景色设置），
+    /// 遮罩开合仅执行一件事：铺开时还原此前写入的文字颜色（含宿主的前景色设置），
     /// 收回时清掉档位缓存，让自适应在下一帧重新判定。
     /// <para>
-    /// 绝不能按「主题色上的对比色」整岛刷一遍：遮罩收拢时遮罩文字和岛上行同时可见，
-    /// 统一刷黑会把遮罩上的白字刷成黑（压深蓝糊掉），统一刷白会把亮壁纸上的行刷成白（看不见）。
+    /// 不可按「主题色上的对比色」对整岛统一刷色：遮罩收拢时遮罩文字与岛屿行同时可见，
+    /// 统一刷黑会使遮罩上的白字变黑（深蓝底上不可辨），统一刷白会使亮壁纸上的行变白（不可见）。
     /// </para>
     /// </summary>
     private void SetMaskOpen(bool open)
@@ -952,10 +952,10 @@ public sealed class LiquidGlassSurface : Control
         if (open == _maskOpen) return;
         _maskOpen = open;
 
-        // 岛上的行始终按背景自适应（波纹期间也一样），只是遮罩自己的字永远跳过。
-        // 之前这里把颜色还原成宿主原生画刷，深色壁纸下就等于强制黑字——用户实测中暗底波纹期间整行变黑。
-        // 现在开合只记日志：档位、已打过的文字颜色都不动，遮罩收回时自然就还是自适应那一档。
-        // 开合各强制刷一次：铺开时压在遮罩上的行要立刻翻成对比色，收回时要立刻回自适应
+        // 岛屿行始终按背景自适应（含波纹期间），仅跳过遮罩自身文字。
+        // 此前此处将颜色还原为宿主原生画刷，深色壁纸下等同于强制黑字，实测中暗底波纹期间整行变黑。
+        // 当前开合仅记录日志：档位与已写入的文字颜色均不修改，遮罩收回后仍为自适应档位。
+        // 开合时各强制刷新一次：铺开时压在遮罩上的行需立即切为对比色，收回时立即回到自适应。
         _lastTextSync = DateTime.MinValue;
         _lastTextSyncGray = -1;
         Diagnostics.Log(open
@@ -965,14 +965,14 @@ public sealed class LiquidGlassSurface : Control
 
     private long _lastMaskProbe;
     private bool _maskActive;
-    /// <summary>遮罩矩形（控件坐标）。非空表示有文字压在主题色上，要用对比色。</summary>
+    /// <summary>遮罩矩形（控件坐标）。非空表示有文字压在主题色上，需使用对比色。</summary>
     private Rect _maskRect;
     private int _maskLogged;
 
     /// <summary>
-    /// 整岛是否真的被刷成了主题色（波纹/提醒的斜切遮罩正在铺开）。
-    /// 只有这种情况才该用「主题色上的对比色」；准备上课 120 秒倒计时、下课倒计时那类
-    /// 只是普通玻璃行 + 一根进度条，文字必须照常按背景亮度自适应。
+    /// 整岛是否确实被刷为主题色（波纹/提醒的斜切遮罩正在铺开）。
+    /// 仅此情形应使用「主题色上的对比色」；准备上课 120 秒倒计时、下课倒计时等
+    /// 仅为普通玻璃行加一根进度条，文字必须照常按背景亮度自适应。
     /// </summary>
     private bool AccentMaskActive()
     {
@@ -994,8 +994,8 @@ public sealed class LiquidGlassSurface : Control
                     var op = v.GetType().GetProperty("IsOpened")?.GetValue(v);
                     if (op is not true) continue;
                     active = true;
-                    // 遮罩自身的矩形（换算到本控件坐标）：落在里面的文字要用主题色上的对比色，
-                    // 露在玻璃上的行仍然按背景亮度自适应——波纹收拢时两者同屏，不能整岛一个颜色。
+                    // 遮罩自身矩形（换算至控件坐标）：位于其中的文字使用主题色上的对比色，
+                    // 露在玻璃上的行仍按背景亮度自适应——波纹收拢时两者同屏，不可整岛统一颜色。
                     var m = c.TransformToVisual(this);
                     if (m != null)
                     {
@@ -1022,14 +1022,14 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 波纹提醒期间把宿主前景色还原成原生值，结束后再交还给背景亮度自适应。
-    /// （Issue #1 Bug 2：波纹特效把整个主界面刷成主题色，文字该用宿主主题自己的对比色；
-    /// 自适应若还按着玻璃背后的壁纸亮度强制黑/白，浅色主题下黑字直接糊掉。
-    /// 旧做法只是在 UpdateLuminance 里冻结亮度目标，提醒前已经被强制的颜色不会还原。）
+    /// 波纹提醒期间将宿主前景色还原为原生值，结束后重新交由背景亮度自适应。
+    /// （Issue #1 Bug 2：波纹特效将整个主界面刷成主题色，文字应使用宿主主题自身的对比色；
+    /// 若自适应仍按玻璃背后的壁纸亮度强制黑/白，浅色主题下黑字将不可辨。
+    /// 旧做法仅在 UpdateLuminance 中冻结亮度目标，提醒前已强制的颜色不会还原。）
     /// </summary>
     private void SyncNotificationForeground()
     {
-        // 每 tick（16ms）反射一次 IsNotificationsPlaying 太贵，100ms 一次足够。
+        // 每 tick（16ms）反射一次 IsNotificationsPlaying 开销过高，100ms 一次即可。
         var probeAt = Environment.TickCount64;
         if (probeAt - _lastNotifProbe < 100)
         {
@@ -1040,7 +1040,7 @@ public sealed class LiquidGlassSurface : Control
         var playing = IsNotificationPlaying();
         if (playing == _notificationPlaying)
         {
-            // 遮罩铺开/收回都在这里切状态：铺开时把文字还给宿主原生画刷，收回时重新交还自适应。
+            // 遮罩铺开与收回均在此切换状态：铺开时文字还原为宿主原生画刷，收回时重新交由自适应。
             if (playing && AccentMaskActive() != _maskOpen)
             {
                 SetMaskOpen(AccentMaskActive());
@@ -1056,7 +1056,7 @@ public sealed class LiquidGlassSurface : Control
             _pendingGray = -1;
             _pendingAckVersion = 0;
             // 波纹/倒计时都一样：提醒本身不改文字颜色。
-            // 遮罩铺开就交给宿主原生画刷（遮罩上的字由它自己的对比色画），
+            // 遮罩铺开即交由宿主原生画刷（遮罩上的文字由其自身对比色绘制），
             // 没收遮罩就继续按玻璃背后的背景亮度自适应。
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
@@ -1066,7 +1066,7 @@ public sealed class LiquidGlassSurface : Control
         }
         else
         {
-            // 提醒结束：遮罩已收回，重新测量背景亮度并按需写回自适应前景色
+            // 提醒结束：遮罩已收回，重新测量背景亮度并按需写回自适应前景色。
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
             _freezeLifted = false;
@@ -1076,8 +1076,8 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>
     /// 主题色上的对比色档位：1=白字，0=黑字。
-    /// 取宿主自己的 <c>TextOnAccentFillColorPrimaryBrush</c>（遮罩正文用的就是这个），
-    /// 拿不到就按遮罩底色 <c>AccentFillColorDefaultBrush</c> 的亮度反推，再不行按深色遮罩给白字。
+    /// 取宿主自身的 <c>TextOnAccentFillColorPrimaryBrush</c>（遮罩正文使用该画刷），
+    /// 无法取得时按遮罩底色 <c>AccentFillColorDefaultBrush</c> 的亮度推算；仍无法判定时，深色遮罩取白字。
     /// </summary>
     private static double AccentForegroundTier()
     {
@@ -1104,15 +1104,15 @@ public sealed class LiquidGlassSurface : Control
         }
         catch
         {
-            // 资源拿不到就走兜底
+            // 资源不可用时走兜底逻辑
         }
 
         return 1.0;
     }
 
     /// <summary>
-    /// 冻结窗口过去、但提醒还在放（长时间倒计时就是这种）时，把自适应前景色重新接回来：
-    /// 先作废亮度缓存逼一次重新测量，再放开文本刷新的节流，让第一帧就把文字翻对。
+    /// 冻结窗口已过但提醒仍在播放（长时间倒计时即属此类）时，重新接入自适应前景色：
+    /// 先作废亮度缓存以强制重新测量，再放开文本刷新节流，使首帧即写入正确文字颜色。
     /// </summary>
     private void StepForegroundFreeze()
     {
@@ -1139,7 +1139,7 @@ public sealed class LiquidGlassSurface : Control
 
     private bool _freezeLifted = true;
 
-    /// <summary>把亮度平滑成灰度前景色写回宿主设置（约 1 秒到位，和上游 tween(1000) 接近）。</summary>
+    /// <summary>将亮度平滑为灰度前景色并写回宿主设置（约 1 秒到位，与上游 tween(1000) 接近）。</summary>
     private void StepAdaptiveForeground(double dt)
     {
         if (!_settings.ActiveAdaptiveForeground || ForegroundFrozen)
@@ -1147,14 +1147,14 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 仅 E2E 用：合成亮度阶跃（0.08↔0.95，1.5s 一换），用来确定性地验证「文字反色同帧」
+        // 仅限 E2E：合成亮度阶跃（0.08↔0.95，1.5s 切换一次），用于确定性验证「文字反色同帧」。
         if (Environment.GetEnvironmentVariable("LG_FAKE_LUM_SWING") == "1" && _backdrop != null)
         {
             _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
         }
 
-        // 平滑只喂材质（Adaptive Full 的 brightness/contrast/blur）；文字取色用本帧原始采样，
-        // 否则「画面当帧就换了、文字还要滑 0.3s 才到位」，肉眼就是文字比画面慢一拍。
+        // 平滑值仅用于材质（Adaptive Full 的 brightness/contrast/blur）；文字取色使用本帧原始采样，
+        // 否则将出现「画面当帧已切换、文字仍需滑动 0.3s 才到位」，即文字滞后画面一帧。
         var before = _luminanceCurrent;
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
@@ -1165,13 +1165,13 @@ public sealed class LiquidGlassSurface : Control
 
         var lum = _luminanceTarget;
 
-        // 只取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
-        // 阈值带迟滞：已经白字的，要到明显变亮才转黑；已经黑字的，要到明显变暗才转白。
+        // 仅取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
+        // 阈值带迟滞：当前为白字时，需明显变亮才转为黑字；当前为黑字时，需明显变暗才转为白字。
         // 否则背景亮度恰好在边界附近时会来回闪。
         const float ToWhite = 0.42f;
         const float ToBlack = 0.60f;
 
-        // 首次判定直接按暗阈值二分，避免启动瞬间先白一下再翻黑
+        // 首次判定直接按暗阈值二分，避免启动瞬间先显示白字再转为黑字。
         var wasWhite = _appliedGray >= 0 ? _appliedGray >= 0.5 : lum <= ToWhite;
         double level;
         if (wasWhite)
@@ -1191,8 +1191,8 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 只有材质会随亮度变（Adaptive Full）时才需要等新玻璃帧上屏，
-        // 材质固定的档（默认 Adaptive / Transparent 等）等不到任何画面变化，直接落地。
+        // 仅当材质会随亮度变化（Adaptive Full）时才需等待新玻璃帧上屏；
+        // 材质固定的档位（默认 Adaptive / Transparent 等）无画面变化，直接落地。
         if (_backdrop == null || !_settings.ActiveAdaptiveBackground)
         {
             ApplyForegroundLevel(level);
@@ -1202,12 +1202,12 @@ public sealed class LiquidGlassSurface : Control
         if (Math.Abs(_pendingGray - level) > 0.001)
         {
             _pendingGray = level;
-            _pendingAckVersion = 0;     // ForwardToBackdrop 提交后填真实版本号
+            _pendingAckVersion = 0;     // ForwardToBackdrop 提交后填入真实版本号
             _pendingSince = DateTime.UtcNow;
         }
     }
 
-    /// <summary>把文字真正翻到某一档（写宿主前景色 + 记录档位，SyncTextForeground 随之重刷）。</summary>
+    /// <summary>将文字切换至指定档位（写入宿主前景色并记录档位，由 SyncTextForeground 重刷）。</summary>
     private void ApplyForegroundLevel(double level)
     {
         _pendingGray = -1;
@@ -1224,11 +1224,11 @@ public sealed class LiquidGlassSurface : Control
 
             _appliedGray = level;
             LogAdaptive(level);
-            // 先直接刷看得见的文本（快路径，不等宿主重绑样式），再写宿主设置：
-            // 宿主的 CustomForegroundColor 是把 TextFillColor*Brush 这套资源整体换色，
-            // 天气图标（PathIcon）、课表里的分隔线（Border 背景）、「距上课还剩…秒」这些
-            // 不是 TextBlock 的元素只有走这套资源才会跟着反色——只刷 TextBlock 会把它们漏掉。
-            // 遮罩里的字用的是 TextOnAccentFillColorPrimaryBrush，不在这套资源里，不会被牵连。
+            // 先直接刷新可见文本（快路径，不等待宿主重绑样式），再写入宿主设置：
+            // 宿主的 CustomForegroundColor 整体替换 TextFillColor*Brush 资源，
+            // 天气图标（PathIcon）、课表分隔线（Border 背景）、「距上课还剩…秒」等
+            // 非 TextBlock 元素只有通过该资源才会一并反色，仅刷新 TextBlock 会遗漏这些元素。
+            // 遮罩内文字使用 TextOnAccentFillColorPrimaryBrush，不在此资源范围内，不受影响。
             SyncTextForeground();
 
             var v = (byte)Math.Round(level * 255);
@@ -1237,13 +1237,13 @@ public sealed class LiquidGlassSurface : Control
         }
         catch
         {
-            // 宿主设置拿不到就算了，不影响玻璃本身
+            // 宿主设置不可用时忽略，不影响玻璃渲染
         }
     }
 
     /// <summary>
-    /// 挂起的文字反色：等带新参数的玻璃帧真正上屏后再落地。
-    /// 超时 50ms（≈3 帧）兜底：循环真卡住时也不能让文字永远不变。
+    /// 挂起的文字反色：待携带新参数的玻璃帧确实上屏后再落地。
+    /// 超时 50ms（约 3 帧）兜底：帧循环阻塞时不得使文字长期保持不变。
     /// </summary>
     private void ApplyPendingForegroundIfPresented()
     {
@@ -1270,10 +1270,10 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 让主界面里颜色写死的文本跟随当前前景色。只处理灰阶颜色，
+    /// 使主界面中颜色写死的文本跟随当前前景色，仅处理灰阶颜色。
     /// 彩色文字（倒计时绿字、标签白字）保持原样。
     /// </summary>
-    /// <summary>布局发生变化（宽度变化、文本重建）时，下一个 tick 必须重扫文本并补色。</summary>
+    /// <summary>布局变化（宽度变化、文本重建）时，下一 tick 必须重扫文本并补色。</summary>
     private void OnLayoutUpdatedText(object? sender, EventArgs e)
     {
         if (_syncingText)
@@ -1303,10 +1303,10 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var now = DateTime.UtcNow;
-        // 档位切换（黑↔白）必须立刻跟：之前统一 2 秒节流，背景明暗一跳，
-        // 玻璃画面当帧就换了，文字却要等到下一次节流点，最多滞后 2 秒。
-        // 布局一变（宽度变化、文本重建）也要立刻补一次：新建的 TextBlock 带的是宿主默认画刷，
-        // 等 1 秒兜底就会看到「宽度一变文本闪一下白色」。
+        // 档位切换（黑↔白）必须立即跟随：此前统一 2 秒节流，背景明暗突变时
+        // 玻璃画面当帧已切换，文字需等至下一次节流点，最多滞后 2 秒。
+        // 布局变化（宽度变化、文本重建）同样需要立即补色一次：新建 TextBlock 携带宿主默认画刷，
+        // 若等待 1 秒兜底，将出现「宽度变化时文本短暂显示为白色」。
         var grayChanged = Math.Abs(_appliedGray - _lastTextSyncGray) > 0.001;
         var layoutDirty = _layoutTextDirty;
         _layoutTextDirty = false;
@@ -1333,7 +1333,7 @@ public sealed class LiquidGlassSurface : Control
         var adaptiveTarget = wantWhite ? Colors.White : Colors.Black;
         var adaptiveLum = wantWhite ? 1.0 : 0.0;
 
-        // 遮罩铺开时，压在主题色上的字要用对比色，和遮罩里的「即将上课/上课」一致
+        // 遮罩铺开时，压在主题色上的文字需使用对比色，与遮罩内的「即将上课/上课」一致。
         var maskRect = _maskRect;
         var hasMask = maskRect.Width > 1 && maskRect.Height > 1;
 
@@ -1369,8 +1369,8 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 容差不能放大：0.35 会把 CI 的次级文字（约 0.65 的灰）判成「已经够白了」而不改，
-                // 深色壁纸下那行就一直是深灰压深灰（实测「距离中考还有 554天」那行看不见）。
+                // 容差不可放大：0.35 会将 CI 的次级文字（约 0.65 灰）判定为「已足够白」而不修改，
+                // 深色壁纸下该行将持续为深灰压深灰（实测「距离中考还有 554天」一行不可见）。
                 // 只要不是纯黑/纯白，就按档位压到端点，保证可读。
                 var onMask = false;
                 if (hasMask)
@@ -1379,8 +1379,8 @@ public sealed class LiquidGlassSurface : Control
                     if (tm != null)
                     {
                         var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
-                        // 用相交而不是中心点：遮罩下沿那道半透明斜切扫过第二行时，
-                        // 只要有一块面积压在蓝色上，这一行也要翻成对比色，否则就是黑字压蓝。
+                        // 采用相交判定而非中心点：遮罩下沿的半透明斜切扫过第二行时，
+                        // 只要有面积压在蓝色上，该行也需切为对比色，否则将出现黑字压蓝。
                         onMask = r.Intersects(maskRect);
                     }
                 }
@@ -1390,9 +1390,9 @@ public sealed class LiquidGlassSurface : Control
 
                 var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
 
-                // 抓「闪白」：档位要黑字，这块文本却是白的 —— 说明它刚被宿主重建、
-                // 换回了默认画刷，我们这一帧才补回来，中间那几帧肉眼就是闪一下白。
-                // 只记是谁，不改行为；用户报的这个 bug 不是每次都能复现，靠这条日志抓现行。
+                // 捕获「闪白」：档位要求黑字而该文本为白色，说明其刚被宿主重建、
+                // 已还原为默认画刷，至本帧才补回，中间数帧在视觉上即表现为闪白。
+                // 仅记录来源，不改变行为；该问题无法稳定复现，依赖此日志捕获现场。
                 if (!wantWhite && !onMask && lum > 0.85 && c.A >= 200)
                 {
                     LogWhiteFlash(tb);
@@ -1403,9 +1403,9 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 彩色胶囊上的白字不能跟着背景亮度走：「明天」「生信语体化道英数」这些是画在
-                // 自己的色块上的，色块颜色跟玻璃外面的明暗没关系。硬改成黑字就变成
-                // 「黑字压蓝绿胶囊」（用户实测截图），所以祖先链上有饱和背景色就直接跳过。
+                // 彩色胶囊上的白字不可跟随背景亮度：「明天」「生信语体化道英数」等绘制于
+                // 自身色块之上，色块颜色与玻璃外部明暗无关。强制改为黑字将形成
+                // 「黑字压蓝绿胶囊」（实测截图），因此祖先链存在饱和背景色时直接跳过。
                 if (HasChromaticSurface(tb))
                 {
                     LogTextSkip(tb, "彩色底");
@@ -1413,7 +1413,7 @@ public sealed class LiquidGlassSurface : Control
                 }
 
                 RememberText(tb, tb.Foreground);
-                // alpha 也拉满：半透明的次级文字压在深色背景上同样看不见
+                // alpha 一并拉满：半透明次级文字压在深色背景上同样不可见。
                 tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
                 repainted++;
             }
@@ -1431,7 +1431,7 @@ public sealed class LiquidGlassSurface : Control
 
     private DateTime _lastWhiteFlashLog;
 
-    /// <summary>档位要黑字却遇到白字时记一条（限频 500ms），用于定位「宽度变化时闪白」到底是哪块文本。</summary>
+    /// <summary>档位要求黑字却遇到白字时记录一条（限频 500ms），用于定位「宽度变化时闪白」的具体文本。</summary>
     private void LogWhiteFlash(TextBlock tb)
     {
         var now = DateTime.UtcNow;
@@ -1454,8 +1454,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 主题色上应该用的对比色（遮罩里的「即将上课」「上课」就是这个颜色）。
-    /// 取宿主的 <c>TextOnAccentFillColorPrimaryBrush</c>，与遮罩内文字完全一致；取不到就退回白。
+    /// 主题色上应使用的对比色（遮罩内「即将上课」「上课」即为此色）。
+    /// 取宿主的 <c>TextOnAccentFillColorPrimaryBrush</c>，与遮罩内文字完全一致；不可取得时退回白色。
     /// </summary>
     private Color AccentContrastColor()
     {
@@ -1477,8 +1477,8 @@ public sealed class LiquidGlassSurface : Control
     private static bool IsLightColor(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0 >= 0.5;
 
     /// <summary>
-    /// 文本是否画在主题色遮罩里（波纹的斜切遮罩 / 遮罩根 Border 之内）。
-    /// 这些字的颜色由宿主按 <c>TextOnAccentFillColorPrimaryBrush</c> 决定，插件不能改。
+    /// 文本是否绘制于主题色遮罩内（波纹的斜切遮罩 / 遮罩根 Border 之内）。
+    /// 这些文字的颜色由宿主按 <c>TextOnAccentFillColorPrimaryBrush</c> 决定，插件不得修改。
     /// </summary>
     private static bool IsInsideAccentMask(Visual? node)
     {
@@ -1493,9 +1493,9 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 文本是否压在「自己画的彩色表面」上（胶囊、标签、高亮块）。
-    /// 这类色块不随窗外明暗变化，色块上的字也就不该被自适应前景色改写。
-    /// 只看最近 12 层祖先，避免一路走到窗口根把整屏壁纸当成背景色。
+    /// 文本是否位于「自行绘制的彩色表面」上（胶囊、标签、高亮块）。
+    /// 此类色块不随窗外明暗变化，其上的文字同样不应被自适应前景色改写。
+    /// 仅检查最近 12 层祖先，避免一直追溯至窗口根，将整屏壁纸误判为背景色。
     /// </summary>
     private static bool HasChromaticSurface(TextBlock tb)
     {
@@ -1529,7 +1529,7 @@ public sealed class LiquidGlassSurface : Control
 
     private readonly HashSet<string> _textSkipLogged = new();
 
-    /// <summary>诊断用：记下哪些文字块没被跟色、为什么（同一个文本只记一次）。</summary>
+    /// <summary>诊断用：记录未跟色的文本块及其原因（同一文本仅记录一次）。</summary>
     private void LogTextSkip(TextBlock tb, string reason)
     {
         if (Environment.GetEnvironmentVariable("LG_DIAG") != "1" || _textSkipLogged.Count >= 60) return;
@@ -1544,8 +1544,8 @@ public sealed class LiquidGlassSurface : Control
 
     private void RememberText(TextBlock tb, IBrush? original)
     {
-        // 宿主每次重建岛的内容都会换一批 TextBlock：不清理死引用的话，列表只增不减，
-        // 还连带把每个旧 TextBlock 的原画刷（强引用）一直留在内存里。
+        // 宿主每次重建岛屿内容都会替换一批 TextBlock：若不清理失效引用，列表将只增不减，
+        // 并连带将每个旧 TextBlock 的原画刷（强引用）长期保留在内存中。
         if (_patchedText.Count > 128)
         {
             _patchedText.RemoveAll(e => !e.Target.TryGetTarget(out _));
@@ -1562,7 +1562,7 @@ public sealed class LiquidGlassSurface : Control
         _patchedText.Add((new WeakReference<TextBlock>(tb), original));
     }
 
-    /// <summary>关闭自适应时把改过的文字颜色放回去。</summary>
+    /// <summary>关闭自适应时将修改过的文字颜色还原。</summary>
     private void RestorePatchedText()
     {
         if (_patchedText.Count == 0)
@@ -1584,7 +1584,7 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _lastAdaptiveLog;
     private double _lastAdaptiveLevel = -1;
 
-    /// <summary>前景色判定变化时记一条，便于定位“背景很暗但文字没反白”。</summary>
+    /// <summary>前景色判定发生变化时记录一条，便于定位「背景很暗但文字未反白」。</summary>
     private void LogAdaptive(double level)
     {
         var now = DateTime.UtcNow;
@@ -1599,10 +1599,10 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 全自适应：亮度先映射成上游那条 <c>l = sign(x)·x²</c> 曲线（x = 2·luminance − 1），
-    /// 再分别算出 brightness / contrast / blur：越亮越白越糊（blur 8→16dp、contrast 1→0），
-    /// 越暗越暗越清（brightness 0.1→−0.2、blur 8→2dp）。saturation 固定 1.5。
-    /// 只在量化后真的变了才置脏重烘焙，避免每帧白烧 GPU。
+    /// 全自适应：亮度先映射为上游的 <c>l = sign(x)·x²</c> 曲线（x = 2·luminance − 1），
+    /// 再分别计算 brightness / contrast / blur：背景越亮，表面越白、模糊越强（blur 8→16dp、contrast 1→0）；
+    /// 背景越暗，表面越暗、画面越清晰（brightness 0.1→−0.2、blur 8→2dp）。saturation 固定为 1.5。
+    /// 仅在量化结果确实变化时置脏并重新烘焙，避免每帧无谓消耗 GPU。
     /// </summary>
     private void StepAdaptiveBackground(double dt)
     {
@@ -1631,7 +1631,7 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 亮度本身已在 StepAdaptiveForeground 里做过 0.3s 平滑，这里只做量化限流。
+        // 亮度本身已在 StepAdaptiveForeground 中完成 0.3s 平滑，此处仅做量化限流。
         var brightness = Math.Round(targetBrightness * 100) / 100;
         var contrast = Math.Round(targetContrast * 100) / 100;
         var blur = Math.Round(targetBlur * 4) / 4;
@@ -1653,15 +1653,15 @@ public sealed class LiquidGlassSurface : Control
     private static double Lerp(double a, double b, double t) => a + (b - a) * t;
 
 
-    // DirectComposition 路径（LG_RENDER=dcomp）：玻璃画在独立的分层窗口里，
+    // DirectComposition 路径：玻璃绘制于独立的分层窗口，
     // 本控件只负责量矩形与转发参数，不再烘焙、不再回读。
     private BackdropWindow? _backdrop;
     private bool _backdropTried;
 
-    /// <summary>上一次 DComp 启动失败的原因；设置页把它显示出来，免得用户以为自己在跑 2.0。</summary>
+    /// <summary>最近一次 DComp 启动失败的原因；设置页将显示该信息，避免误认为正在运行 2.0。</summary>
     public static string? LastCompositionError { get; private set; }
 
-    /// <summary>是否走 DirectComposition。2.0 默认开启；LG_RENDER=legacy 或设置页关掉才回落旧路径。</summary>
+    /// <summary>是否启用 DirectComposition。2.0 默认开启；设置页关闭或环境变量指定时方可不启用。</summary>
     private bool CompositionEnabled()
     {
         var env = Environment.GetEnvironmentVariable("LG_RENDER");
@@ -1693,13 +1693,13 @@ public sealed class LiquidGlassSurface : Control
             if (BackdropWindow.TryStart(hwnd, out var window, out var error) && window != null)
             {
                 _backdrop = window;
-                // DComp 路径不吃 _frame（那是旧抓屏烘焙路径的东西），亮度必须来自交换链的
-                // 8×8 降采样回读，否则自适应前景/背景永远停在 0.5、文字根本不反色。
+                // DComp 路径不读取 _frame（该字段属旧抓屏烘焙路径），亮度必须取自交换链的
+                // 8×8 降采样回读；否则自适应前景与背景将始终停留在 0.5，文字不会反色。
                 _backdrop.Luminance += v =>
                 {
                     _luminanceTarget = (float)v;
                 };
-                // 上屏回执一到就把挂起的文字反色丢回 UI 线程，不再等下一个 16ms tick
+                // 上屏回执到达后即将挂起的文字反色投递回 UI 线程，不再等待下一个 16ms tick。
                 _backdrop.Presented += v =>
                 {
                     if (_pendingGray >= 0 && _pendingAckVersion > 0 && v >= _pendingAckVersion)
@@ -1718,17 +1718,17 @@ public sealed class LiquidGlassSurface : Control
         }
         catch (Exception ex)
         {
-            // 典型：cipx 里漏了 Vortice.*.dll，JIT 到这里才抛 FileNotFoundException。
-            // 必须吞掉并回落，否则整个控件的挂载流程会中断，玻璃直接不出现。
+            // 典型情形：cipx 中缺少 Vortice.*.dll，JIT 执行至此才抛出 FileNotFoundException。
+            // 必须捕获并处理，否则控件挂载流程将中断，玻璃完全不显示。
             LastCompositionError = ex.GetType().Name + " " + ex.Message;
             Diagnostics.Log("[DComp] 初始化异常，回落旧路径：" + ex.GetType().Name + " " + ex.Message);
         }
     }
 
     /// <summary>
-    /// 把当前玻璃矩形与材质参数交给 DComp 窗口。坐标是物理像素——
-    /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds），
-    /// 不能用 PointToScreen，它的缩放链在岛窗口上是错的。
+    /// 将当前玻璃矩形与材质参数提交至 DComp 窗口。坐标为物理像素，
+    /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds）；
+    /// 不可使用 PointToScreen，其缩放链在岛屿窗口上不正确。
     /// </summary>
     private int ForwardToBackdrop(List<GlassRect> rects)
     {
@@ -1741,16 +1741,16 @@ public sealed class LiquidGlassSurface : Control
 
             var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
             var style = BuildStyle();
-            // 弹簧会把玻璃拉出布局边界（过冲）最多一两成，投影也本来就该露在形状外面。
-            // 交换链/窗口按 32 DIP 外扩，多的区域清成全透明，不然过冲的那一截会被裁掉。
+            // 弹簧会将玻璃拉出布局边界（过冲）至多一两成，投影本应露出形状之外。
+            // 交换链与窗口按 32 DIP 外扩，多余区域清为全透明，否则过冲部分将被裁切。
             var margin = (int)Math.Ceiling(SpringMarginDip * scale);
             var pxI = new System.Drawing.Rectangle(
                 (int)Math.Round(px.X) - margin, (int)Math.Round(px.Y) - margin,
                 (int)Math.Round(px.Width) + margin * 2, (int)Math.Round(px.Height) + margin * 2);
 
-            // 控件本身比玻璃带大：上游给玻璃留了 32 DIP 的投影边距，
-            // 真正要画的只是每条玻璃带（rects 的坐标是控件局部、DIP）。
-            // 仅供 E2E 诊断：把行透明度强制成某个值，用来把「折射后的画面」从 50% 混叠里摘出来
+            // 控件本身大于玻璃带：上游为玻璃预留 32 DIP 的投影边距，
+            // 实际需绘制的仅为每条玻璃带（rects 坐标为控件局部坐标，单位 DIP）。
+            // 仅供 E2E 诊断：将行透明度强制为指定值，以便从 50% 混叠中分离「折射后的画面」。
             var forceAlpha = float.TryParse(Environment.GetEnvironmentVariable("LG_FORCE_ALPHA"), out var fa)
                 ? Math.Clamp(fa, 0f, 1f)
                 : (float?)null;
@@ -1758,7 +1758,7 @@ public sealed class LiquidGlassSurface : Control
             foreach (var r in rects)
             {
                 if (r.Width < 2 || r.Height < 2) continue;
-                // 玻璃带坐标跟着窗口外扩同样的量，保持与控件本地的相对位置
+                // 玻璃带坐标随窗口外扩相同数值，以保持与控件本地的相对位置。
                 bands.Add(new GlassLayer(
                     new System.Drawing.Rectangle(
                         (int)Math.Round(r.X * scale) + margin, (int)Math.Round(r.Y * scale) + margin,
@@ -1842,7 +1842,7 @@ public sealed class LiquidGlassSurface : Control
 
     private GlassStyle BuildStyle()
     {
-        // 预设优先：选了 transparent / surface / adaptive 时，用户填的数值不参与计算
+        // 预设优先：选择 transparent / surface / adaptive 时，用户填写的数值不参与计算。
         _style.RefractionHeight = _settings.ActiveRefractionHeight;
         _style.RefractionAmount = _settings.ActiveRefractionAmount;
         _style.BlurRadius = _settings.ActiveBlurRadius;
@@ -1930,7 +1930,7 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>插件退出时把宿主的文字颜色设置还原，别把用户的配置改掉。</summary>
+    /// <summary>插件卸载时还原宿主的文字颜色设置，避免修改用户配置。</summary>
     private void RestoreForeground()
     {
         if (!_foregroundSaved)

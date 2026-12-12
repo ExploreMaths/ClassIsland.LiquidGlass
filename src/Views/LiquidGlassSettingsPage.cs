@@ -68,7 +68,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE81E", presetBox);
         panel.Children.Add(presetRow);
 
-        // 透镜系预设（Transparent / Adaptive）专属：折射为总开关；折射开启后出现
+        // 透镜类预设（Transparent / Adaptive）专属：折射为总开关；折射开启后显示
         // 「边缘反射」（深度分量依附于折射位移）与「边缘彩色」（色散采样折射位移）。
         var edgeRefractionRow = ToggleRow("边缘折射",
             "玻璃边缘的光线弯折（背景在边缘向内偏移）。关闭后边缘完全直通。仅 Transparent / Adaptive 预设生效。",
@@ -111,7 +111,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             SyncPresetUi();
         };
 
-        // 「边缘折射/反射」开关变化时联动「边缘彩色」的可见性（预设变化走上面的 SelectionChanged）
+        // 「边缘折射/反射」开关变化时联动「边缘彩色」的可见性（预设变化由上方 SelectionChanged 处理）。
         _settings.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(GlassSettings.EdgeReflection) or nameof(GlassSettings.EdgeRefraction))
@@ -421,7 +421,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return combo;
     }
 
-    /// <summary>滑块 + 右侧数值，宽度固定成官方那种紧凑尺寸。</summary>
+    /// <summary>滑块与右侧数值，宽度固定为官方紧凑尺寸。</summary>
     private static Control SliderRow(double min, double max, double step, Action<double> set, double value)
     {
         var valueText = new TextBlock

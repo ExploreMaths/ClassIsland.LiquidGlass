@@ -33,7 +33,7 @@ public static class GlassPresets
     public const string AdaptiveFull = "adaptivefull";
     public const string Custom = "custom";
 
-    // 全透明主体 + 上游 Magnifier 式彩色边缘：无模糊、无表面着色、无内阴影，
+    // 全透明主体与上游 Magnifier 式彩色边缘：不含模糊、表面着色与内阴影，
     // 只留透镜与边缘色散（depthEffect + chromaticAberration）。
     public static readonly GlassPresetValues TransparentValues = new(
         RefractionHeight: 12,
@@ -86,7 +86,7 @@ public static class GlassPresets
         AdaptiveBackground: true);
 
     /// <summary>产品默认档：材质同 Transparent（桌面原样透过），只把文字颜色交给背景亮度。
-    /// 与 README 里的截图一致——岛内保持桌面本身的明暗与纹理，不额外提亮、不加白膜。
+    /// 与 README 截图一致：岛屿内保持桌面本身的明暗与纹理，不额外提亮、不叠加白色。
     /// 上游 AdaptiveLuminanceGlassContent 那一档（材质也随亮度）对应下面的 AdaptiveFullValues。</summary>
     public static readonly GlassPresetValues AdaptiveValues = TransparentValues with
     {

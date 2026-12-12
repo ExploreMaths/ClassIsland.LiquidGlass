@@ -8,13 +8,13 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 /// <summary>
 /// DXGI Desktop Duplication 抓屏源。
 /// <para>
-/// 与旧路径（Magnification API）的区别：拿到的是一张屏幕大小的 GPU 纹理，
-/// 不经过 CPU，可以直接在着色器里采样。代价是必须先解决「抓到自己」的问题——
+/// 与旧路径（Magnification API）的区别：取得的是屏幕大小的 GPU 纹理，
+/// 不经过 CPU，可直接在着色器中采样。代价是必须首先解决「抓取到自身」的问题：
 /// 玻璃窗口用 <c>WDA_EXCLUDEFROMCAPTURE</c> 排除后，DD 里该区域是「背后的真实内容」而不是黑块
 /// （tools/dcomp-probe 在真实 GPU 与 WARP 上都验证过）。
 /// </para>
 /// <para>
-/// 踩坑记录：<c>AcquireNextFrame</c> 拿到的纹理必须在拷贝完成**之后**才能 <c>ReleaseFrame</c>，
+/// 问题记录：<c>AcquireNextFrame</c> 取得的纹理必须在拷贝完成**之后**才能 <c>ReleaseFrame</c>，
 /// 提前释放会导致后续读到整屏零帧。
 /// </para>
 /// </summary>
@@ -52,8 +52,8 @@ internal sealed class DesktopDuplicationCapture : IDisposable
             new[] { FeatureLevel.Level_11_0 }, out device, out context);
         if (result.Failure)
         {
-            // runner 上是 Microsoft Basic Render Driver，硬件档拿不到时退回 WARP
-            // （WARP 上 DComp 与 DD 都能跑，只是慢，CI 验证用得上）。
+            // runner 使用 Microsoft Basic Render Driver；硬件设备不可用时退回 WARP。
+            // （WARP 上 DComp 与 DD 均可运行，仅速度较慢，可用于 CI 验证）。
             result = D3D11.D3D11CreateDevice(null, DriverType.Warp, DeviceCreationFlags.BgraSupport,
                 new[] { FeatureLevel.Level_11_0 }, out device, out context);
             if (result.Failure)
@@ -67,7 +67,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
         {
             var factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
 
-            // 不写死 adapter0/output0：多显示器时取覆盖虚拟桌面左上角、面积最大的那个输出。
+            // 不固定使用 adapter0/output0：多显示器时选取覆盖虚拟桌面左上角且面积最大的输出。
             IDXGIOutputDuplication? best = null;
             var bestArea = -1;
             var bestRect = Rectangle.Empty;
@@ -131,7 +131,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     /// <summary>桌面复制是否可用（不可用时帧循环应额外让出 CPU）。</summary>
     public bool Available => _duplication != null;
 
-    /// <summary>外部（帧循环）触发的重建入口：锁屏/UAC/改分辨率掉线后由它拉回来。</summary>
+    /// <summary>外部（帧循环）触发的重建入口：锁屏、UAC、分辨率变更导致掉线后由其恢复。</summary>
     public void Rebuild() => Recreate();
 
     public bool TryAcquire(out ID3D11Texture2D? texture, out OutduplFrameInfo info, int timeoutMs = 0)
@@ -140,8 +140,8 @@ internal sealed class DesktopDuplicationCapture : IDisposable
         info = default;
         if (_duplication == null)
         {
-            // 重建失败后曾经直接返回、再也不尝试，桌面复制就永久死了。
-            // 现在每隔 1 秒试一次，锁屏结束/分辨率改回来之后能自己恢复。
+            // 此前重建失败后直接返回且不再尝试，桌面复制即永久失效。
+            // 现每隔 1 秒重试一次，锁屏结束或分辨率恢复后可自行恢复。
             if ((DateTime.UtcNow - _lastRebuildAttempt).TotalSeconds >= 1)
             {
                 _lastRebuildAttempt = DateTime.UtcNow;
@@ -156,7 +156,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
             var result = _duplication.AcquireNextFrame((uint)Math.Max(0, timeoutMs), out info, out var resource);
             if (result.Failure || resource == null)
             {
-                // WAIT_TIMEOUT 是常态（桌面没变化），不是错误
+                // WAIT_TIMEOUT 属正常情况（桌面未变化），并非错误。
                 return false;
             }
 
@@ -166,7 +166,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
         }
         catch (Exception ex)
         {
-            // DXGI_ERROR_ACCESS_LOST：分辨率/会话切换，重建 duplication
+            // DXGI_ERROR_ACCESS_LOST：分辨率或会话切换，重建 duplication。
             if (ex.Message.Contains("887A0001", StringComparison.OrdinalIgnoreCase) || _accessLostCount == 0)
             {
                 _accessLostCount++;
@@ -177,7 +177,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
         }
     }
 
-    /// <summary>必须与 <see cref="TryAcquire"/> 成对调用，且在用完纹理之后。</summary>
+    /// <summary>必须与 <see cref="TryAcquire"/> 成对调用，且在使用完纹理之后。</summary>
     public void Release()
     {
         try { _duplication?.ReleaseFrame(); } catch { }

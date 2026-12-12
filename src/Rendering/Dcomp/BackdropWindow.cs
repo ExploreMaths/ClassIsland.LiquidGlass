@@ -13,7 +13,7 @@ using Vortice.Mathematics;
 namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 
 /// <summary>
-/// 玻璃参数，长度单位已换算成物理像素（Opacity 一类仍是 0~1 系数）。
+/// 玻璃参数，长度单位已换算为物理像素（Opacity 等仍为 0~1 系数）。
 /// </summary>
 internal readonly record struct BackdropStyle(
     double CornerRadius,
@@ -32,19 +32,19 @@ internal readonly record struct BackdropStyle(
     double ShadowRadius,
     HighlightStyle HighlightStyle);
 
-/// <summary>一条玻璃带：控件局部坐标换算到窗口像素后的矩形 + 圆角半径。</summary>
+/// <summary>一条玻璃带：控件局部坐标换算至窗口像素后的矩形与圆角半径。</summary>
 internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, double Opacity = 1.0);
 
 /// <summary>
-/// DirectComposition 版液态玻璃：独立的分层窗口，内容由 D3D11 直接交给合成器。
+/// DirectComposition 版液态玻璃：独立分层窗口，内容由 D3D11 直接提交至合成器。
 /// <para>
-/// 与旧路径的根本差别：旧路径是「抓屏 → CPU 烘焙 → 回读 → Avalonia 软件合成」四次搬运，
-/// 这里只有「DD 抓屏（GPU 纹理）→ 着色器采样 → Present」，中间不回 CPU，也不经过 Avalonia。
+/// 与旧路径的本质差别：旧路径依次执行「抓屏 → CPU 烘焙 → 回读 → Avalonia 软件合成」四次数据传递，
+/// 此处仅执行「DD 抓屏（GPU 纹理）→ 着色器采样 → Present」，中间不回流 CPU，也不经过 Avalonia。
 /// </para>
 /// <para>
-/// 窗口用 <c>WS_EX_NOREDIRECTIONBITMAP</c>（没有重定向表面），并以
-/// <c>WDA_EXCLUDEFROMCAPTURE</c> 从屏幕捕获里排除自己，避免 DD 抓到自己形成递归。
-/// 该排除在 DD 里是「洞」而不是黑块，已由 tools/dcomp-probe 在真实 GPU 与 WARP 上验证。
+/// 窗口使用 <c>WS_EX_NOREDIRECTIONBITMAP</c>（无重定向表面），并以
+/// <c>WDA_EXCLUDEFROMCAPTURE</c> 从屏幕捕获中排除自身，避免 DD 抓取自身形成递归。
+/// 该排除在 DD 中表现为「洞」而非黑块，已在真实 GPU 与 WARP 上通过 tools/dcomp-probe 验证。
 /// </para>
 /// </summary>
 internal sealed class BackdropWindow : IDisposable
@@ -228,25 +228,25 @@ internal sealed class BackdropWindow : IDisposable
     private bool _dirty = true;
     private volatile bool _stop;
 
-    // 参数版本 / 已上屏版本：Update 每次改参数就自增，Present 成功后把「这一帧用的版本」
-    // 回写到 PresentedVersion，UI 线程据此把文字反色卡在同一帧上屏（严格同帧）。
+    // 参数版本与已上屏版本：Update 每次修改参数即自增；Present 成功后将「本帧所用版本」
+    // 回写至 PresentedVersion，UI 线程据此将文字反色与同一帧上屏对齐（严格同帧）。
     private int _paramVersion;
 
-    // 诊断：几何/参数变了多少次、真正画了多少次、上屏多少次。
-    // 「玻璃长度不变」的现场只能靠这三个数分辨是没重画还是画了没上屏。
+    // 诊断：几何/参数变化次数、实际绘制次数与上屏次数。
+    // 「玻璃长度不变」的现场只能依靠这三个数值区分是未重画，还是已绘制但未上屏。
     private int _statDirty;
     private int _statDraw;
     private int _statPresent;
     private readonly Stopwatch _statClock = Stopwatch.StartNew();
     private volatile int _presentedVersion;
 
-    // 截图保持：跑满 LG_DCOMP_HOLD 秒后解除捕获排除并冻结画面。
-    // 冻结是为了让系统截图能同时看到「玻璃 + 岛自己的文字」——
-    // 不冻结的话，解除排除的瞬间 DD 就会把岛抓进玻璃，出现重影。
+    // 截图保持：持续 LG_DCOMP_HOLD 秒后解除捕获排除并冻结画面。
+    // 冻结是为使系统截图能同时包含「玻璃与岛屿自身文字」；
+    // 若不冻结，解除排除的瞬间 DD 会将岛屿抓入玻璃，产生重影。
     private readonly double _holdSeconds = ParseHoldSeconds();
     private volatile bool _hold;
-    // 截图保持的另一种形态：解除排除后只冻结「背景纹理」，几何/文字照常合成。
-    // 这样长录像里岛的宽窄变化、文字都能实时跟，不会出现冻住的玻璃比岛宽/窄。
+    // 截图保持的另一种形态：解除排除后仅冻结背景纹理，几何与文字照常合成。
+    // 如此长录像中岛屿宽度变化与文字均可实时跟随，不会出现冻结的玻璃宽于或窄于岛屿。
     private readonly bool _holdLiveRequested = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD_LIVE") == "1";
     private bool _holdLive;
     private ID3D11Texture2D? _frozenScreen;
@@ -286,7 +286,7 @@ internal sealed class BackdropWindow : IDisposable
         _thread.Start();
     }
 
-    /// <summary>创建窗口与设备。任何一步失败都返回 false，由调用方回落到旧的 Magnification 路径。</summary>
+    /// <summary>创建窗口与设备。任一步骤失败均返回 false，由调用方记录原因并停止绘制。</summary>
     public static bool TryStart(IntPtr below, out BackdropWindow? window, out string error)
     {
         window = null;
@@ -333,16 +333,16 @@ internal sealed class BackdropWindow : IDisposable
 
             if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1")
             {
-                // 仅用于 CI 截图验证：不排除自己，玻璃才会出现在截图里。
-                // 代价是 DD 会抓到自己形成回授，静态画面下会略微糊，不能用于正式使用。
+                // 仅用于 CI 截图验证：不排除自身，玻璃才会出现在截图中。
+                // 代价为 DD 会抓取自身形成回授，静态画面下略微模糊，不可用于正式使用。
                 Diagnostics.Log("[DComp] 已关闭捕获排除（仅调试用）");
             }
             else
             {
                 SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-                // 宿主窗口也必须排除：岛本身是透明的，只画文字；不排除的话 DD 会抓到
-                // 这些文字，玻璃再把它们模糊一遍贴在自己身上，形成「重影文字」。
-                // 旧路径由 MagnificationBackdropSource 负责，DComp 路径没有那个源，得自己做。
+                // 宿主窗口同样必须排除：岛屿本身透明，仅绘制文字；若不排除，DD 会抓取
+                // 这些文字，玻璃再将其模糊一遍贴回自身，形成「重影文字」。
+                // 该工作此前由 MagnificationBackdropSource 负责；该源已移除，DComp 路径需自行处理。
                 if (Environment.GetEnvironmentVariable("LG_NO_EXCLUDE") != "1")
                 {
                     GetWindowRect(below, out var hostNative);
@@ -385,8 +385,8 @@ internal sealed class BackdropWindow : IDisposable
             });
 
             Diagnostics.Log("[DComp] 步骤：常量缓冲");
-            // 常量缓冲必须是 Dynamic + Write：每帧用 Map(WriteDiscard) 更新，
-            // Default 用途的缓冲不可 Map，会直接 E_INVALIDARG。
+            // 常量缓冲必须为 Dynamic + Write：每帧以 Map(WriteDiscard) 更新，
+            // Default 用途的缓冲不可 Map，否则直接返回 E_INVALIDARG。
             var cbuffer = device.CreateBuffer(new BufferDescription(
                 (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Dynamic,
                 CpuAccessFlags.Write, ResourceOptionFlags.None, 0));
@@ -418,19 +418,19 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>玻璃区域平均亮度（0~1），自适应预设需要它算模糊与饱和度。</summary>
+    /// <summary>玻璃区域平均亮度（0~1），自适应预设据此计算模糊与饱和度。</summary>
     public event Action<double>? Luminance;
 
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
     /// <summary>已经通过 Present 上屏的参数版本（单调不减）。</summary>
     public int PresentedVersion => _presentedVersion;
 
-    /// <summary>每 Present 一帧就在循环线程上回调一次（参数版本号）。UI 线程据此立刻放行文字反色。</summary>
+    /// <summary>每次 Present 成功后于循环线程回调一次（参数版本号）。UI 线程据此立即放行文字反色。</summary>
     public event Action<int>? Presented;
 
-    /// <summary>提交一次参数，返回本次提交的参数版本号（供 UI 线程做同帧门控）。</summary>
+    /// <summary>提交一次参数并返回本次提交的参数版本号（供 UI 线程执行同帧门控）。</summary>
     /// <summary>
-    /// 内存吃紧时调用：把只用于诊断/录制的缓存扔掉（不碰交换链与半分辨率中间纹理，
+    /// 内存紧张时调用：释放仅用于诊断与录制的缓存（不涉及交换链与半分辨率中间纹理，
     /// 那些是每帧必须的）。返回是否真的释放了东西。
     /// </summary>
     public bool TrimCaches()
@@ -510,7 +510,7 @@ internal sealed class BackdropWindow : IDisposable
         _wake.Set();
     }
 
-    /// <summary>等下一次合成器节拍；签名取自 dcomp.h：DWORD DCompositionWaitForCompositorClock(UINT, const HANDLE*, DWORD)。</summary>
+    /// <summary>等待下一次合成器节拍；签名取自 dcomp.h：DWORD DCompositionWaitForCompositorClock(UINT, const HANDLE*, DWORD)。</summary>
     [DllImport("dcomp.dll", ExactSpelling = true)]
     private static extern uint DCompositionWaitForCompositorClock(uint count, IntPtr handles, uint timeoutInMs);
 
@@ -550,8 +550,8 @@ internal sealed class BackdropWindow : IDisposable
         var loopTick = 0;
         while (!_stop)
         {
-            // 这条线程自己建了窗口却从来不抽消息队列：窗口会被系统判成「无响应」，
-            // 发往它的消息（DWM/输入/会话变更）在队列里越积越多，DWM 也可能因此停更这个窗口。
+            // 该线程自行创建窗口却从不处理消息队列：窗口将被系统判定为「无响应」，
+            // 发往该窗口的消息（DWM、输入、会话变更）在队列中持续累积，DWM 亦可能因此停止更新该窗口。
             // 每轮把队列抽空，代价是几次 PeekMessage。
             PumpMessages();
 
@@ -582,9 +582,9 @@ internal sealed class BackdropWindow : IDisposable
                 var frozen = false;
                 if (_holdLiveRequested)
                 {
-                    // 关键顺序：先在「宿主仍被排除」的状态下抓这一帧当冻住的后景，
-                    // 这时背景里没有岛自己的文字；再解除排除，玻璃才会进截图。
-                    // 顺序反了就会把岛的文字冻进玻璃背景，和真实文字叠成重影。
+                    // 关键顺序：先在「宿主仍被排除」的状态下抓取该帧作为冻结背景，
+                    // 此时背景中不含岛屿自身文字；随后解除排除，玻璃才会进入截图。
+                    // 顺序颠倒会将岛屿文字冻结进玻璃背景，与真实文字叠加形成重影。
                     if (_capture.TryAcquire(out var bgTex, out _, 8) && bgTex != null)
                     {
                         try
@@ -612,8 +612,8 @@ internal sealed class BackdropWindow : IDisposable
                 var released = ReleaseCaptureExclusion();
                 Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
 
-                // 解除排除后单独抓一帧整屏——DD 拿到的是合成后的桌面，
-                // 岛的文字（另一个窗口）和玻璃都会出现在这一帧里，正是用户眼睛看到的画面。
+                // 解除排除后单独抓取一帧整屏：DD 取得的是合成后的桌面，
+                // 岛屿文字（另一窗口）与玻璃均出现在该帧中，即用户实际所见画面。
                 Thread.Sleep(250);
                 if (_capture.TryAcquire(out var holdTex, out _, 8) && holdTex != null)
                 {
@@ -634,8 +634,8 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
-            // 保持阶段不再抓帧、不再提交：屏幕上留着最后一帧玻璃，截图就能拍到「玻璃 + 文字」。
-            // 保持合成的模式除外——它只是不再抓屏，仍然按最新几何上屏。
+            // 保持阶段不再抓帧、不再提交：屏幕上保留最后一帧玻璃，截图即可拍到「玻璃与文字」。
+            // 保持合成模式除外——该模式仅停止抓屏，仍按最新几何上屏。
             if (_hold && !_holdLive) { Thread.Sleep(20); continue; }
 
             Rectangle rect;
@@ -668,16 +668,16 @@ internal sealed class BackdropWindow : IDisposable
 
                 if (_swapChain == null || rect.Width != _swapWidth || rect.Height != _swapHeight)
                 {
-                    // 课前/课后倒计时那类进度条会逐帧改岛宽，如果按真实尺寸建交换链，
-                    // 就是每帧重建交换链 + 6 张纹理（GPU 内存暴涨到把 ClassIsland 顶掉的原因之一）。
-                    // 交换链按 64px 步进取整，尺寸只在跨档时重建，多的区域清成全透明。
+                    // 课前/课后倒计时中的进度条会逐帧改变岛屿宽度；若按真实尺寸创建交换链，
+                    // 则每帧重建交换链与 6 张纹理（GPU 内存暴涨并导致 ClassIsland 被终止的原因之一）。
+                    // 交换链按 64px 步进取整，仅在跨档时重建，多余区域清为全透明。
                     var surf = new Rectangle(rect.X, rect.Y, RoundUpTo(rect.Width, 64), RoundUpTo(rect.Height, 64));
                     if (_swapChain != null)
                     {
-                        // 只涨不缩：倒计时进度条那种「单调变窄」的场景，一旦按真实尺寸重分配，
-                        // 每跨过一个 64px 台阶就重建一次交换链 + 9 张纹理 + 视觉内容（GPU 侧解引用
-                        // 要等 DWM 那一拍才真正释放）。变窄的余量本来就是清成全透明的，留着不花钱。
-                        // 只有需求尺寸掉到当前的一半以下才缩回来，避免长时间占着过大的后缓冲。
+                        // 仅增不减：倒计时进度条属「单调变窄」场景，若按真实尺寸重新分配，
+                        // 每跨过一个 64px 台阶即重建一次交换链、9 张纹理与视觉内容（GPU 侧解引用
+                        // 需等待 DWM 下一拍才真正释放）。变窄的余量本已清为全透明，保留不产生额外开销。
+                        // 仅当需求尺寸降至当前一半以下时才缩回，避免长期占用过大的后缓冲。
                         if (surf.Width < _swapWidth / 2 || surf.Height < _swapHeight / 2)
                         {
                             surf = new Rectangle(rect.X, rect.Y,
@@ -697,8 +697,8 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
-                // 置顶状态必须跟宿主窗口一致：玻璃若单方面 TOPMOST，会一直浮在岛上面，
-                // 结果就是「文字被自己模糊后的副本盖住」。宿主是不是置顶由 ClassIsland 决定。
+                // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
+                // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
                 SyncTopmost();
                 EnsureCaptureExclusion();
 
@@ -717,8 +717,8 @@ internal sealed class BackdropWindow : IDisposable
                 var hStart = probe ? HandleCount() : 0;
                 var gotFrame = false;
                 var presented = false;
-                // 用「阻塞抓帧」代替「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
-                // 不会多压一档轮询间隔；超时只用来让出 CPU，不参与延迟。
+                // 采用「阻塞抓帧」替代「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
+                // 不会额外增加一轮轮询间隔；超时仅用于让出 CPU，不参与延迟计算。
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
                 if (!_holdLive && _capture.TryAcquire(out var tex, out _, 8) && tex != null)
                 {
@@ -732,7 +732,7 @@ internal sealed class BackdropWindow : IDisposable
                             _rawDumped++;
                         }
                         Draw(rect, bands, p);
-                        // 亮度必须在纹理有效期内量（见 SampleLuminance 注释）
+                        // 亮度必须在纹理有效期内测量（见 SampleLuminance 注释）。
                         var lumNow = Environment.TickCount64;
                         if (_settingsAdaptive && lumNow - _lastLumAt >= LumIntervalMs)
                         {
@@ -750,14 +750,14 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var hAcq = probe ? HandleCount() : 0;
-                // 只在出过错时打这一行：以前写成 _loopErrors < 3，正常时恒为 true，
-                // 等于每轮循环（空闲时 100+ 次/秒）都往磁盘追加一行日志——渲染线程直接被打满。
+                // 仅在出现错误时输出该行：此前写作 _loopErrors < 3，正常情况下恒为 true，
+                // 导致每轮循环（空闲时 100 次/秒以上）均向磁盘追加一行日志，渲染线程被占满。
                 if (_loopErrors > 0 && _loopErrors < 3)
                 {
                     Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
                 }
-                // 几何/参数一变就立刻重画上屏，不再等 16ms：宽度变化时玻璃必须和布局同帧，
-                // 之前这道节流会让玻璃最多晚一帧（用户看到的就是「玻璃比岛长一截」）。
+                // 几何或参数一旦变化即重画上屏，不再等待 16ms：宽度变化时玻璃必须与布局同帧，
+                // 此前的节流会使玻璃最多滞后一帧（表现为「玻璃比岛屿宽出一截」）。
                 if (gotFrame || dirty)
                 {
                     // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
@@ -773,13 +773,13 @@ internal sealed class BackdropWindow : IDisposable
                     _statPresent++;
                     _frameCount++;
                     presented = true;
-                    // 这一帧是用 version 号那套参数画的，上屏后 UI 线程才允许把文字翻过来
+                    // 本帧使用 version 对应的参数绘制；上屏后 UI 线程方可切换文字颜色。
                     if (version > _presentedVersion) _presentedVersion = version;
                     Presented?.Invoke(version);
                     if (_record && _recordBgPending) TryRecordGlass(rect);
                     sincePresent.Restart();
 
-                    // [LG-LAT] 桌面变化抵达 → 玻璃帧提交的真实耗时（不含 DWM 合成与扫描输出）
+                    // [LG-LAT] 桌面变化抵达至玻璃帧提交的实际耗时（不含 DWM 合成与扫描输出）。
                     var lat = _latClock.Elapsed.TotalMilliseconds - tAcquire;
                     _latSum += lat;
                     if (lat > _latMax) _latMax = lat;
@@ -807,24 +807,24 @@ internal sealed class BackdropWindow : IDisposable
 
                 var hPre = probe ? HandleCount() : 0;
 
-                // 等合成器节拍，避免空转打满 CPU
+                // 等合成器节拍，避免空转占满 CPU
                 if (_frameLatencyHandle != IntPtr.Zero)
                 {
                     WaitForSingleObject(_frameLatencyHandle, 8);
                 }
 
                 // 显式配速。不能再指望抓帧超时或交换链等待句柄来限流：
-                // 桌面静止时 AcquireNextFrame 会立刻返回，句柄也一直是 signaled，
-                // 结果就是空转上百万次/秒把 CPU 打满（实测 600 轮 0.5ms）。
-                // 没上屏的这一轮至少按 8ms 走；上了屏的也留 4ms（约 250fps 上限）。
+                // 桌面静止时 AcquireNextFrame 会立即返回，句柄始终处于 signaled 状态，
+                // 结果为空转百万次/秒并占满 CPU（实测 600 轮耗时 0.5ms）。
+                // 未上屏的一轮至少按 8ms 执行；已上屏的保留 4ms（约 250fps 上限）。
                 if (!presented)
                 {
                     var spentMs = _latClock.Elapsed.TotalMilliseconds - iterStart;
                     var minMs = gotFrame ? 4.0 : 8.0;
                     if (spentMs < minMs)
                     {
-                        // 注意不能用 _wake：Update() 每 tick 都会 Set 它，事件永远是 signaled，
-                        // Wait 直接返回，等于没睡（这就是之前空转上百万次/秒的直接原因）。
+                        // 不可使用 _wake：Update() 每个 tick 均会 Set 该事件，使其始终处于 signaled，
+                        // Wait 将直接返回，等同于未休眠（此为此前空转百万次/秒的直接原因）。
                         Thread.Sleep((int)Math.Floor(minMs - spentMs));
                     }
                 }
@@ -846,7 +846,7 @@ internal sealed class BackdropWindow : IDisposable
             catch (Exception ex)
             {
                 _loopErrors++;
-                // 只在前几次和之后每 500 次记一行：异常可能每帧都来，不能把磁盘打满。
+                // 仅在前几次及之后每 500 次记录一行：异常可能每帧出现，不得占满磁盘。
                 if (_loopErrors <= 3 || _loopErrors % 500 == 0)
                 {
                     Diagnostics.Log($"[DComp] 帧循环异常第 {_loopErrors} 次：" + ex.GetType().Name + " " + ex.Message);
@@ -857,7 +857,7 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 // 曾经连续 3 次就让整个帧循环停掉，玻璃凭空消失。
-                // 现在一直跑：锁屏、UAC、改分辨率都会让 Desktop Duplication 掉线，
+                // 当前保持持续运行：锁屏、UAC、分辨率变更均会导致 Desktop Duplication 掉线，
                 // 这类问题能自愈，不该用「消失」来收场。
                 if (_loopErrors % 60 == 0)
                 {
@@ -865,7 +865,7 @@ internal sealed class BackdropWindow : IDisposable
                     Diagnostics.Log($"[DComp] 连续异常 {_loopErrors} 次，已尝试重建桌面复制");
                 }
 
-                // 指数退避，封顶 1 秒：真坏了也不烧 CPU，好了立刻恢复。
+                // 指数退避，封顶 1 秒：确属故障时不占用 CPU，恢复正常后立即继续。
                 var backoff = Math.Min(1000, 50 * (1 << Math.Min(_loopErrors - 1, 4)));
                 Thread.Sleep(backoff);
             }
@@ -874,13 +874,13 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>
     /// 调试用：把合成结果（交换链后缓冲）直接落成 PNG。
-    /// 玻璃窗口被排除在系统捕获之外，普通截图根本拍不到它，只能自己取。
+    /// 玻璃窗口被排除在系统捕获之外，普通截图无法拍到，必须自行取帧。
     /// 叠到中灰底上，免得透明区在查看器里看不出形状。
     /// </summary>
     private int _rawDumped;
 
-    /// <summary>调试：把 DD 原始帧整屏存下来，用来区分「帧里就有残影」还是「我们自己画错了」。</summary>
-    /// <summary>录制：背景帧（DD 拿到的是「没有玻璃」的桌面），与玻璃帧同一序号。</summary>
+    /// <summary>调试：保存 DD 原始帧的整屏图像，用于区分「帧内已有残影」与「绘制错误」。</summary>
+    /// <summary>录制用背景帧（DD 取得的是不含玻璃的桌面），与玻璃帧使用同一序号。</summary>
     private unsafe void TryRecordBackground(ID3D11Texture2D tex)
     {
         try
@@ -909,8 +909,8 @@ internal sealed class BackdropWindow : IDisposable
             var mapped = _context.Map(staging, 0, MapMode.Read);
             try
             {
-                // 只留顶部那条带子（岛 + 滑窗所在的区域），整屏 1080p 的 JPEG 编码太慢，
-                // 会把这个演示的帧率压到 15fps 以下，反而看不出延迟。
+                // 仅保留顶部条带（岛屿与滑动窗口所在区域）：整屏 1080p 的 JPEG 编码过慢，
+                // 会使该演示的帧率降至 15fps 以下，反而不利于观察延迟。
                 var rows = Math.Min((int)desc.Height, 400);
                 using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, rows,
                     SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
@@ -952,13 +952,13 @@ internal sealed class BackdropWindow : IDisposable
     private int[] _recordFrameMeta = Array.Empty<int>();
     private readonly List<int[]> _recordMeta = new();
 
-    /// <summary>录制：玻璃帧（交换链本身），合成视频时贴回背景帧上。</summary>
+    /// <summary>录制用玻璃帧（交换链本身），合成视频时叠加回背景帧。</summary>
     private unsafe void TryRecordGlass(Rectangle rect)
     {
         try
         {
             using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
-            // 同 DumpBackBuffer：staging 必须跟交换链同尺寸，像素只取玻璃那 rect 一块。
+            // 与 DumpBackBuffer 相同：staging 必须与交换链同尺寸，像素仅取玻璃 rect 区域。
             using var staging = _device.CreateTexture2D(new Texture2DDescription
             {
                 Width = (uint)Math.Max(1, _swapWidth),
@@ -976,8 +976,8 @@ internal sealed class BackdropWindow : IDisposable
             var mapped = _context.Map(staging, 0, MapMode.Read);
             try
             {
-                // 玻璃帧直接存原始 BGRA（预乘 alpha），编码 PNG 每帧要 20ms+，会把帧率拖死；
-                // 原始 2022×174 只有 1.4MB，离线再交给 Python 合成。
+                // 玻璃帧直接保存原始 BGRA（预乘 alpha）：编码 PNG 每帧需 20ms 以上，会拖低帧率；
+                // 原始 2022×174 仅 1.4MB，可在离线阶段交由 Python 合成。
                 var dir = string.IsNullOrEmpty(_recordDir) ? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData) : _recordDir;
                 Directory.CreateDirectory(dir);
                 var rowBytes = rect.Width * 4;
@@ -1040,8 +1040,8 @@ internal sealed class BackdropWindow : IDisposable
             var mapped = _context.Map(staging, 0, MapMode.Read);
             try
             {
-                // 只留顶部那条带子（岛 + 滑窗所在的区域），整屏 1080p 的 JPEG 编码太慢，
-                // 会把这个演示的帧率压到 15fps 以下，反而看不出延迟。
+                // 仅保留顶部条带（岛屿与滑动窗口所在区域）：整屏 1080p 的 JPEG 编码过慢，
+                // 会使该演示的帧率降至 15fps 以下，反而不利于观察延迟。
                 var rows = Math.Min((int)desc.Height, 400);
                 using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, rows,
                     SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
@@ -1073,8 +1073,8 @@ internal sealed class BackdropWindow : IDisposable
 
     private readonly bool _dumpAlpha = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP_ALPHA") == "1";
 
-    // ── 录制：把「屏幕上看到的画面」按帧存下来（背景来自 DD，玻璃来自交换链），
-    // 离线再合成成视频。玻璃窗口本身被排除在捕获外，单靠录屏永远拍不到它。
+    // ── 录制：将「屏幕上实际可见的画面」逐帧保存（背景来自 DD，玻璃来自交换链），
+    // 离线合成为视频。玻璃窗口本身被排除在捕获之外，仅靠录屏无法拍到。
     private bool _record = Environment.GetEnvironmentVariable("LG_RECORD") == "1";
     private readonly string _recordDir = Environment.GetEnvironmentVariable("LG_RECORD_DIR") ?? "";
     private readonly int _recordMax = int.TryParse(Environment.GetEnvironmentVariable("LG_RECORD_MAX"), out var rm) ? rm : 0;
@@ -1090,7 +1090,7 @@ internal sealed class BackdropWindow : IDisposable
     {
         var dumpMode = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP");
         if (dumpMode is not ("1" or "2")) return;
-        // 模式 2 多导几张（间隔 2s），用来抓「玻璃压在彩色背景上」的时刻
+        // 模式 2 多导出若干张（间隔 2s），用于捕捉「玻璃压在彩色背景上」的时刻。
         if (_dumped >= (dumpMode == "2" ? 8 : 3)) return;
         if (Environment.TickCount64 - _startedAt < 2500) return;
         if (Environment.TickCount64 - _lastDumpAt < 2000) return;
@@ -1098,8 +1098,8 @@ internal sealed class BackdropWindow : IDisposable
         try
         {
             using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
-            // 交换链按 64px 步进分配，可能比玻璃大；staging 必须跟交换链同尺寸，
-            // 否则 CopyResource 尺寸不匹配会失败，导出来的就是一张全透明图。
+            // 交换链按 64px 步进分配，可能大于玻璃；staging 必须与交换链同尺寸，
+            // 否则 CopyResource 尺寸不匹配将失败，导出结果为全透明图像。
             using var staging = _device.CreateTexture2D(new Texture2DDescription
             {
                 Width = (uint)Math.Max(1, _swapWidth),
@@ -1131,7 +1131,7 @@ internal sealed class BackdropWindow : IDisposable
                         var a = src[x * 4 + 3];
                         if (_dumpAlpha)
                         {
-                            // 保留真实 alpha：离线把它贴回桌面/壁纸，就能得到「正式语义」下的观感预览
+                            // 保留真实 alpha：离线叠加回桌面或壁纸，即可得到「正式语义」下的观感预览。
                             if (a > 0)
                             {
                                 r = (byte)Math.Min(255, r * 255 / a);
@@ -1178,7 +1178,7 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>由宿主设置：当前预设是否走亮度自适应。</summary>
+    /// <summary>由宿主设置：当前预设是否启用亮度自适应。</summary>
     public bool SettingsAdaptive
     {
         get => _settingsAdaptive;
@@ -1190,7 +1190,7 @@ internal sealed class BackdropWindow : IDisposable
     private const int LumIntervalMs = 150;
     private int _lumLogged;
 
-    /// <summary>按固定节拍量亮度（默认 150ms 一次），与是否抓到新帧无关。</summary>
+    /// <summary>按固定节拍测量亮度（默认 150ms 一次），与是否抓取到新帧无关。</summary>
     private void MaybeSampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
         if (!_settingsAdaptive || _screenSrv == null) return;
@@ -1203,7 +1203,7 @@ internal sealed class BackdropWindow : IDisposable
     private double _precomputedLum = -1;
     private double _lastLum = -1;
 
-    /// <summary>按区域把 DD 帧降采样到 5×5 后求平均亮度；区域越界或未绑纹理返回 -1。</summary>
+    /// <summary>按区域将 DD 帧降采样至 5×5 后求平均亮度；区域越界或未绑定纹理时返回 -1。</summary>
     private unsafe double SampleRegionOnce(Rectangle region, BackdropStyle p)
     {
         if (_screenSrv == null) return -1;
@@ -1278,9 +1278,9 @@ internal sealed class BackdropWindow : IDisposable
     {
         try
         {
-            // 必须在 DD 纹理仍然有效的这一帧里量：Release 之后再采样，DD 可能已经回收/清空那张表面，
-            // 读回来就是纯黑 —— 亮壁纸于是被判成「该用白字」，同时亮度在 0 与真实值之间抖，字就黑白来回闪。
-            // 取法沿用 1.3：量玻璃带中间 70%，避开折射边缘与边光。
+            // 必须在 DD 纹理仍然有效的帧内测量：Release 之后再采样，DD 可能已回收或清空该表面，
+            // 读回结果为纯黑，亮壁纸因此被判定为「该用白字」，亮度在 0 与真实值之间抖动，文字黑白反复切换。
+            // 取法与 1.3 一致：测量玻璃带中间 70%，避开折射边缘与边光。
             var focus = rect;
             if (bands.Length > 0)
             {
@@ -1326,20 +1326,20 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>
     /// 把本进程所有可见顶层窗口都从屏幕捕获里排除。
-    /// 只排除宿主主窗口不够：ClassIsland 的文字有可能画在另一个顶层窗口上，
-    /// 那种情况下 DD 仍会抓到文字，玻璃再糊一遍贴回去就成了「重影」。
+    /// 仅排除宿主主窗口并不充分：ClassIsland 的文字可能绘制于另一顶层窗口，
+    /// 此情况下 DD 仍会抓取文字，玻璃再模糊一遍贴回，形成「重影」。
     /// </summary>
-    /// <summary>玻璃自己的窗口句柄：E2E 取景时可以把它留在截图里（宿主仍排除，不会自抓重影）。</summary>
+    /// <summary>玻璃自身窗口句柄：E2E 取景时可将其保留在截图中（宿主仍排除，不会自抓重影）。</summary>
     private static IntPtr _keepCapturable;
 
     private static int ExcludeProcessWindowsFromCapture(Rectangle glassRect)
     {
         var pid = GetCurrentProcessId();
         var count = 0;
-        // EnumWindows 只有顶层窗口，而岛的绘制窗口往往是某个顶层窗口的子/孙窗口，
-        // 只扫顶层会漏掉它 —— 漏掉就会被 DD 抓进玻璃里，形成「文字重影 + 自家底色被折射」。
-        // 这里从桌面枚举全部后代窗口，只挑「属于本进程、可见、且与玻璃窗口相交」的那些：
-        // 相交判断是为了不误伤设置窗口等与玻璃无关的窗口（它们仍应出现在用户截图里）。
+        // EnumWindows 仅枚举顶层窗口，而岛屿的绘制窗口通常为某顶层窗口的子窗口或孙窗口；
+        // 仅扫描顶层将遗漏该窗口，导致 DD 将其抓入玻璃，形成「文字重影与自身底色被折射」。
+        // 此处从桌面枚举全部后代窗口，仅选择「属于本进程、可见、且与玻璃窗口相交」的窗口：
+        // 相交判断用于避免误排除设置窗口等无关窗口（这些窗口仍应出现在用户截图中）。
         EnumChildWindows(GetDesktopWindow(), (hwnd, _) =>
         {
             GetWindowThreadProcessId(hwnd, out var owner);
@@ -1374,11 +1374,11 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>
     /// 每帧都确认一次「宿主与本进程窗口已排除捕获」。
-    /// 只在启动时设一次是不够的：ClassIsland 换布局/重建岛窗口时会新建 HWND，
-    /// 新建出来的窗口没有排除，DD 就会把岛的文字一起抓进来，糊一遍再贴回去——
+    /// 仅在启动时设置一次并不充分：ClassIsland 更换布局或重建岛屿窗口时会新建 HWND，
+    /// 新建窗口未包含排除，DD 会将岛屿文字一并抓入，模糊一遍后贴回。
     /// 表现就是「玻璃里的文本全是糊的」。
     /// </summary>
-    /// <summary>帧循环是否已因致命原因（捕获排除失败等）停止；宿主据此回落旧路径。</summary>
+    /// <summary>帧循环是否已因致命原因停止。2.0 已取消该行为，保留属性仅为兼容调用点。</summary>
     public bool HasStopped => _stop;
 
     private static double ParseHoldSeconds()
@@ -1387,7 +1387,7 @@ internal sealed class BackdropWindow : IDisposable
         return raw != null && double.TryParse(raw, out var v) && v > 0 ? v : 0;
     }
 
-    /// <summary>解除本进程全部窗口的捕获排除（截图保持阶段用）。</summary>
+    /// <summary>解除本进程全部窗口的捕获排除（截图保持阶段使用）。</summary>
     private static int ReleaseCaptureExclusion()
     {
         var pid = GetCurrentProcessId();
@@ -1404,9 +1404,9 @@ internal sealed class BackdropWindow : IDisposable
 
     private void EnsureCaptureExclusion()
     {
-        // 调试档（LG_DCOMP_NO_EXCLUDE=1）要能被系统截图看见，此时不排除。
+        // 调试档（LG_DCOMP_NO_EXCLUDE=1）需能被系统截图看见，此时不排除。
         if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1") return;
-        // 取景档：只保住玻璃自己能进截图，宿主照常排除 —— 截图里玻璃 + 一层文字，玻璃贴图里没有岛。
+        // 取景档：仅保证玻璃自身可进入截图，宿主照常排除——截图中为玻璃与其上文字，玻璃贴图内不含岛屿。
         _keepCapturable = Environment.GetEnvironmentVariable("LG_DCOMP_KEEP_GLASS_CAPTURABLE") == "1"
             ? _hwnd
             : IntPtr.Zero;
@@ -1415,12 +1415,12 @@ internal sealed class BackdropWindow : IDisposable
         if (Environment.TickCount64 - _lastExcludeCheck < 500) return;
         _lastExcludeCheck = Environment.TickCount64;
 
-        // 只认启动时那一个句柄不够：ClassIsland 换布局/应用设置时会重建岛窗口，
-        // 新 HWND 没有排除，DD 就会把岛的文字一起抓进来。这里每 0.5s 重新扫一遍本进程。
+        // 仅识别启动时的单一窗口句柄并不充分：ClassIsland 更换布局或应用设置时会重建岛屿窗口，
+        // 新 HWND 未包含排除，DD 会将岛屿文字一并抓入。此处每 0.5s 重新扫描一次本进程窗口。
         var reapplied = ExcludeProcessWindowsFromCapture(_rect);
 
-        // 排除必须真的生效：宿主窗口（岛）一旦没被排除，DD 就会把岛自己的文字抓进来，
-        // 玻璃里出现「文字重影 + 自己背景被折射」。这里逐窗口回读校验，连续失败就停用本路径。
+        // 排除必须实际生效：宿主窗口（岛屿）一旦未被排除，DD 会抓取岛屿自身文字，
+        // 玻璃中出现「文字重影与自身背景被折射」。此处逐窗口回读校验，连续失败即停止绘制。
         var hostExcluded = IsExcluded(_below);
         if (!hostExcluded) hostExcluded = SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
 
@@ -1469,8 +1469,8 @@ internal sealed class BackdropWindow : IDisposable
 
     private int _topmostLogged;
     private int _paramsLogged;
-    // 上一次真正应用过的窗口位置/尺寸：SetWindowPos 每次都调会让 DWM 每轮重新排一次合成，
-    // 空闲（桌面静止、倒计时期间自己又被排除在抓屏外）时会被叫到 100+ 次/秒。
+    // 上一次实际应用的窗口位置与尺寸：每次调用 SetWindowPos 都会使 DWM 重新排列一次合成，
+    // 空闲时（桌面静止、自身又被排除在抓屏之外）每秒可被调用 100 次以上。
     private int _winX = int.MinValue;
     private int _winY = int.MinValue;
     private int _winW = -1;
@@ -1489,15 +1489,15 @@ internal sealed class BackdropWindow : IDisposable
     private int _presentLogged;
     private int _belowLogged;
     private readonly Stopwatch _latClock = Stopwatch.StartNew();
-    // 可选：把 Present 对齐到合成器节拍。默认关闭——DD 抓帧本身已贴着合成走，
-    // 多做一次「等节拍」可能反而把帧压后一个周期，因此只在 LG_DCOMP_CLOCK=1 时启用，供 A/B。
+    // 可选：将 Present 对齐至合成器节拍。默认关闭——DD 抓帧本身已跟随合成节拍，
+    // 额外等待节拍可能使帧延后一个周期，故仅在 LG_DCOMP_CLOCK=1 时启用，供 A/B 对比。
     private readonly bool _clockAlign = Environment.GetEnvironmentVariable("LG_DCOMP_CLOCK") == "1";
     private double _latSum;
     private double _latMax;
     private int _latCount;
     private int _presentCount;
 
-    /// <summary>尺寸向上取整到 quantum 的倍数，用来压掉倒计时进度条那种逐帧一两像素的变化。</summary>
+    /// <summary>将尺寸向上取整至 quantum 的倍数，以消除倒计时进度条逐帧一两像素的变化。</summary>
     private static int RoundUpTo(int value, int quantum) =>
         Math.Max(quantum, ((value + quantum - 1) / quantum) * quantum);
 
@@ -1517,8 +1517,8 @@ internal sealed class BackdropWindow : IDisposable
             Scaling = Scaling.Stretch,
             SwapEffect = SwapEffect.FlipSequential,
             AlphaMode = AlphaMode.Premultiplied,
-            // 必须带这个标志：SetMaximumFrameLatency 与 GetFrameLatencyWaitableObject
-            // 只有在 waitable 交换链上才合法，否则 DXGI_ERROR_INVALID_CALL。
+            // 必须携带该标志：SetMaximumFrameLatency 与 GetFrameLatencyWaitableObject
+            // 仅在 waitable 交换链上合法，否则返回 DXGI_ERROR_INVALID_CALL。
             Flags = SwapChainFlags.FrameLatencyWaitableObject
         };
 
@@ -1527,8 +1527,8 @@ internal sealed class BackdropWindow : IDisposable
         Diagnostics.Log("[DComp] 交换链已创建");
         _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
         _swapChain2.MaximumFrameLatency = 1;
-        // 关键：这个句柄必须缓存。GetFrameLatencyWaitableObject 每次都返回一个新句柄，
-        // 以前放在帧循环里每轮取一次，等于每轮漏一个内核句柄（实测 1:1 增长，40 秒涨 3600 个）。
+        // 关键：该句柄必须缓存。GetFrameLatencyWaitableObject 每次调用均返回新句柄，
+        // 此前置于帧循环内每轮获取，等同于每轮泄漏一个内核句柄（实测 1:1 增长，40 秒增长 3600 个）。
         _frameLatencyHandle = _swapChain2.FrameLatencyWaitableObject;
         Diagnostics.Log("[DComp] 帧延迟=1 已设置");
 
@@ -1593,7 +1593,7 @@ internal sealed class BackdropWindow : IDisposable
 
     private void BindScreenTexture(ID3D11Texture2D tex)
     {
-        // DD 会在少数几张表面之间轮换，指针相同时复用 SRV，省掉每帧创建的开销
+        // DD 会在少数几张表面之间轮换；指针相同时复用 SRV，省去每帧创建的开销。
         var ptr = tex.NativePointer;
         if (ptr == _lastScreenTexture && _screenSrv != null) return;
         _screenSrv?.Dispose();
@@ -1626,7 +1626,7 @@ internal sealed class BackdropWindow : IDisposable
             R1 = 0,
             RefractionHeight = (float)Math.Max(1, p.RefractionHeight),
             // 与上游 Lens.kt 的 setFloatUniform("refractionAmount", -refractionAmount) 一致：
-            // 传负号，refractedCoord = coord + d*grad 向形状内部取样（放大镜），采样不会出界。
+            // 传入负号，refractedCoord = coord + d*grad 向形状内部取样（放大镜），采样不会越界。
             RefractionAmount = -(float)p.RefractionAmount,
             BlurRadius = (float)p.BlurRadius,
             Saturation = (float)p.Saturation,
@@ -1680,7 +1680,7 @@ internal sealed class BackdropWindow : IDisposable
         if (_swapChain == null || _backBufferRtv == null || _screenSrv == null) return;
         if (bands.Length == 0) return;
 
-        // 交换链可能比真实玻璃大（64px 步进的余量），每帧先把整张清成全透明，
+        // 交换链可能大于实际玻璃（64px 步进的余量），每帧先将整张清为全透明，
         // 否则余量区会残留上一帧的像素。
         _context.ClearRenderTargetView(_backBufferRtv, new Color4(0f, 0f, 0f, 0f));
 
@@ -1697,7 +1697,7 @@ internal sealed class BackdropWindow : IDisposable
         var halfH = Math.Max(1, fullH / 2);
         var dbg = _drawLogged++ < 1;
 
-        // 与 GlassRenderer.PrepareContent 的短路条件一字不差：色控全中性且无模糊 → 原图直通
+        // 与 GlassRenderer.PrepareContent 的短路条件完全一致：色控全中性且无模糊时，原图直通。
         var neutral = Math.Abs(p.Saturation - 1) < 0.01 && Math.Abs(p.Brightness) < 0.001 &&
                       Math.Abs(p.Contrast - 1) < 0.01;
         var needBlur = p.BlurRadius > 0.05;
@@ -1705,7 +1705,7 @@ internal sealed class BackdropWindow : IDisposable
         var sharp = !needBlur && !needColor;
         var colorOnly = needColor && !needBlur;
 
-        // 半分辨率纹理上的采样步长：σ/2.39 抽头间距，按全分辨率换算成 uv 步长
+        // 半分辨率纹理上的采样步长：σ/2.39 抽头间距，按全分辨率换算为 uv 步长。
         var blurStepX = (float)(p.BlurRadius / 2.39) / fullW;
         var blurStepY = (float)(p.BlurRadius / 2.39) / fullH;
         var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / fullW;
@@ -1738,7 +1738,7 @@ internal sealed class BackdropWindow : IDisposable
 
         if (_shadowDirty)
         {
-            // 4) 投影：下移 oy 的黑色月牙 → 整层模糊（几何不变就复用）
+            // 4) 投影：下移 oy 的黑色月牙区域，整层模糊（几何不变时复用）。
             if (_shadowARtv != null && _shadowBRtv != null)
             {
                 SetConstants(rect, bands, p, Vector2.Zero);
@@ -1760,7 +1760,7 @@ internal sealed class BackdropWindow : IDisposable
                 _context.Draw(3, 0);
             }
 
-            // 5) 内阴影：填形状 → 下移 ShadowRadius 擦掉 → 模糊 → 合成时裁回形状
+            // 5) 内阴影：填充形状，下移 ShadowRadius 擦除，模糊，合成时裁回形状。
             if (_innerARtv != null && _innerBRtv != null)
             {
                 SetConstants(rect, bands, p, Vector2.Zero);
@@ -1797,9 +1797,9 @@ internal sealed class BackdropWindow : IDisposable
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
         _context.Draw(3, 0);
 
-        // 亮度采样不再挂在 Draw 里：桌面静止时 DD 不出帧，Draw 根本不会被调用，
-        // 亮度目标就一直停在初值 0.5 → 文字恒定判成黑字（课前 120 秒倒计时正好是这个状态：
-        // 倒计时的窗口被排除在抓屏外，桌面一片静止）。改由循环按固定节拍采，
+        // 亮度采样不再挂载于 Draw：桌面静止时 DD 不产生新帧，Draw 不会被调用，
+        // 亮度目标将一直停留在初值 0.5，导致文字恒定判定为黑字（课前 120 秒倒计时即为此状态：
+        // 倒计时窗口被排除在抓屏之外，桌面完全静止）。改由帧循环按固定节拍采样。
         // 有没有新帧都采，用上一帧的屏幕纹理即可。
         MaybeSampleLuminance(rect, bands, p);
 

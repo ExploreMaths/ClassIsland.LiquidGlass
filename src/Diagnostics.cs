@@ -5,8 +5,8 @@ using System.Reflection;
 namespace ClassIsland.LiquidGlass;
 
 /// <summary>
-/// 排查用的文本日志。抓屏依赖系统行为，部分环境（驱动、远程会话、录屏软件挂钩）
-/// 下表现不同，仅凭现象难以定位，因此把关键判定写入固定位置的文件。
+/// 排查用文本日志。桌面抓取依赖系统行为，部分环境（驱动、远程会话、录屏软件挂钩）
+/// 下表现不同，仅凭现象难以定位，因此将关键判定写入固定位置的文件。
 /// 位置：%LOCALAPPDATA%\ClassIsland\liquidglass-diag.log
 /// </summary>
 internal static class Diagnostics
