@@ -12,9 +12,6 @@ namespace ClassIsland.LiquidGlass;
 /// </summary>
 internal static class Diagnostics
 {
-    /// <summary>单个文件的上限，超出后另起一个编号文件，避免单日文件无限增长。</summary>
-    private const long MaxBytes = 2 * 1024 * 1024;
-
     /// <summary>保留天数，超过该天数的日志在换天时删除。</summary>
     private const int KeepDays = 14;
 
@@ -23,7 +20,6 @@ internal static class Diagnostics
     private static DateOnly _pathDate;
     private static bool _resolved;
     private static bool _enabled = true;
-    private static int _part;
 
     public static string? LogPath
     {
@@ -51,14 +47,7 @@ internal static class Diagnostics
 
             lock (Gate)
             {
-                var info = new FileInfo(_path);
-                if (info.Exists && info.Length > MaxBytes)
-                {
-                    // 同一天写满后改用编号文件，原文件保留，便于回溯当天全过程。
-                    _part++;
-                    _path = Path.Combine(Path.GetDirectoryName(_path)!, BaseName(DateOnly.FromDateTime(DateTime.Now), _part));
-                }
-
+                // 当天只写一个文件，不按体积切分：排查时需要的时间顺序不能被打断。
                 File.AppendAllText(_path!, $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
             }
         }
@@ -85,13 +74,8 @@ internal static class Diagnostics
     }
 
     /// <summary>按天分文件：文件名由当天日期决定。</summary>
-    private static string BaseName(DateOnly date, int part)
-    {
-        var stamp = date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-        return part == 0
-            ? $"liquidglass-diag-{stamp}.log"
-            : $"liquidglass-diag-{stamp}-{part}.log";
-    }
+    private static string BaseName(DateOnly date)
+        => $"liquidglass-diag-{date.ToString("yyyyMMdd", CultureInfo.InvariantCulture)}.log";
 
     private static void Resolve()
     {
@@ -104,14 +88,13 @@ internal static class Diagnostics
         var firstResolve = !_resolved;
         _resolved = true;
         _pathDate = today;
-        _part = 0;
         try
         {
             var dir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "ClassIsland");
             Directory.CreateDirectory(dir);
-            _path = Path.Combine(dir, BaseName(today, 0));
+            _path = Path.Combine(dir, BaseName(today));
             if (firstResolve)
             {
                 Prune(dir, today);
@@ -133,8 +116,8 @@ internal static class Diagnostics
             foreach (var file in Directory.EnumerateFiles(dir, "liquidglass-diag-*.log"))
             {
                 var name = Path.GetFileNameWithoutExtension(file);
-                // 形如 liquidglass-diag-20261213 或 liquidglass-diag-20261213-2
-                var tail = name.Length is >= 24 and <= 26 ? name.Substring(16, 8) : string.Empty;
+                // 形如 liquidglass-diag-20261213，日期固定在第 16 位起 8 个字符
+                var tail = name.Length == 24 ? name.Substring(16, 8) : string.Empty;
                 if (tail.Length != 8
                     || !DateOnly.TryParseExact(tail, "yyyyMMdd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
                     || date >= limit)
@@ -142,7 +125,14 @@ internal static class Diagnostics
                     continue;
                 }
 
-                File.Delete(file);
+                try
+                {
+                    File.Delete(file);
+                }
+                catch
+                {
+                    // 旧版本按体积切分留下的 -N 文件可能正被占用，跳过即可。
+                }
             }
         }
         catch
