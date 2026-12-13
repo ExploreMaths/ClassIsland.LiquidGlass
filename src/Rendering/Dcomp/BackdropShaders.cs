@@ -18,7 +18,7 @@ internal static class BackdropShaders
             float BX, BY;              // 窗口像素尺寸
             float SX, SY;              // DD 纹理尺寸
             float OX, OY;              // 窗口左上角在屏幕上的像素位置
-            float R0, R1;              // 保留位
+            float TX, TY;              // 窗口纹理（半分辨率）在整分辨率下覆盖的尺寸，等于交换链尺寸
             float RefractionHeight;    // 折射带宽度（像素）
             float RefractionAmount;    // 折射位移强度（像素）
             float BlurRadius;          // 模糊 sigma（像素）
@@ -78,6 +78,8 @@ internal static class BackdropShaders
         float2 WinSize() { return max(float2(BX, BY), float2(1, 1)); }
         float2 ScreenSizeSafe() { return max(float2(SX, SY), float2(1, 1)); }
         float2 WinOrigin() { return float2(OX, OY); }
+        // 窗口纹理（降采样、投影、内阴影）在整分辨率坐标下的覆盖范围。
+        float2 TexExtent() { return max(float2(TX, TY), float2(1, 1)); }
         float2 BlurDir() { return float2(BDX, BDY); }
 
         float2 ScreenUV(float2 winUV)
@@ -222,9 +224,11 @@ internal static class BackdropShaders
         // 背景采样：FullRes 时按屏幕 uv，否则按窗口 uv；必要时补一次色控矩阵
         float4 SampleSrc(float2 winPixel)
         {
+            // 全分辨率时按屏幕坐标取样；窗口纹理时按其自身覆盖范围换算 uv，
+            // 不能使用窗口尺寸，否则交换链按 64px 步进放大后会整体拉伸并偏移。
             float4 c = FullRes > 0.5
                 ? Src.Sample(Samp, ScreenUV(winPixel / WinSize()))
-                : Src.Sample(Samp, winPixel / WinSize());
+                : Src.Sample(Samp, winPixel / TexExtent());
             if (ApplyColor > 0.5)
             {
                 float3 rgb = c.rgb;
@@ -297,6 +301,11 @@ internal static class BackdropShaders
                     float sdc = min(sd, 0.0);
                     float t = saturate(1.0 + sdc / max(RefractionHeight, 0.001));
                     float d = (1.0 - sqrt(max(0.0, 1.0 - t * t))) * RefractionAmount;
+                    // 与上游一致：位移不得超过短边的一半。细窄的行（40 DIP 约 95px）上，
+                    // 未受限的位移会把上下两条折射带的重叠区采到对侧边缘之外，
+                    // 表现为整块玻璃的背景内容朝一侧塌缩、错位。
+                    float maxDip = min(halfSize.x, halfSize.y) * 0.5;
+                    d = clamp(d, -maxDip, maxDip);
 
                     float gradRadius = min(radius * 1.5, min(halfSize.x, halfSize.y));
                     float2 g = gradSdRoundedRect(c, halfSize, gradRadius);
@@ -306,8 +315,8 @@ internal static class BackdropShaders
                     }
                     float2 gradNorm = g / (length(g) + 1e-5);
 
-                    // 采样范围 = 整张桌面截屏（上游的「无界 backdrop」）。折射量取负，
-                    // 采样点一律落在形状内部，越界不会发生；这里的边界只兜底截屏四边。
+                    // 可采样范围 = 整张桌面截屏：背景纹理本身就是截屏内容，
+                    // 越界采样取到的是岛外的真实画面，边缘不会出现缺色的透明圈。
                     float2 lo = 0.5;
                     float2 hi = winSize - 0.5;
                     float intensity = Chromatic > 0.5 ? (c.x * c.y) / (halfSize.x * halfSize.y) : 0.0;
@@ -362,7 +371,7 @@ internal static class BackdropShaders
                 float intensity = pow(abs(dot45), 1.0);
 
                 // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
-                float inner = InnerTex.Sample(Samp, i.uv).a;
+                float inner = InnerTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
                 contentPremul = lerp(contentPremul, 0.0.xxx,
                                      saturate(inner * 0.15 * InnerShadowOpacity) * alpha);
 
@@ -396,7 +405,7 @@ internal static class BackdropShaders
             }
 
             // 投影位于最底层（纯黑 0.1）；行的透明度同样作用于投影，否则岛屿淡出后投影仍为实心。
-            float shadow = ShadowTex.Sample(Samp, i.uv).a;
+            float shadow = ShadowTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
             float shadowScale = 0.0;
             [unroll]
             for (int k = 0; k < 8; k++)

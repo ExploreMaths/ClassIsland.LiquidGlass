@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.Core.Models.Components;
@@ -10,31 +13,30 @@ using FluentAvalonia.UI.Controls;
 namespace ClassIsland.LiquidGlass.Services;
 
 /// <summary>
-/// 把「液态玻璃」开关注入宿主的「主界面行设置」抽屉。
+/// 把「液态玻璃」开关注入宿主的行设置容器。
 ///
-/// 宿主没有为该抽屉提供插件扩展点，抽屉的内容又是一份可复用的资源实例，
-/// 因此改为在编辑模式下低频扫描主界面可视树：找到 DataContext 为
-/// <see cref="MainWindowLineSettings"/> 的抽屉容器后，把卡片插到
-/// 「不透明度」卡片之后。卡片只插入一次，之后跟随 DataContext 切换不同的行。
+/// 宿主没有为该区域提供插件扩展点，且两个界面各自持有一份内容实例：主界面的行设置抽屉
+/// 只在编辑模式下实例化，设置窗口「组件」页的「行设置」标签页是另一份。因此这里对所有
+/// 已打开的窗口低频扫描可视树，凡是 DataContext 为 <see cref="MainWindowLineSettings"/>
+/// 且内容区为 <c>settings-container</c> 的面板，都在「不透明度」卡片之后插入本卡片。
+/// 每个容器只插入一次；卡片跟随 DataContext 切换，可在同一份实例上编辑不同的行。
 /// </summary>
 public static class LineGlassInjector
 {
     private static Window? _window;
     private static ItemsControl? _items;
     private static DispatcherTimer? _timer;
-    private static bool _injected;
-    private static int _ticks;
+
+    /// <summary>已注入的容器，按窗口记录；容器脱离可视树后条目随即丢弃。</summary>
+    private static readonly Dictionary<Window, StackPanel> Injected = new();
 
     public static void Attach(Window window, ItemsControl? items)
     {
         _items = items ?? _items;
-        if (ReferenceEquals(_window, window) && _timer != null)
-        {
-            return;
-        }
-
         _window = window;
-        _timer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(400), DispatcherPriority.Background, (_, _) => Scan());
+
+        _timer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(700), DispatcherPriority.Background,
+            (_, _) => Scan());
         if (!_timer.IsEnabled)
         {
             _timer.Start();
@@ -43,54 +45,72 @@ public static class LineGlassInjector
 
     private static void Scan()
     {
-        var window = _window;
-        if (window == null)
-        {
-            return;
-        }
-
-        if (_injected)
-        {
-            _timer?.Stop();
-            return;
-        }
-
         try
         {
-            // 抽屉只在编辑模式下存在：编辑模式时每次扫描，其他时候降为每 4 秒一次。
-            // 这里只用它省开销，不作为注入的必要条件——编辑模式是伪类，
-            // 名字一旦上游改动，仍会由低频扫描兜底并入。
-            if (!window.Classes.Contains(":edit-mode") && ++_ticks % 10 != 0)
+            foreach (var window in HostWindows())
             {
-                return;
-            }
-
-            foreach (var viewer in window.GetVisualDescendants().OfType<ScrollViewer>())
-            {
-                if (viewer.DataContext is not MainWindowLineSettings)
-                {
-                    continue;
-                }
-
-                if (viewer.Content is not StackPanel panel || !panel.Classes.Contains("settings-container"))
-                {
-                    continue;
-                }
-
-                if (panel.Children.OfType<LineGlassExpander>().Any())
-                {
-                    continue;
-                }
-
-                panel.Children.Insert(InsertIndex(panel), new LineGlassExpander(_items));
-                _injected = true;
-                Diagnostics.Log("[LineGlass] 已向主界面行设置注入「液态玻璃」开关");
+                ScanWindow(window);
             }
         }
         catch (Exception ex)
         {
+            // 扫描失败不停止计时器：宿主切换页面时可视树会短暂处于不完整状态。
             Diagnostics.Log($"[LineGlass] 注入行设置失败：{ex.Message}");
-            _timer?.Stop();
+        }
+    }
+
+    /// <summary>主界面窗口与所有已打开的桌面窗口（设置窗口等）。</summary>
+    private static IEnumerable<Window> HostWindows()
+    {
+        if (_window != null)
+        {
+            yield return _window;
+        }
+
+        if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
+            foreach (var window in desktop.Windows)
+            {
+                if (!ReferenceEquals(window, _window))
+                {
+                    yield return window;
+                }
+            }
+        }
+    }
+
+    private static void ScanWindow(Window window)
+    {
+        if (Injected.TryGetValue(window, out var known))
+        {
+            if (known.GetVisualRoot() != null && known.Children.OfType<LineGlassExpander>().Any())
+            {
+                return;
+            }
+
+            Injected.Remove(window);
+        }
+
+        foreach (var viewer in window.GetVisualDescendants().OfType<ScrollViewer>())
+        {
+            if (viewer.DataContext is not MainWindowLineSettings)
+            {
+                continue;
+            }
+
+            if (viewer.Content is not StackPanel panel || !panel.Classes.Contains("settings-container"))
+            {
+                continue;
+            }
+
+            if (!panel.Children.OfType<LineGlassExpander>().Any())
+            {
+                panel.Children.Insert(InsertIndex(panel), new LineGlassExpander(_items));
+                Diagnostics.Log("[LineGlass] 已向行设置注入「液态玻璃」开关");
+            }
+
+            Injected[window] = panel;
+            return;
         }
     }
 

@@ -130,6 +130,12 @@ public static class LineGlassStore
         return -1;
     }
 
+    /// <summary>指定控件列表是否包含该行，用于在多个界面中定位同一行对应的列表。</summary>
+    public static bool Contains(ItemsControl? items, MainWindowLineSettings? line)
+    {
+        return items != null && line != null && IndexOf(items, line) >= 0;
+    }
+
     /// <summary>
     /// 该行是否显示玻璃。开关只有显示与不显示两种状态，与任何透明度设置无关：
     /// 未记录过的行默认显示。指纹不匹配（行内容已变）时同样回落到默认值。

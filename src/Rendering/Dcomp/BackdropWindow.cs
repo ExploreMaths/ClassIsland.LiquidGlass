@@ -191,7 +191,7 @@ internal sealed class BackdropWindow : IDisposable
         public float BX, BY;
         public float SX, SY;
         public float OX, OY;
-        public float R0, R1;
+        public float TX, TY;
         public float RefractionHeight;
         public float RefractionAmount;
         public float BlurRadius;
@@ -1098,6 +1098,9 @@ internal sealed class BackdropWindow : IDisposable
     /// 叠到中灰底上，免得透明区在查看器里看不出形状。
     /// </summary>
     private int _rawDumped;
+    private int _dumpDims;
+    private int _blurWidth;
+    private int _blurHeight;
 
     /// <summary>调试：保存 DD 原始帧的整屏图像，用于区分「帧内已有残影」与「绘制错误」。</summary>
     /// <summary>录制用背景帧（DD 取得的是不含玻璃的桌面），与玻璃帧使用同一序号。</summary>
@@ -1990,15 +1993,23 @@ internal sealed class BackdropWindow : IDisposable
         Diagnostics.Log("[DComp] 视觉已绑定并 Commit");
     }
 
-    private void CreateHalfTextures(Rectangle rect)
+    /// <summary>
+    /// 背景离屏纹理：与桌面截屏同尺寸、同坐标系（原点即截屏左上角）。
+    /// 这样合成阶段只需用 ScreenUV 取样，与「直通原图」预设的映射完全一致，
+    /// 不会出现窗口坐标与纹理尺寸不一致造成的缩放或偏移。
+    /// </summary>
+    private void EnsureBlurTextures(int width, int height)
     {
+        if (width < 2 || height < 2) return;
+        if (_halfA != null && _blurWidth == width && _blurHeight == height) return;
+
         _halfA?.Dispose(); _halfARtv?.Dispose(); _halfASrv?.Dispose();
         _halfB?.Dispose(); _halfBRtv?.Dispose(); _halfBSrv?.Dispose();
 
         var desc = new Texture2DDescription
         {
-            Width = (uint)Math.Max(1, rect.Width / 2),
-            Height = (uint)Math.Max(1, rect.Height / 2),
+            Width = (uint)width,
+            Height = (uint)height,
             MipLevels = 1,
             ArraySize = 1,
             Format = Format.B8G8R8A8_UNorm,
@@ -2015,6 +2026,25 @@ internal sealed class BackdropWindow : IDisposable
         _halfB = _device.CreateTexture2D(desc);
         _halfBRtv = _device.CreateRenderTargetView(_halfB);
         _halfBSrv = _device.CreateShaderResourceView(_halfB);
+        _blurWidth = width;
+        _blurHeight = height;
+    }
+
+    private void CreateHalfTextures(Rectangle rect)
+    {
+        var desc = new Texture2DDescription
+        {
+            Width = (uint)Math.Max(1, rect.Width / 2),
+            Height = (uint)Math.Max(1, rect.Height / 2),
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None
+        };
 
         _shadowA?.Dispose(); _shadowARtv?.Dispose(); _shadowASrv?.Dispose();
         _shadowB?.Dispose(); _shadowBRtv?.Dispose(); _shadowBSrv?.Dispose();
@@ -2050,6 +2080,7 @@ internal sealed class BackdropWindow : IDisposable
         }
         _screenTexWidth = (int)tex.Description.Width;
         _screenTexHeight = (int)tex.Description.Height;
+        EnsureBlurTextures(_screenTexWidth, _screenTexHeight);
         _screenSrv = _device.CreateShaderResourceView(tex);
         _srvCreated++;
         _lastScreenTexture = ptr;
@@ -2067,13 +2098,13 @@ internal sealed class BackdropWindow : IDisposable
             SY = _screenTexHeight > 0 ? _screenTexHeight : screen.Height,
             OX = rect.X - screen.X,
             OY = rect.Y - screen.Y,
-            R0 = 0,
-            R1 = 0,
+            // 窗口纹理（降采样、投影、内阴影）覆盖的整分辨率范围：半分辨率纹理由交换链尺寸折半而来。
+            TX = _swapWidth > 0 ? _swapWidth : rect.Width,
+            TY = _swapHeight > 0 ? _swapHeight : rect.Height,
             RefractionHeight = (float)Math.Max(1, p.RefractionHeight),
-            // 与上游 Lens.kt 一致：uniform 传负值（setFloatUniform("refractionAmount", -refractionAmount)），
-            // refractedCoord = coord + d*grad 因此向形状内部取样，边缘呈现收缩的透镜观感。
-            // 注意：1.x 的 refraction.sksl 传的是正值，方向与上游相反；此处以上游为准。
-            RefractionAmount = -(float)p.RefractionAmount,
+            // 与 1.x 的 refraction.sksl 取同一方向：位移向外取样（refractedCoord = coord + d*grad），
+            // 画面因此呈现向形状内部收拢的透镜观感；位移超出采样范围的部分按透明处理。
+            RefractionAmount = (float)p.RefractionAmount,
             BlurRadius = (float)p.BlurRadius,
             Saturation = (float)p.Saturation,
             Brightness = (float)p.Brightness,
@@ -2145,6 +2176,11 @@ internal sealed class BackdropWindow : IDisposable
         var halfH = Math.Max(1, fullH / 2);
         var dbg = _drawLogged++ < 1;
 
+        if (_dumpDims++ < 3)
+        {
+            Diagnostics.Log($"[DIM] rect=({rect.X},{rect.Y}) {rect.Width}×{rect.Height} 交换链={_swapWidth}×{_swapHeight} 屏幕={_screenTexWidth}×{_screenTexHeight} full={fullW}×{fullH} half={halfW}×{halfH}");
+        }
+
         // 与 GlassRenderer.PrepareContent 的短路条件完全一致：色控全中性且无模糊时，原图直通。
         var neutral = Math.Abs(p.Saturation - 1) < 0.01 && Math.Abs(p.Brightness) < 0.001 &&
                       Math.Abs(p.Contrast - 1) < 0.01;
@@ -2153,31 +2189,49 @@ internal sealed class BackdropWindow : IDisposable
         var sharp = !needBlur && !needColor;
         var colorOnly = needColor && !needBlur;
 
-        // 半分辨率纹理上的采样步长：σ/2.39 抽头间距，按全分辨率换算为 uv 步长。
-        var blurStepX = (float)(p.BlurRadius / 2.39) / fullW;
-        var blurStepY = (float)(p.BlurRadius / 2.39) / fullH;
-        var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / fullW;
-        var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / fullH;
+        // 背景离屏纹理与桌面截屏同尺寸、同坐标系，色控与模糊都在截屏坐标系内完成；
+        // 合成阶段因此与「直通原图」预设共用 ScreenUV，坐标换算只此一处。
+        var screen = _capture.OutputRect;
+        var texW = _screenTexWidth > 0 ? _screenTexWidth : Math.Max(2, screen.Width);
+        var texH = _screenTexHeight > 0 ? _screenTexHeight : Math.Max(2, screen.Height);
+        // 背景离屏纹理必须整幅有效：合成阶段的可采样范围覆盖整块玻璃及其折射带，
+        // 折射取样最远可越出玻璃下沿 RefractionAmount 像素，任何未写入的行都会以黑色参与合成。
+        // 因此不再只绘制玻璃所在的扫描行，而是整屏绘制（视口 = 纹理尺寸）。
+        var needH = texH;
+
+        // 交换链重建会释放离屏纹理；DD 纹理指针复用时不会再次触发创建，因此这里兜底。
+        EnsureBlurTextures(texW, texH);
+
+        // 背景三趟只在玻璃所在的行区间内绘制（viewport 高 needH），
+        // 因此 uv 的纵向 0..1 对应 needH 行而非整屏 texH 行，写坐标与模糊步长都必须按 needH 换算；
+        // 否则整幅桌面会被纵向压缩到玻璃上部，其余区域保持清零后的黑色。
+        var blurRect = new Rectangle(screen.X, screen.Y, texW, needH);
+        var blurStepX = (float)(p.BlurRadius / 2.39) / texW;
+        var blurStepY = (float)(p.BlurRadius / 2.39) / needH;
+        var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texW;
+        var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texH;
 
         if (needColor || needBlur)
         {
-            SetConstants(rect, bands, p, Vector2.Zero);
+            SetConstants(blurRect, Array.Empty<GlassLayer>(), p, Vector2.Zero);
             _context.OMSetRenderTargets(_halfARtv!);
-            _context.RSSetViewport(new Viewport(0, 0, halfW, halfH));
+            _context.RSSetViewport(new Viewport(0, 0, texW, needH));
             _context.PSSetShader(_psDown);
             _context.PSSetShaderResource(0, _screenSrv);
-            if (dbg) Diagnostics.Log("[DComp] Draw：降采样 + 色控");
+            if (dbg) Diagnostics.Log("[DComp] Draw：拷贝 + 色控");
             _context.Draw(3, 0);
 
             if (needBlur)
             {
-                SetConstants(rect, bands, p, new Vector2(blurStepX, 0));
+                SetConstants(blurRect, Array.Empty<GlassLayer>(), p,
+                    new Vector2(blurStepX, 0));
                 _context.OMSetRenderTargets(_halfBRtv!);
                 _context.PSSetShader(_psBlur);
                 _context.PSSetShaderResource(0, _halfASrv);
                 _context.Draw(3, 0);
 
-                SetConstants(rect, bands, p, new Vector2(0, blurStepY));
+                SetConstants(blurRect, Array.Empty<GlassLayer>(), p,
+                    new Vector2(0, blurStepY));
                 _context.OMSetRenderTargets(_halfARtv!);
                 _context.PSSetShaderResource(0, _halfBSrv);
                 _context.Draw(3, 0);
@@ -2235,7 +2289,9 @@ internal sealed class BackdropWindow : IDisposable
         }
 
         // 6) 折射 + 表面 + 边光 + 内阴影 → 交换链
-        SetConstants(rect, bands, p, Vector2.Zero, sharp ? 1f : 0f, colorOnly);
+        // 仅色控（无模糊）时 Src 仍是全分辨率屏幕纹理，必须按屏幕坐标取样。
+        // 背景纹理已与交换链同尺寸，两种来源都按屏幕坐标取样（FullRes 恒为 1）。
+        SetConstants(rect, bands, p, Vector2.Zero, 1f, colorOnly);
         _context.OMSetRenderTargets(_backBufferRtv);
         _context.RSSetViewport(new Viewport(0, 0, fullW, fullH));
         _context.PSSetShader(_psComposite);
@@ -2413,6 +2469,8 @@ internal sealed class BackdropWindow : IDisposable
     private void ReleaseSwapChain()
     {
         _halfA?.Dispose(); _halfA = null;
+        _blurWidth = 0;
+        _blurHeight = 0;
         _halfARtv?.Dispose(); _halfARtv = null;
         _halfASrv?.Dispose(); _halfASrv = null;
         _halfB?.Dispose(); _halfB = null;

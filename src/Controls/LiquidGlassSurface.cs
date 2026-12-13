@@ -558,7 +558,6 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var radius = ReadAppSetting<double>("RadiusX", 8);
-        var separated = ReadAppSetting("IsIslandSeperated", false);
 
         var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1";
         foreach (var container in items.GetRealizedContainers())
@@ -673,16 +672,9 @@ public sealed class LiquidGlassSurface : Control
             return new List<GlassRect>();
         }
 
-        if (!separated && visible.Count > 1)
-        {
-            var union = Union(visible);
-            var unionOpacity = visible.Max(r => r.Opacity);
-            return new List<GlassRect>
-            {
-                new(union.X, union.Y, union.Width, union.Height, radius, unionOpacity)
-            };
-        }
-
+        // 每一行独立成块：不再把多行并成一条整岛。
+        // 并集几何会横跨不同亮度的背景（例如深色导航条与下方浅色内容），
+        // 单块玻璃只能取一个亮度判定文字颜色，必然出现「深底黑字」或「文字随行淡入淡出反复翻色」。
         return visible;
     }
 

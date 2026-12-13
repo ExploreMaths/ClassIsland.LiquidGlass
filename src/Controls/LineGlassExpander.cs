@@ -2,6 +2,7 @@ using System;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
+using Avalonia.VisualTree;
 using ClassIsland.Core.Controls;
 using ClassIsland.Core.Models.Components;
 using ClassIsland.LiquidGlass.Services;
@@ -35,7 +36,7 @@ public class LineGlassExpander : SettingsExpander
 
         Header = "液态玻璃";
         Description = "该行是否显示玻璃。只有显示与不显示两种状态，与任何透明度设置无关。";
-        IconSource = new FluentIconSource("\uE794");
+        IconSource = new FluentIconSource("\uE7FB");
 
         _toggle = new ToggleSwitch
         {
@@ -57,7 +58,7 @@ public class LineGlassExpander : SettingsExpander
         }
 
         var show = _toggle.IsChecked == true;
-        LineGlassStore.Set(_items, _line, show);
+        LineGlassStore.Set(OwnerList(), _line, show);
     }
 
     private void Reload()
@@ -66,7 +67,7 @@ public class LineGlassExpander : SettingsExpander
         _syncing = true;
         try
         {
-            _toggle.IsChecked = LineGlassStore.ShouldShowGlass(_items, _line);
+            _toggle.IsChecked = LineGlassStore.ShouldShowGlass(OwnerList(), _line);
         }
         finally
         {
@@ -74,4 +75,25 @@ public class LineGlassExpander : SettingsExpander
         }
     }
 
+    /// <summary>
+    /// 该行所属的组件列表：优先使用主界面上的列表；若当前卡片位于设置窗口的行设置页，
+    /// 则向上寻找承载同一行的列表，保证两处开关写入同一个行序号。
+    /// </summary>
+    private ItemsControl? OwnerList()
+    {
+        if (LineGlassStore.Contains(_items, _line))
+        {
+            return _items;
+        }
+
+        foreach (var ancestor in this.GetVisualAncestors().OfType<ItemsControl>())
+        {
+            if (LineGlassStore.Contains(ancestor, _line))
+            {
+                return ancestor;
+            }
+        }
+
+        return _items;
+    }
 }
