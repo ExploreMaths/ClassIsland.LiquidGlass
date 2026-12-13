@@ -1003,13 +1003,13 @@ jobs:
           Copy-Item -LiteralPath $log -Destination out -Force
 
           $text = Get-Content -LiteralPath $log -Encoding UTF8
-          if (-not ($text -match '^hooked target=[0-9A-Fa-fx]+ trampoline=[0-9A-Fa-fx]+')) {
+          $joined = $text -join [string][char]10
+          if (-not [regex]::IsMatch($joined, '(?m)^hooked target=[0-9A-Fa-fx]+ trampoline=[0-9A-Fa-fx]+')) {
             throw '没有成功建立挂钩'
           }
-          if (-not ($text -match '^disabled=0 hits=(\d+)')) {
-            throw '挂钩未能干净撤销'
-          }
-          $hits = [int]$Matches[1]
+          $hitMatch = [regex]::Match($joined, '(?m)^disabled=0 hits=(\d+)')
+          if (-not $hitMatch.Success) { throw '挂钩未能干净撤销' }
+          $hits = [int]$hitMatch.Groups[1].Value
           if ($hits -lt 2) { throw ("PreRender 命中次数过少：{0}" -f $hits) }
           $samples = @($text | Where-Object { $_ -match '^hit n=' })
           if ($samples.Count -lt 2) { throw ("命中日志样本不足：{0}" -f $samples.Count) }
