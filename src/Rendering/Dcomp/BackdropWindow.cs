@@ -68,6 +68,15 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>命中测试结果：本窗口透明，继续向下层窗口投递。</summary>
     private static readonly IntPtr HTTRANSPARENT = new(-1);
 
+    /// <summary>创建高精度可等待定时器，不受系统默认 15.6ms 时钟粒度限制。</summary>
+    private const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
+
+    /// <summary>定时器全部访问权限。</summary>
+    private const uint TIMER_ALL_ACCESS = 0x1F0003;
+
+    /// <summary>无限等待。</summary>
+    private const uint INFINITE = 0xFFFFFFFF;
+
     /// <summary>窗口重排事件：z 序变化时投递。</summary>
     private const uint EVENT_OBJECT_REORDER = 0x8004;
 
@@ -124,6 +133,17 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint evMin, uint evMax, IntPtr module,
         WinEventProc proc, uint pid, uint tid, uint flags);
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hwnd);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWaitableTimerExW(IntPtr attrs, string? name, uint flags, uint access);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool SetWaitableTimer(IntPtr timer, ref long dueTime, int period,
+        IntPtr completion, IntPtr arg, bool resume);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr handle);
 
     /// <summary>窗口事件回调。</summary>
     private delegate void WinEventProc(IntPtr hook, uint ev, IntPtr hwnd, int idObject, int idChild,
@@ -463,6 +483,14 @@ internal sealed class BackdropWindow : IDisposable
             });
 
             Diagnostics.Log("[DComp] 步骤：ShowWindow");
+            // 先插到宿主下方再显示：CreateWindowEx 出来的窗口位于所属层级最前，
+            // 若先显示后插入，首帧会以最前层级被合成一次，表现为启动瞬间盖住文字。
+            if (below != IntPtr.Zero)
+            {
+                SetWindowPos(hwnd, below, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+
             ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
 
             window = new BackdropWindow(hwnd, below, capture, dcomp, target, visual, factory,
@@ -611,6 +639,7 @@ internal sealed class BackdropWindow : IDisposable
         var sincePresent = Stopwatch.StartNew();
         // 在本线程安装重排监听：事件进入本线程队列，由下面的 PumpMessages 派发。
         InstallReorderHook();
+        StartZOrderWatchdog();
         var memEvery = int.TryParse(Environment.GetEnvironmentVariable("LG_MEM_LOG_EVERY"), out var me) && me > 0 ? me : 600;
         var loopTick = 0;
         while (!_stop)
@@ -765,7 +794,6 @@ internal sealed class BackdropWindow : IDisposable
                 // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
                 SyncTopmost();
-                EnsureZOrder();
                 _exclusionReady |= EnsureCaptureExclusion();
 
                 // 捕获排除生效前抓到的第一帧里仍带着玻璃自身（DWM 尚未重新合成），
@@ -1464,6 +1492,19 @@ internal sealed class BackdropWindow : IDisposable
     private void ForceZOrder()
     {
         if (_below == IntPtr.Zero || _hwnd == IntPtr.Zero) return;
+        // 宿主被销毁后 _below 是野句柄：继续以它作插入基准会把玻璃留在一个无人监管的位置，
+        // 因此先判活，失效就停止纠正并记录一次，由上层重建会话。
+        if (!IsWindow(_below))
+        {
+            if (!_hostLostLogged)
+            {
+                _hostLostLogged = true;
+                Diagnostics.Log("[DComp] 宿主窗口已失效，停止 z 序纠正");
+            }
+
+            return;
+        }
+
         if (GetWindow(_hwnd, GW_HWNDPREV) == _below) return;
         // 重插本身会再触发一次重排事件，用该标记避免回调里互相递归。
         if (_fixingZOrder) return;
@@ -1483,12 +1524,49 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>轮询兜底：窗口重排事件可能被系统丢弃，这里每 500ms 再确认一次。</summary>
-    private void EnsureZOrder()
+    /// <summary>
+    /// z 序看门狗：独立线程按 2ms 周期确认层级。
+    /// 与帧循环分离的原因：帧循环在重排、重建交换链、GPU 抖动时可能停顿数十毫秒，
+    /// 这段停顿里玻璃会静止在错误层级上；只有独立线程才能在帧循环停摆时继续纠正。
+    /// </summary>
+    private void StartZOrderWatchdog()
     {
-        if (Environment.TickCount64 - _lastZCheck < 500) return;
-        _lastZCheck = Environment.TickCount64;
-        ForceZOrder();
+        if (_below == IntPtr.Zero) return;
+        var timer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        if (timer == IntPtr.Zero)
+        {
+            Diagnostics.Log("[DComp] 高精度定时器创建失败，z 序看门狗退化为帧内校验");
+            return;
+        }
+
+        _zWatchdog = new Thread(() =>
+        {
+            var due = -20000L; // 100ns 为单位，负数表示相对时间，即 2ms
+            while (!_stop)
+            {
+                SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
+                WaitForSingleObject(timer, INFINITE);
+                if (_stop) break;
+                try
+                {
+                    ForceZOrder();
+                }
+                catch
+                {
+                    // 看门狗不得因单次异常退出。
+                }
+            }
+
+            CloseHandle(timer);
+        })
+        {
+            IsBackground = true,
+            Name = "LG-ZOrder",
+            // 只做两次系统调用，占空比极低；提高优先级是为了在重排瞬间优先于普通工作被调度。
+            Priority = ThreadPriority.AboveNormal
+        };
+        _zWatchdog.Start();
+        Diagnostics.Log("[DComp] z 序看门狗已启动（2ms）");
     }
 
     /// <summary>
@@ -1526,7 +1604,8 @@ internal sealed class BackdropWindow : IDisposable
         _reorderProc = null;
     }
 
-    private long _lastZCheck;
+    private Thread? _zWatchdog;
+    private bool _hostLostLogged;
     private int _zOrderFixed;
     private bool _fixingZOrder;
     private IntPtr _reorderHook;
@@ -2039,6 +2118,11 @@ internal sealed class BackdropWindow : IDisposable
         _stop = true;
         UninstallReorderHook();
         _wake.Set();
+        if (_zWatchdog != null && !_zWatchdog.Join(500))
+        {
+            Diagnostics.Log("[DComp] z 序看门狗未在 500ms 内退出");
+        }
+
         if (!_thread.Join(1500))
         {
             Diagnostics.Log("[DComp] 帧循环未在 1.5s 内退出");
