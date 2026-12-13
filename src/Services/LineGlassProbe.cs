@@ -2,6 +2,9 @@ using System;
 using System.IO;
 using System.Linq;
 using Avalonia.Controls;
+using Avalonia.Styling;
+using ClassIsland.Core.Models.Components;
+using FluentAvalonia.UI.Controls;
 using Avalonia.Interactivity;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -99,6 +102,61 @@ public static class LineGlassProbe
         timer.Start();
     }
 
+    /// <summary>把抽屉里的条目按顺序写进日志：截图看不清时用它核对注入位置与开关状态。</summary>
+    private static void DumpDrawer()
+    {
+        var window = _window;
+        if (window == null)
+        {
+            return;
+        }
+
+        try
+        {
+            foreach (var viewer in window.GetVisualDescendants().OfType<ScrollViewer>())
+            {
+                if (viewer.DataContext is not MainWindowLineSettings)
+                {
+                    continue;
+                }
+
+                if (viewer.Content is not StackPanel panel || !panel.Classes.Contains("settings-container"))
+                {
+                    continue;
+                }
+
+                var items = new List<string>();
+                foreach (var child in panel.Children)
+                {
+                    switch (child)
+                    {
+                        case SettingsExpander { Header: string header } expander:
+                            var state = expander.Footer is ToggleSwitch toggle
+                                ? $"[开关={(toggle.IsChecked == true ? "开" : "关")}]"
+                                : "";
+                            items.Add(header + state);
+                            break;
+                        case TextBlock { Text: { } text }:
+                            items.Add("《" + text + "》");
+                            break;
+                        case Separator:
+                            items.Add("——");
+                            break;
+                    }
+                }
+
+                Diagnostics.Log($"[LineGlass] 探针：抽屉共 {panel.Children.Count} 项：{string.Join(" | ", items)}");
+                return;
+            }
+
+            Diagnostics.Log("[LineGlass] 探针：没找到抽屉容器，无法列出条目");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log($"[LineGlass] 探针：列出抽屉条目失败：{ex.Message}");
+        }
+    }
+
     private static void StopTutorial(string when)
     {
         try
@@ -143,6 +201,10 @@ public static class LineGlassProbe
 
         try
         {
+            // 宿主在浅色主题下给抽屉的是白底，而行的前景色是白色，截图会白字白底。
+            // 这里只为本轮截图切到深色变体，不影响插件正式行为。
+            window.RequestedThemeVariant = ThemeVariant.Dark;
+
             if (button.Command != null)
             {
                 button.Command.Execute(button.CommandParameter);
@@ -153,6 +215,7 @@ public static class LineGlassProbe
             }
 
             Diagnostics.Log("[LineGlass] 探针：已打开主界面行设置");
+            DispatcherTimer.RunOnce(DumpDrawer, TimeSpan.FromMilliseconds(1500));
             return true;
         }
         catch (Exception ex)
