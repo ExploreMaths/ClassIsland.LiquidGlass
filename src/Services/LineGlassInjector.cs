@@ -50,7 +50,8 @@ public static class LineGlassInjector
         try
         {
             // 抽屉只在编辑模式下存在，其他时候不必遍历可视树。
-            if (!window.Classes.Contains("edit-mode"))
+            // 编辑模式是伪类而非样式类，Avalonia 在 Classes 里带冒号保存。
+            if (!window.Classes.Contains(":edit-mode"))
             {
                 return;
             }
