@@ -190,6 +190,8 @@ internal static class BlurSelfTest
                 context.PSSetShaderResource(0, sourceSrv);
                 context.Draw(3, 0);
 
+                var downStats = ReadStats(context, staging, a);
+
                 WriteConstants(context, cbuffer, sigma, new Vector2(stepUv, 0), taps, stepTex, (float)sigmaTex);
                 context.OMSetRenderTargets(bRtv);
                 context.PSSetShader(psBlur);
@@ -221,6 +223,9 @@ internal static class BlurSelfTest
                 var profileX = Profile(pixels, true);
                 var profileY = Profile(pixels, false);
 
+                var downMin = downStats.Item1;
+                var downMax = downStats.Item2;
+
                 var sigmaX = RiseWidth(profileX, out var secondX, out var monotoneX);
                 var sigmaY = RiseWidth(profileY, out var secondY, out var monotoneY);
 
@@ -242,6 +247,8 @@ internal static class BlurSelfTest
                     .Append("\"measuredY\":").Append(sigmaY.ToString("F2")).Append(',')
                     .Append("\"secondDiffX\":").Append(secondX.ToString("F4")).Append(',')
                     .Append("\"secondDiffY\":").Append(secondY.ToString("F4")).Append(',')
+                    .Append("\"downMin\":").Append(downMin).Append(',')
+                    .Append("\"downMax\":").Append(downMax).Append(',')
                     .Append("\"monotone\":").Append(monotoneX && monotoneY ? "true" : "false").Append(',')
                     .Append("\"pass\":").Append(ok ? "true" : "false")
                     .Append('}');
@@ -267,6 +274,38 @@ internal static class BlurSelfTest
             vs.Dispose();
             psDown.Dispose();
             psBlur.Dispose();
+        }
+    }
+
+    /// <summary>把一张纹理拷进暂存区，返回最小与最大亮度，用来判断某一趟是否真的写了内容。</summary>
+    private static (byte Min, byte Max) ReadStats(ID3D11DeviceContext context, ID3D11Texture2D staging,
+        ID3D11Texture2D source)
+    {
+        context.CopyResource(staging, source);
+        var mapped = context.Map(staging, 0, MapMode.Read);
+        try
+        {
+            byte min = 255;
+            byte max = 0;
+            unsafe
+            {
+                for (var y = 0; y < TargetSize; y++)
+                {
+                    var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                    for (var x = 0; x < TargetSize; x++)
+                    {
+                        var v = row[x * 4];
+                        if (v < min) min = v;
+                        if (v > max) max = v;
+                    }
+                }
+            }
+
+            return (min, max);
+        }
+        finally
+        {
+            context.Unmap(staging, 0);
         }
     }
 
