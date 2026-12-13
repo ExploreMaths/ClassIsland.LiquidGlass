@@ -201,6 +201,9 @@ public sealed class LiquidGlassSurface : Control
         {
             DispatcherTimer.RunOnce(DumpText, TimeSpan.FromSeconds(3));
         }
+
+        Current = this;
+        SettingsProbe.StartIfRequested();
     }
 
     /// <summary>诊断用：输出主窗口中每条文字的颜色、透明度与可用状态。</summary>
@@ -252,6 +255,10 @@ public sealed class LiquidGlassSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _settings.PropertyChanged -= OnSettingsChanged;
+        if (ReferenceEquals(Current, this))
+        {
+            Current = null;
+        }
         _backdrop?.Dispose();
         _backdrop = null;
         _backdropTried = false;
@@ -457,6 +464,10 @@ public sealed class LiquidGlassSurface : Control
 
         _rects = rects;
         var ver = ForwardToBackdrop(rects);
+        if (ver > 0)
+        {
+            _submittedParamVersion = ver;
+        }
         // 新参数已提交至帧循环：将版本号记录到挂起的文字反色请求，待其上屏后生效。
         if (_pendingGray >= 0 && _pendingAckVersion <= 0 && ver > 0)
         {
@@ -470,6 +481,15 @@ public sealed class LiquidGlassSurface : Control
         // 弹簧未停止前同样保持 16ms，否则单步跨越数十毫秒，动画将被抽成数个台阶。
         var springing = !_wobble.IsIdle;
         SetTickInterval(springing, idle: _pendingGray < 0 && !springing);
+    }
+
+    /// <summary>
+    /// 按当前「巡检频率」重新计算定时器间隔，供设置页改值时调用。
+    /// 旧实现改该值会重建整个玻璃窗口，拖动滑块时玻璃会闪一下白；此处只改间隔。
+    /// </summary>
+    public void ApplyFrameRate()
+    {
+        SetTickInterval(animating: !_wobble.IsIdle, idle: _pendingGray < 0 && _wobble.IsIdle);
     }
 
     /// <summary>动画期间按 60fps 执行，其余时间按「抓取帧率」巡检，避免空转。</summary>
@@ -1698,6 +1718,29 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>最近一次 DComp 启动失败的原因；设置页将显示该信息，避免误认为正在运行 2.0。</summary>
     public static string? LastCompositionError { get; private set; }
+
+    /// <summary>当前挂载的玻璃控件（E2E 设置探针使用）。</summary>
+    public static LiquidGlassSurface? Current { get; private set; }
+
+    /// <summary>最近一次成功提交给帧循环的参数版本号（E2E 设置探针据此判断设置是否到达渲染端）。</summary>
+    public int SubmittedParamVersion => _submittedParamVersion;
+
+    /// <summary>当前巡检定时器间隔（毫秒），E2E 设置探针据此验证「巡检频率」实时生效。</summary>
+    public double ProbeTickIntervalMs => _timer?.Interval.TotalMilliseconds ?? 0;
+
+    /// <summary>玻璃当前是否有可见行在绘制，E2E 设置探针据此验证启用开关。</summary>
+    public bool ProbeGlassActive => _backdrop != null && _rects.Count > 0;
+
+    /// <summary>设置对象，E2E 设置探针直接改写它来模拟用户操作。</summary>
+    public GlassSettings Settings => _settings;
+
+    /// <summary>弹簧当前刚度（取自「晃动频率」），E2E 设置探针据此确认该值已进入动画。</summary>
+    public double ProbeWobbleStiffness => _wobble.Stiffness;
+
+    /// <summary>弹簧当前阻尼比（取自「晃动阻尼」）。</summary>
+    public double ProbeWobbleDamping => _wobble.Damping;
+
+    private int _submittedParamVersion;
 
     /// <summary>是否启用 DirectComposition。2.0 默认开启；设置页关闭或环境变量指定时方可不启用。</summary>
     private void StartDcomp()

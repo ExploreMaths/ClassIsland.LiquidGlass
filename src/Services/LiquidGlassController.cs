@@ -150,14 +150,12 @@ public sealed class LiquidGlassController : IDisposable
                     RestoreLineBackgrounds();
                 }
                 break;
-            case nameof(GlassSettings.BackdropMode):
             case nameof(GlassSettings.CaptureFrameRate):
-                // 需要重建绘制面以切换背景来源
-                Detach();
-                TryAttach();
+                // 巡检间隔实时改：旧实现为此重建整个玻璃窗口，切换滑块会闪一下白。
+                _surface?.ApplyFrameRate();
                 break;
             case nameof(GlassSettings.ExcludeWindowFromCapture):
-                // 无需重建：DComp 路径每 0.5s 重新扫描并应用窗口排除。
+                // 2.x 恒排除本进程窗口（桌面复制抓屏必需），该值不参与渲染。
                 break;
             case nameof(GlassSettings.ForceTransparentBackground):
                 if (_settings.ForceTransparentBackground)

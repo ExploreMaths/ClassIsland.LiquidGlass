@@ -480,6 +480,9 @@ jobs:
           if ('${{ github.event.inputs.lineui }}' -eq 'on') {
             $env:LG_LINE_UI_PROBE = (Resolve-Path "out").Path + "\line-probe.flag"
           }
+          # 设置项实时性探针：等前面的延迟与交互门禁跑完、标志文件出现后才逐项改设置，
+          # 每项都在下一拍校验参数版本是否递增，结束时还原。
+          $env:LG_SETTINGS_PROBE = (Resolve-Path "out").Path + "\settings-probe.flag"
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           # 到点强制重建一次桌面复制，验证重建后首帧（黑帧）会被丢弃、玻璃不会整块闪黑
           $env:LG_TEST_REBUILD_AT = '12'
@@ -811,6 +814,18 @@ jobs:
             }
           }
           Write-Host ("PASS: 亮度采样区域全部落在玻璃窗口内（{0} 条）" -f $geo.Count)
+
+          # 设置项必须实时反馈到主界面：逐项改设置，每项在下一拍校验提交给帧循环的参数版本
+          # 是否递增（巡检频率看定时器间隔，启用开关看玻璃是否停止/恢复绘制）。探针自行还原。
+          $probeFlag = Join-Path (Resolve-Path "out").Path 'settings-probe.flag'
+          New-Item -ItemType File -Force $probeFlag | Out-Null
+          Start-Sleep -Seconds 16
+          $probeLines = @(Select-String -Path $log.FullName -Pattern '\[SettingsProbe\]')
+          $probeLines | ForEach-Object { Write-Host $_.Line }
+          $summary = $probeLines | Where-Object { $_.Line -match '共 (\d+) 项，通过 (\d+)，失败 (\d+)' } | Select-Object -Last 1
+          if (-not $summary) { throw '设置探针没有输出结论' }
+          if ($summary.Line -notmatch '失败 0') { throw ("设置项实时性校验失败：{0}" -f $summary.Line) }
+          Write-Host 'PASS: 所有设置项在下一拍即反馈到主界面'
 
       - name: Check compositor pacing
         if: always()

@@ -104,9 +104,7 @@ data/
 ### 通用
 
 - `Preset`（默认 `adaptive`）：材质预设，可选 `transparent`、`surface`、`adaptive`、`adaptivefull`、`custom`
-- `UseComposition`（默认 `true`）：启用 DirectComposition 渲染。2.0 仅保留该路径，关闭后不绘制玻璃，仅供排障
-- `CaptureFrameRate`（默认 60）：玻璃刷新频率，同时决定巡检与抓取频率
-- `ExcludeWindowFromCapture`（默认 `true`）：在系统截图与录屏中排除本窗口
+- `CaptureFrameRate`（默认 60）：每秒重新量取主界面行位置的次数。玻璃本身随合成器节拍上屏，与该值无关
 - `ForceTransparentBackground`（默认 `true`）：将主界面行背景置为透明
 - `WobbleStrength`（默认 1）：弹簧形变幅度
 - `WobbleFrequency`（默认 2.5）：弹簧刚度，单位 Hz

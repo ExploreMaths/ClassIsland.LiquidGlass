@@ -51,13 +51,14 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _enabled, value);
     }
 
-    /// <summary>背景图路径。BackdropMode 为 wallpaper 时使用。</summary>
+    /// <summary>仅供旧配置兼容：2.x 只使用桌面复制抓屏，不读取该字段。</summary>
     public string BackdropImagePath
     {
         get => _backdropImagePath;
         set => Set(ref _backdropImagePath, value);
     }
 
+    /// <summary>仅供旧配置兼容：2.x 只使用桌面复制抓屏，该值不参与渲染。</summary>
     public string BackdropMode
     {
         get => _backdropMode;
@@ -75,8 +76,7 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 玻璃层的最大渲染倍率（相对于界面 DIP），仅在 <see cref="MaxRenderScaleAuto"/> 关闭时生效。
-    /// 手动模式下降低该值可减少 CPU 占用，但会以放大为代价损失清晰度。
+    /// 仅供旧配置兼容：2.x 直接在屏幕物理像素上合成，渲染倍率为 1:1，该值不参与渲染。
     /// </summary>
     public double MaxRenderScale
     {
@@ -85,7 +85,7 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 渲染倍率自动跟随屏幕物理缩放（封顶 3）：4K/高缩放屏上玻璃按原生分辨率烘焙，不再降采样放大导致模糊。
+    /// 仅供旧配置兼容：2.x 渲染倍率固定为屏幕物理像素，该开关不参与渲染。
     /// 旧配置缺少该字段时默认为开启，等同于自动升级（Issue #1 Bug 3）。
     /// </summary>
     public bool MaxRenderScaleAuto
@@ -209,8 +209,8 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _wobbleDamping, value);
     }
 
-    /// <summary>是否在系统截图/截图工具中排除本窗口（WDA_EXCLUDEFROMCAPTURE）。
-    /// 仅影响用户截图；玻璃自身的实时抓取走 Desktop Duplication 并排除本进程窗口，恒排除，不受该开关影响。</summary>
+    /// <summary>仅供旧配置兼容：2.x 使用桌面复制抓屏，本进程窗口必须始终排除出捕获，
+    /// 否则玻璃会被自身抓回形成层层反馈，因此该开关不再参与渲染。</summary>
     public bool ExcludeWindowFromCapture
     {
         get => _excludeWindowFromCapture;

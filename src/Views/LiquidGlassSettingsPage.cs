@@ -123,25 +123,19 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // ── 背景 ────────────────────────────────────────────────
         panel.Children.Add(Group("背景", "\uE771"));
 
-        panel.Children.Add(Row("背景来源",
-            "指定玻璃层下方的背景内容。选择「自动」时优先截取桌面画面，截取不可用时回退至当前壁纸。",
-            "\uE93C",
-            Choice(new[] { "auto", "live", "wallpaper", "none" },
-                new[] { "自动", "实时桌面", "壁纸", "程序化色场" },
-                v => _settings.BackdropMode = v, _settings.BackdropMode)));
+        // 2.x 只有一条背景来源：桌面复制（Desktop Duplication）。旧的 wallpaper / none / auto
+        // 分支属于 1.x 的放大镜抓屏路径，随该路径一并移除，因此不再提供该选项。
 
-        panel.Children.Add(Row("刷新率",
-            "玻璃层的刷新频率（帧/秒），巡检与实时背景抓取均依此执行。默认 60，与桌面同步；降低该值可减少 CPU 占用。",
+        panel.Children.Add(Row("巡检频率",
+            "每秒重新量取主界面行位置的次数。玻璃本身随合成器节拍上屏，与该值无关；降低该值只影响行位置变化的跟随速度。",
             "\uE895",
             SliderRow(5, 60, 1, v => _settings.CaptureFrameRate = (int)Math.Round(v), _settings.CaptureFrameRate)));
 
         // ── 行为 ────────────────────────────────────────────────
         panel.Children.Add(Group("行为", "\uE713"));
 
-        panel.Children.Add(ToggleRow("截屏时排除本窗口",
-            "开启后系统截图/截图工具/PrintScreen 截不到主界面窗口；关闭则正常截到。玻璃自身的实时抓屏走 Magnification 按窗口过滤，永远抓不到岛，与此开关互不影响。",
-            "\uE722",
-            v => _settings.ExcludeWindowFromCapture = v, _settings.ExcludeWindowFromCapture));
+        // 「截屏时排除本窗口」不再提供：2.x 用桌面复制抓屏，玻璃窗口与宿主窗口必须始终排除出捕获，
+        // 否则桌面复制会把玻璃自身抓回去，形成层层反馈的糊图。该开关在 2.x 无法生效，故移除。
 
         panel.Children.Add(ToggleRow("透明化主界面行背景",
             "由插件直接清除主界面行的底色，无需依赖主题包即可呈现玻璃效果。",
@@ -212,10 +206,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             SliderRow(1, 9, 0.1, v => _settings.WobbleFrequency = v, _settings.WobbleFrequency)));
         expander.Items.Add(Item("晃动阻尼", "阻尼比。取值 0.4~0.6 时可保留一次可见的余摆。",
             SliderRow(0.05, 0.9, 0.01, v => _settings.WobbleDamping = v, _settings.WobbleDamping)));
-        expander.Items.Add(Item("渲染倍率", "开启后玻璃按屏幕物理缩放原生分辨率烘焙（上限 3），清晰度最高；关闭后可手动限制上限换取更低 CPU 占用。",
-            Toggle(v => _settings.MaxRenderScaleAuto = v, _settings.MaxRenderScaleAuto)));
-        expander.Items.Add(Item("渲染倍率上限", "仅在上方「渲染倍率」关闭时生效。玻璃层渲染分辨率的上限，降低该值会减少 CPU 占用，但会以放大为代价损失清晰度。",
-            SliderRow(0.5, 3, 0.1, v => _settings.MaxRenderScale = v, _settings.MaxRenderScale)));
+        // 渲染倍率两项属于 1.x 的烘焙路径：旧实现先把玻璃烘成位图再按倍率缩放，
+        // 2.x 直接在屏幕物理像素上合成，倍率恒为 1:1，没有可调空间，故移除。
 
         expander.Items.Add(Item("色散（彩虹边）", "启用 7 次采样色散，四角强度最高，沿坐标轴方向为零。",
             Toggle(v => _settings.ChromaticAberration = v, _settings.ChromaticAberration)));
@@ -282,8 +274,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         _settings.WobbleStrength = defaults.WobbleStrength;
         _settings.WobbleFrequency = defaults.WobbleFrequency;
         _settings.WobbleDamping = defaults.WobbleDamping;
-        _settings.MaxRenderScale = defaults.MaxRenderScale;
-        _settings.MaxRenderScaleAuto = defaults.MaxRenderScaleAuto;
         _settings.ChromaticAberration = defaults.ChromaticAberration;
         _settings.DepthEffect = defaults.DepthEffect;
         _settings.AdaptiveForeground = defaults.AdaptiveForeground;
