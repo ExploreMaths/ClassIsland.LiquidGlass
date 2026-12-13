@@ -12,8 +12,8 @@ Add-Type -AssemblyName System.Drawing
 $items = @(
     @{
         Title = "材质 / 自定义材质"
-        Current = "E790"
-        Desc = "最上面的分组标题「材质」，以及「自定义材质」展开卡共用这个图标。材质指玻璃自身的外观参数：模糊、饱和度、表面着色、边光、内阴影、投影、晃动。"
+        Current = "E794"
+        Desc = "材质与自定义材质共用 Effects，表示外观处理。"
         Codes = @(
             @("E790", "Color", "调色板，通用外观"),
             @("F354", "ColorSolid", "实心色块，材质填充"),
@@ -24,8 +24,8 @@ $items = @(
     },
     @{
         Title = "材质预设"
-        Current = "E81E"
-        Desc = "顶部下拉框：Transparent / Surface / Adaptive / Adaptive Full / 自定义。图标要表达「一组现成的参数组合」，而不是某一项参数。"
+        Current = "E8F1"
+        Desc = "Library 表示一组现成的参数组合。"
         Codes = @(
             @("E81E", "MapLayers", "层叠，参数叠成一套"),
             @("ECA5", "Tiles", "图块，几档并列"),
@@ -36,8 +36,8 @@ $items = @(
     },
     @{
         Title = "边缘折射"
-        Current = "E9D9"
-        Desc = "边缘折射开关：玻璃边缘把背景向内弯折，形成透镜边与厚度感，只对 Transparent / Adaptive 生效。系统里没有「折射」图标，缩放/形变类最接近。"
+        Current = "E8A3"
+        Desc = "ZoomIn 的方向与背景向内偏移一致。"
         Codes = @(
             @("ECE8", "ZoomMode", "箭头压线，位移感"),
             @("E71E", "Zoom", "放大镜，边缘被拉伸"),
@@ -47,8 +47,8 @@ $items = @(
     },
     @{
         Title = "边缘反射"
-        Current = "E793"
-        Desc = "边缘反射开关：在折射之上再叠一层向心位移，让边缘看起来凸起、高光聚边。必须「边缘折射」开启才生效。属光感类。"
+        Current = "EA80"
+        Desc = "Lightbulb 表示凸起表面的受光。"
         Codes = @(
             @("E793", "Light", "太阳，光的来源"),
             @("E7E6", "Highlight", "荧光笔，边缘亮线"),
@@ -59,8 +59,8 @@ $items = @(
     },
     @{
         Title = "边缘彩色"
-        Current = "F4A5"
-        Desc = "边缘彩色开关：边缘出现彩虹状色散。必须「边缘折射」开启才生效。现用的 SpecialEffectSize 是特效尺寸，和色散无关。"
+        Current = "F354"
+        Desc = "ColorSolid 表示色块与色散。"
         Codes = @(
             @("F354", "ColorSolid", "实心纯色，色散"),
             @("E790", "Color", "调色板，多色混合"),
@@ -71,8 +71,8 @@ $items = @(
     },
     @{
         Title = "背景分组"
-        Current = "E771"
-        Desc = "设置页的分组标题「背景」，它本身不是一个开关。这一组下面是玻璃下面显示什么内容；2.x 只剩桌面复制一条路，所以组里现在只有「巡检频率」一项。图标要有桌面/屏幕意象。"
+        Current = "EAC7"
+        Desc = "DesktopLeafTwo 表示桌面壁纸。"
         Codes = @(
             @("E771", "Personalize", "个性化画笔，偏主题"),
             @("E91B", "Photo", "照片，壁纸感"),
@@ -82,21 +82,9 @@ $items = @(
             @("EB9F", "Photo2", "照片，壁纸感"))
     },
     @{
-        Title = "巡检频率"
-        Current = "E895"
-        Desc = "巡检频率滑块（5~60）。它不是画面刷新率，而是每秒重新量几次主界面行的位置与尺寸；玻璃本身仍按合成器节拍上屏。"
-        Codes = @(
-            @("E916", "Stopwatch", "秒表，按秒计"),
-            @("E917", "Clock", "时钟"),
-            @("E72C", "Refresh", "循环箭头，刷新"),
-            @("E895", "Sync", "双向箭头，同步"),
-            @("EC4A", "SpeedHigh", "仪表，偏高速"),
-            @("EC49", "SpeedMedium", "仪表，偏中速"))
-    },
-    @{
         Title = "行为分组"
-        Current = "E713"
-        Desc = "设置页的分组标题「行为」。组内两项都是插件行为开关：透明化行背景、诊断日志。齿轮或开关都说得通。"
+        Current = "F8B0"
+        Desc = "SettingsSolid 与材质组的线性图标区分。"
         Codes = @(
             @("E713", "Settings", "齿轮，设置"),
             @("F8B0", "SettingsSolid", "实心齿轮，设置"),
@@ -107,8 +95,8 @@ $items = @(
     },
     @{
         Title = "透明化行背景"
-        Current = "E7B8"
-        Desc = "「透明化主界面行背景」开关：插件直接把每行的底色、边框、圆角清掉，让玻璃透出来，不依赖主题包。现用 Package 是「包裹」，完全不搭。"
+        Current = "EF1F"
+        Desc = "BackgroundToggle 表示背景切换。"
         Codes = @(
             @("E81E", "MapLayers", "图层，底色是一层"),
             @("EF1F", "BackgroundToggle", "背景切换"),
@@ -119,8 +107,8 @@ $items = @(
     },
     @{
         Title = "诊断日志"
-        Current = "EA37"
-        Desc = "「诊断日志」按钮：点一下打开当天的日志文件，排查抓屏失败、窗口排除、背景抖动这类问题。"
+        Current = "E9D9"
+        Desc = "Diagnostic 表示运行诊断。"
         Codes = @(
             @("E8A5", "Document", "文档，日志文件"),
             @("E9F9", "ReportDocument", "带折角的报告"),
@@ -131,8 +119,8 @@ $items = @(
     },
     @{
         Title = "行设置液态玻璃开关"
-        Current = "E7F4"
-        Desc = "ClassIsland 主界面「行设置」抽屉里，每一行多出来的那个「液态玻璃」开关：只决定这一行有没有玻璃，和任何透明度设置无关。现用 TVMonitor 是显示器，不搭。"
+        Current = "E794"
+        Desc = "与设置页材质组共用 Effects，表示这一行走玻璃渲染。"
         Codes = @(
             @("EB25", "Glasses2", "眼镜，glass 双关"),
             @("EC11", "ToggleFilled", "开关开"),
