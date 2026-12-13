@@ -829,3 +829,92 @@ jobs:
           name: e2e-result
           path: |
             out/*
+
+  # ------------------------------------------------------------------
+  # DWM 注入可行性探针（实验分支 exp/dwm-timing 追加）
+  #
+  # 目的：验证「以管理员身份向 dwm.exe 创建远程线程、执行我们自己的代码」是否成立。
+  # 只在手动触发时运行，且与主 e2e 作业隔离：主作业断言不受影响，
+  # 即使桌面窗口管理器在探针执行期间重启，也只影响本作业。
+  # 探针不挂钩任何函数、不改变 DWM 的渲染行为，执行完立即卸载载荷。
+  # ------------------------------------------------------------------
+  dwm-inject:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 记录目标进程与权限
+        shell: pwsh
+        run: |
+          $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+          $principal = New-Object Security.Principal.WindowsPrincipal($identity)
+          Write-Host ("运行账户：{0}  提权：{1}" -f $identity.Name, $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+          Get-Process -Name dwm -ErrorAction SilentlyContinue | Select-Object Id, SessionId, ProcessName | Format-Table | Out-String | Write-Host
+          $dwm = Get-Process -Name dwm -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $dwm) { throw "当前会话没有 dwm.exe，无法进行注入测试" }
+          Write-Host ("dwm pid = {0}" -f $dwm.Id)
+
+      - name: 编译载荷 DLL
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force out | Out-Null
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { throw "找不到 vswhere" }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "找不到 MSVC 工具集" }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          Write-Host ("vcvars = {0}" -f $vcvars)
+
+          $root = (Get-Location).Path
+          $batLines = @(
+            '@echo off'
+            ('call "{0}" >nul || exit 1' -f $vcvars)
+            ('cd /d "{0}\out"' -f $root)
+            ('cl /nologo /LD /O2 /MT /W3 "{0}\tools\dwm-spike\dwm_payload.c"' -f $root)
+          )
+          Set-Content -LiteralPath build-payload.bat -Value $batLines -Encoding ascii
+          cmd /c build-payload.bat
+          if ($LASTEXITCODE -ne 0) { throw "载荷编译失败，退出码 $LASTEXITCODE" }
+
+          $dll = Join-Path $root 'out\dwm_payload.dll'
+          if (-not (Test-Path $dll)) { throw "载荷未生成：$dll" }
+          Write-Host ("载荷已生成：{0}（{1} 字节）" -f $dll, (Get-Item $dll).Length)
+
+      - name: 注入 dwm.exe 并校验
+        shell: pwsh
+        run: |
+          $dll = Join-Path (Get-Location).Path 'out\dwm_payload.dll'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate
+          if ($LASTEXITCODE -ne 0) { throw "注入探针失败，退出码 $LASTEXITCODE" }
+          Copy-Item -LiteralPath (Join-Path $env:TEMP 'dwm-spike.log') -Destination out -ErrorAction SilentlyContinue
+
+      - name: 汇总探针结果
+        if: always()
+        shell: pwsh
+        run: |
+          $spikeLog = Join-Path $env:TEMP 'dwm-spike.log'
+          if (Test-Path $spikeLog) {
+            Write-Host "===== 注入日志 ====="
+            Get-Content $spikeLog -Encoding UTF8 | Write-Host
+            Copy-Item -LiteralPath $spikeLog -Destination out -Force
+          }
+          foreach ($candidate in @('C:\Windows\Temp\dwm-spike-payload.log', 'C:\ProgramData\dwm-spike-payload.log', 'C:\dwm-spike-payload.log')) {
+            if (Test-Path $candidate) {
+              Write-Host ("===== 载荷标记：{0} =====" -f $candidate)
+              Get-Content $candidate -Encoding UTF8 | Write-Host
+              Copy-Item -LiteralPath $candidate -Destination out -Force
+            }
+          }
+
+      - name: 上传探针产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dwm-inject-result
+          path: |
+            out/dwm-spike.log
+            out/dwm_payload.dll
+            out/dwm-spike-payload.log
