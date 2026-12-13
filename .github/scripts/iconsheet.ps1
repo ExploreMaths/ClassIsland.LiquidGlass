@@ -153,7 +153,7 @@ Write-Host "图标字体：$iconFont"
 Write-Host "文本字体：$textFont"
 
 $tileW = 176
-$tileH = 158
+$tileH = 182
 $padX = 40
 $cols = 6
 $width = $padX * 2 + $tileW * $cols
@@ -167,21 +167,8 @@ $fReason = New-Object System.Drawing.Font($textFont, 8.5)
 $fCode = New-Object System.Drawing.Font("Consolas", 9.5)
 $fGlyph = New-Object System.Drawing.Font($iconFont, 32)
 
-# 先量一遍高度：说明文字按固定宽度自动换行，按实际高度排版
-$tmpBmp = New-Object System.Drawing.Bitmap(10, 10)
-$mg = [System.Drawing.Graphics]::FromImage($tmpBmp)
-$heights = @()
-$totalH = 118
-foreach ($it in $items) {
-    $sz = $mg.MeasureString($it.Desc, $fDesc, $contentW)
-    $heights += [int]$sz.Height
-    $totalH += 30 + [int]$sz.Height + 10 + $tileH + 26
-}
-$mg.Dispose()
-$tmpBmp.Dispose()
-$totalH += 30
-
-$bmp = New-Object System.Drawing.Bitmap($width, $totalH)
+# 画布先给足高度，画完按内容裁剪（GDI+ 对纯中文不会按矩形自动折行，故自行折行）
+$bmp = New-Object System.Drawing.Bitmap($width, 4200)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
 $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
@@ -193,6 +180,28 @@ $fgDim = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(1
 $fgCode = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(110, 168, 254))
 $fgGlyph = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(223, 231, 243))
 $linePen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(38, 43, 51), 1)
+
+# GDI+ 默认不会在中文之间断行，这里按实际像素宽度逐字折行，返回下一个可用 y。
+function Draw-Wrapped {
+    param($g, $text, $font, $brush, $x, $y, $maxW)
+    $line = ""
+    foreach ($ch in $text.ToCharArray()) {
+        $try = $line + $ch
+        if ($line.Length -gt 0 -and $g.MeasureString($try, $font).Width -gt $maxW) {
+            $g.DrawString($line, $font, $brush, $x, $y)
+            $y += [int]$g.MeasureString($line, $font).Height
+            $line = [string]$ch
+        }
+        else {
+            $line = $try
+        }
+    }
+    if ($line.Length -gt 0) {
+        $g.DrawString($line, $font, $brush, $x, $y)
+        $y += [int]$g.MeasureString($line, $font).Height
+    }
+    return $y
+}
 
 $g.DrawString("液态玻璃 · 图标候选（用插件同款字体渲染）", $fHeader, $fgTitle, $padX, 30)
 $g.DrawString("每组第 1 个是当前图标；点选后回复「组号 → 序号」，例如「3 → 2」", $fSmall, $fgDim, $padX, 62)
@@ -206,9 +215,8 @@ foreach ($it in $items) {
     $g.DrawString(("当前 {0}" -f $it.Current), $fSmall, $fgDim, $padX + 420, $y + 4)
 
     $y += 28
-    $descRect = New-Object System.Drawing.RectangleF($padX, $y, $contentW, 200)
-    $g.DrawString($it.Desc, $fDesc, $fgDim, $descRect)
-    $y += $heights[$n - 1] + 8
+    $y = Draw-Wrapped $g $it.Desc $fDesc $fgDim $padX $y $contentW
+    $y += 8
 
     $x = $padX
     $idx = 0
@@ -229,8 +237,7 @@ foreach ($it in $items) {
         $g.DrawString(("{0}  {1}" -f $idx, $code), $fCode, $fgCode, $x + 12, $y + 70)
         $g.DrawString($name, $fSmall, $fgDim, $x + 12, $y + 90)
 
-        $reasonRect = New-Object System.Drawing.RectangleF($x + 12, $y + 106, $tileW - 32, 40)
-        $g.DrawString($reason, $fReason, $fgDim, $reasonRect)
+        $null = Draw-Wrapped $g $reason $fReason $fgDim ($x + 12) ($y + 108) ($tileW - 30)
 
         $x += $tileW
     }
