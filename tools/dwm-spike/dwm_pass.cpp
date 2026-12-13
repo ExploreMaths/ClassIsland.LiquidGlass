@@ -35,7 +35,11 @@ static HANDLE g_firstHit = nullptr;
 static void* g_self = nullptr;
 
 static HMODULE g_d3d11 = nullptr;
+// 虚表不一定位于 d3d11.dll：硬件驱动会把自己实现的虚表放在别的模块里，
+// 因此按「模块 + 模块内偏移」成对记录，而不是只记偏移。
+static HMODULE g_refCtxMod = nullptr;
 static uintptr_t g_refCtxRva = 0;
+static HMODULE g_refDevMod = nullptr;
 static uintptr_t g_refDevRva = 0;
 
 static ID3D11DeviceContext* g_ctx = nullptr;
@@ -80,22 +84,26 @@ static bool readable(const void* p, size_t len)
     return (const unsigned char*)p + len <= (const unsigned char*)mbi.BaseAddress + mbi.RegionSize;
 }
 
-/// 若对象首字段是指向 d3d11.dll 的虚表，返回该虚表在模块内的偏移。
-static uintptr_t vtable_rva(void* obj)
+/// 取对象首字段所指虚表所属的模块与模块内偏移。
+static bool vtable_of(void* obj, HMODULE* outMod, uintptr_t* outRva)
 {
-    if (!readable(obj, sizeof(void*))) return 0;
+    if (outMod) *outMod = nullptr;
+    if (outRva) *outRva = 0;
+    if (!readable(obj, sizeof(void*))) return false;
+
     void* vt = *(void**)obj;
-    if (!vt) return 0;
+    if (!vt) return false;
 
     HMODULE mod = nullptr;
     if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            (LPCSTR)vt, &mod))
+                            (LPCSTR)vt, &mod) || !mod)
     {
-        return 0;
+        return false;
     }
 
-    if (mod != g_d3d11) return 0;
-    return (uintptr_t)vt - (uintptr_t)mod;
+    if (outMod) *outMod = mod;
+    if (outRva) *outRva = (uintptr_t)vt - (uintptr_t)mod;
+    return true;
 }
 
 static void make_reference()
@@ -112,21 +120,22 @@ static void make_reference()
                                D3D11_SDK_VERSION, &dev, &fl, &ctx);
     }
 
-    if (ctx) g_refCtxRva = vtable_rva(ctx);
-    if (dev) g_refDevRva = vtable_rva(dev);
+    vtable_of(ctx, &g_refCtxMod, &g_refCtxRva);
+    vtable_of(dev, &g_refDevMod, &g_refDevRva);
 
-    logf("ref hr=0x%08lX ctxRva=0x%llX devRva=0x%llX",
-         (unsigned long)hr, (unsigned long long)g_refCtxRva, (unsigned long long)g_refDevRva);
+    logf("ref hr=0x%08lX ctxMod=%p ctxRva=0x%llX devMod=%p devRva=0x%llX",
+         (unsigned long)hr, (void*)g_refCtxMod, (unsigned long long)g_refCtxRva,
+         (void*)g_refDevMod, (unsigned long long)g_refDevRva);
 
     if (ctx) ctx->Release();
     if (dev) dev->Release();
 }
 
 /// 在 dwm 的可写内存里搜索「首字段等于目标虚表」的对象，返回对象地址。
-static void* find_object(uintptr_t wantRva, const char* label)
+static void* find_object(HMODULE wantMod, uintptr_t wantRva, const char* label)
 {
-    if (!wantRva) return nullptr;
-    const unsigned char* want = (const unsigned char*)((uintptr_t)g_d3d11 + wantRva);
+    if (!wantMod || !wantRva) return nullptr;
+    const unsigned char* want = (const unsigned char*)((uintptr_t)wantMod + wantRva);
 
     SYSTEM_INFO si;
     GetSystemInfo(&si);
@@ -154,7 +163,9 @@ static void* find_object(uintptr_t wantRva, const char* label)
             scanned++;
             void* candidate = (void*)p;
             // 候选对象的虚表必须再次可读且一致，排除堆上恰好存了同一个值的普通字段。
-            if (vtable_rva(candidate) != wantRva) continue;
+            HMODULE cmod = nullptr;
+            uintptr_t crva = 0;
+            if (!vtable_of(candidate, &cmod, &crva) || cmod != wantMod || crva != wantRva) continue;
             logf("%s 命中 @%p（扫描 %d 个候选）", label, candidate, scanned);
             return candidate;
         }
@@ -373,7 +384,7 @@ static DWORD WINAPI worker(LPVOID)
     }
 
     // 只做内存遍历，不碰任何 D3D 接口：真正取渲染目标和建资源都在合成线程上完成。
-    g_ctx = (ID3D11DeviceContext*)find_object(g_refCtxRva, "ctx");
+    g_ctx = (ID3D11DeviceContext*)find_object(g_refCtxMod, g_refCtxRva, "ctx");
     if (!g_ctx)
     {
         logf("没有找到 ID3D11DeviceContext，停止");
