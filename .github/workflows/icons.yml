@@ -1,0 +1,22 @@
+name: 图标候选图
+
+# 用 runner 自带的 Segoe 图标字体把候选渲染成 PNG：
+# 浏览器里缺这套字体时，网页上的图标就是空白，也不受手机端字体影响。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sheet:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 渲染候选图
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/iconsheet.ps1 -Out out/icons.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icons
+          path: out/icons.png
