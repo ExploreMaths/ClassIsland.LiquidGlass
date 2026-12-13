@@ -1402,6 +1402,9 @@ internal sealed class BackdropWindow : IDisposable
 
     private double _precomputedLum = -1;
     private double _lastLum = -1;
+    private static Rectangle OffsetRect(Rectangle r, int dx, int dy)
+        => new(r.X + dx, r.Y + dy, r.Width, r.Height);
+
     private readonly double[] _lumHistory = new double[3];
     private int _lumHistoryIndex;
     private int _lumHistoryFilled;
@@ -1484,18 +1487,32 @@ internal sealed class BackdropWindow : IDisposable
             // 必须在 DD 纹理仍然有效的帧内测量：Release 之后再采样，DD 可能已回收或清空该表面，
             // 读回结果为纯黑，亮壁纸因此被判定为「该用白字」，亮度在 0 与真实值之间抖动，文字黑白反复切换。
             // 取法与 1.3 一致：测量玻璃带中间 70%，避开折射边缘与边光。
+            // bands 的坐标是玻璃窗口局部坐标（已含投影 margin 偏移），采样接口要的是屏幕坐标。
+            // 早期实现直接把局部坐标当屏幕坐标用：岛屿在 (300, 40) 时采样点落在 (32, 32)，
+            // 即屏幕左上角。只要那里恰好有深色窗口，玻璃底下明明是亮的桌面，文字也会反白。
             var focus = rect;
             if (bands.Length > 0)
             {
-                focus = bands[0].Rect;
+                focus = OffsetRect(bands[0].Rect, rect.X, rect.Y);
                 for (var i = 1; i < bands.Length; i++)
                 {
-                    var b = bands[i].Rect;
+                    var b = OffsetRect(bands[i].Rect, rect.X, rect.Y);
                     var x = Math.Min(focus.X, b.X);
                     var y = Math.Min(focus.Y, b.Y);
                     var r = Math.Max(focus.Right, b.Right);
                     var bo = Math.Max(focus.Bottom, b.Bottom);
                     focus = new Rectangle(x, y, r - x, bo - y);
+                }
+
+                // 弹簧过冲时玻璃带可能越出窗口矩形，采样区域必须收回窗口内，否则会读到窗口外的像素。
+                var clipped = Rectangle.Intersect(focus, rect);
+                if (clipped.Width >= 2 && clipped.Height >= 2)
+                {
+                    focus = clipped;
+                }
+                else
+                {
+                    focus = rect;
                 }
             }
 
@@ -1505,6 +1522,13 @@ internal sealed class BackdropWindow : IDisposable
                 focus.X + (focus.Width - fw) / 2,
                 focus.Y + (focus.Height - fh) / 2,
                 fw, fh);
+
+            if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 40)
+            {
+                // 采样区域必须落在窗口矩形之内：这条日志用于 CI 断言，防止坐标口径再次错位。
+                Diagnostics.Log($"[DComp] 采样区域=({sample.X},{sample.Y}) {sample.Width}×{sample.Height} " +
+                                $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height}");
+            }
 
             var raw = SampleRegionOnce(sample, p);
             if (raw < 0) return;

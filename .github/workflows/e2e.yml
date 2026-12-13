@@ -776,6 +776,22 @@ jobs:
           }
           Write-Host 'PASS: 文字反色只在背景明显变化时切换'
 
+          # 采样区域必须是屏幕坐标下的岛屿区域：曾因把窗口局部坐标当屏幕坐标用，
+          # 采样点落到屏幕左上角，前方有深色窗口时玻璃底下是亮桌面、文字却反白。
+          $geo = @(Select-String -Path $log.FullName -Pattern '采样区域=\((\d+),(\d+)\) (\d+)×(\d+) 窗口=\((\d+),(\d+)\) (\d+)×(\d+)')
+          if ($geo.Count -lt 3) { throw ("采样区域日志过少：{0} 条" -f $geo.Count) }
+          foreach ($g in $geo) {
+            $v = $g.Matches[0].Groups
+            $sx = [int]$v[1].Value; $sy = [int]$v[2].Value
+            $sw = [int]$v[3].Value; $sh = [int]$v[4].Value
+            $wx = [int]$v[5].Value; $wy = [int]$v[6].Value
+            $ww = [int]$v[7].Value; $wh = [int]$v[8].Value
+            if ($sx -lt $wx -or $sy -lt $wy -or ($sx + $sw) -gt ($wx + $ww) -or ($sy + $sh) -gt ($wy + $wh)) {
+              throw ("采样区域超出玻璃窗口：采样=({0},{1}) {2}×{3} 窗口=({4},{5}) {6}×{7}" -f $sx, $sy, $sw, $sh, $wx, $wy, $ww, $wh)
+            }
+          }
+          Write-Host ("PASS: 亮度采样区域全部落在玻璃窗口内（{0} 条）" -f $geo.Count)
+
       - name: Check compositor pacing
         if: always()
         shell: pwsh
