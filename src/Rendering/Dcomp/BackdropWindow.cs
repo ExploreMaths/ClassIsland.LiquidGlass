@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using ClassIsland.LiquidGlass.Interop;
 using SharpGen.Runtime;
 using Vortice.Direct3D;
 using Vortice.Direct3D11;
@@ -221,6 +222,9 @@ internal sealed class BackdropWindow : IDisposable
         public float BlurStepTex;
         public float BlurSigmaTex;
         public float Pad1, Pad2;
+        public float PointerX, PointerY;
+        public float PointerR;
+        public float PointerOn;
         public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7;
         public Vector4 BandO0, BandO1;   // 每条带子的不透明度（沿用行自身设置）
         public float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7;
@@ -285,10 +289,6 @@ internal sealed class BackdropWindow : IDisposable
     /// 因此在左键按下、窗口尚未开始移动时先把干净的桌面复制到这张纹理，
     /// 拖动期间改用它作为背景，光标与拖动位图都不会进入玻璃。
     /// </remarks>
-    private ID3D11Texture2D? _dragSnapshot;
-    private ID3D11ShaderResourceView? _dragSnapshotSrv;
-    private int _dragSnapWidth;
-    private int _dragSnapHeight;
 
     private ID3D11Texture2D? _lumTex;
     private ID3D11RenderTargetView? _lumRtv;
@@ -898,9 +898,8 @@ internal sealed class BackdropWindow : IDisposable
                 // 同时给绘制与提交留下大半个周期。未锚定（不支持该 API）时保留 8ms 阻塞抓帧。
                 var acquireTimeout = clockAnchored ? 6 : 8;
                 // 拖动外部窗口期间冻结背景，避免拖动位图（含鼠标光标）进入玻璃。
-                var dragFrozen = UpdateForeignDrag();
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
-                if (_exclusionReady && !_holdLive && !dragFrozen && _capture.TryAcquire(out var tex, out var frameInfo, acquireTimeout) && tex != null)
+                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out var frameInfo, acquireTimeout) && tex != null)
                 {
                     // 指针在桌面任意位置移动都会让桌面复制给出新帧，但画面像素并未变化
                     // （AccumulatedFrames 为 0，只有指针位置更新）。这类帧若照常重画并提交，
@@ -919,11 +918,6 @@ internal sealed class BackdropWindow : IDisposable
                         _acquires++;
                         try
                         {
-                            // 左键按下、窗口尚未开始移动：此刻画面干净，先把桌面存成快照。
-                            if (LeftButtonDown() && !_dragFreeze && IsForegroundForeign())
-                            {
-                                CaptureDragSnapshot(tex);
-                            }
                             BindScreenTexture(tex);
                             if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
                             {
@@ -974,13 +968,7 @@ internal sealed class BackdropWindow : IDisposable
                     // DWM，内容随时可能被改写，重画就会读到半旧或全黑的像素。
                     // 鼠标在岛屿上移动时几何逐帧变化，这条路径每帧都被走到，表现为持续闪黑。
                     // 改为在此处再抓一次帧；仍取不到则跳过本轮，保留上一帧画面。
-                    if (dragFrozen && _dragSnapshotSrv != null)
-                    {
-                        Draw(rect, bands, p);
-                        _statDraw++;
-                        gotFrame = true;
-                    }
-                    else if (!dragFrozen && _capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
+                    if (_capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
                     {
                         try
                         {
@@ -1650,11 +1638,6 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>捕获排除是否已生效；未生效前不绘制，避免采样到玻璃自身。</summary>
     private bool _exclusionReady;
-    /// <summary>其它进程的窗口正处于拖动中：此时冻结背景，避免把 DWM 的拖动位图（含光标）抓进玻璃。</summary>
-    private bool _dragFreeze;
-    private IntPtr _dragFg;
-    private int _dragFgX;
-    private int _dragFgY;
 
 
 
@@ -1688,30 +1671,21 @@ internal sealed class BackdropWindow : IDisposable
         return pid != GetCurrentProcessId();
     }
 
-    private bool UpdateForeignDrag()
+    /// <summary>
+    /// 判断光标是否被合成进这一帧。
+    /// </summary>
+    /// <remarks>
+    /// 桌面复制本身不含光标，但拖动其它进程的窗口时，Windows 接管光标绘制并把光标一起并进
+    /// 桌面画面，复制出来的帧里就带着光标。此判定只用来决定是否在背景采样时绕开光标所在的小块，
+    /// 因此条件放宽到「左键按住且前台不是本进程」，不必精确到窗口是否已开始移动。
+    /// </remarks>
+    private static bool PointerInFrame()
     {
-        if ((GetAsyncKeyState(0x01) & 0x8000) == 0)
-        {
-            _dragFreeze = false;
-            _dragFg = IntPtr.Zero;
-            return false;
-        }
-
+        if ((GetAsyncKeyState(0x01) & 0x8000) == 0) return false;
         var fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero) return _dragFreeze;
+        if (fg == IntPtr.Zero) return false;
         GetWindowThreadProcessId(fg, out var pid);
-        if (pid == GetCurrentProcessId())
-        {
-            _dragFreeze = false;
-            return false;
-        }
-        if (!GetWindowRect(fg, out var r)) return _dragFreeze;
-
-        if (_dragFg == fg && (_dragFgX != r.Left || _dragFgY != r.Top)) _dragFreeze = true;
-        _dragFg = fg;
-        _dragFgX = r.Left;
-        _dragFgY = r.Top;
-        return _dragFreeze;
+        return pid != GetCurrentProcessId();
     }
 
     private static bool IsAboveGlass(IntPtr hwnd, IntPtr glassHwnd)
@@ -2198,38 +2172,6 @@ internal sealed class BackdropWindow : IDisposable
         _shadowDirty = true;
     }
 
-    /// <summary>
-    /// 把当前桌面复制内容复制到拖动快照纹理。
-    /// </summary>
-    /// <remarks>只在左键按下、窗口尚未移动的瞬间调用，此时画面中不含拖动位图与光标。</remarks>
-    private void CaptureDragSnapshot(ID3D11Texture2D tex)
-    {
-        if (_context == null || _device == null) return;
-        var d = tex.Description;
-        if (_dragSnapshot == null || _dragSnapWidth != (int)d.Width || _dragSnapHeight != (int)d.Height)
-        {
-            _dragSnapshotSrv?.Dispose();
-            _dragSnapshot?.Dispose();
-            _dragSnapshot = _device.CreateTexture2D(new Texture2DDescription
-            {
-                Width = d.Width,
-                Height = d.Height,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = d.Format,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Default,
-                BindFlags = BindFlags.ShaderResource,
-                CPUAccessFlags = CpuAccessFlags.None,
-                MiscFlags = ResourceOptionFlags.None
-            });
-            _dragSnapshotSrv = _device.CreateShaderResourceView(_dragSnapshot);
-            _dragSnapWidth = (int)d.Width;
-            _dragSnapHeight = (int)d.Height;
-        }
-        _context.CopyResource(_dragSnapshot, tex);
-    }
-
     private void BindScreenTexture(ID3D11Texture2D tex)
     {
         // DD 会在少数几张表面之间轮换；指针相同时复用 SRV，省去每帧创建的开销。
@@ -2252,7 +2194,8 @@ internal sealed class BackdropWindow : IDisposable
 
     private unsafe void SetConstants(Rectangle rect, GlassLayer[] bands, BackdropStyle p, Vector2 blurDir,
         float fullRes = 0, bool applyColor = false,
-        float blurTaps = 0, float blurStepTex = 0, float blurSigmaTex = 0)
+        float blurTaps = 0, float blurStepTex = 0, float blurSigmaTex = 0,
+        float pointerX = 0, float pointerY = 0, float pointerR = 0, float pointerOn = 0)
     {
         var screen = _capture.OutputRect;
         var cb = new CbParams
@@ -2294,6 +2237,10 @@ internal sealed class BackdropWindow : IDisposable
             BlurTaps = blurTaps,
             BlurStepTex = blurStepTex,
             BlurSigmaTex = blurSigmaTex,
+            PointerX = pointerX,
+            PointerY = pointerY,
+            PointerR = pointerR,
+            PointerOn = pointerOn,
             Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
             Band4 = Band(4), Band5 = Band(5), Band6 = Band(6), Band7 = Band(7),
             BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
@@ -2322,7 +2269,7 @@ internal sealed class BackdropWindow : IDisposable
 
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
-        var screenSrv = _dragFreeze && _dragSnapshotSrv != null ? _dragSnapshotSrv : _screenSrv;
+        var screenSrv = _screenSrv;
         if (_swapChain == null || _backBufferRtv == null || screenSrv == null) return;
         if (bands.Length == 0) return;
 
@@ -2389,9 +2336,21 @@ internal sealed class BackdropWindow : IDisposable
         var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texW;
         var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texH;
 
+        // 拖动外部窗口时画面里带着光标：给出光标位置与屏蔽半径，采样时绕开这一小块。
+        // 半径取 48 像素，覆盖 150% 缩放下最大号指针的整块精灵。
+        float ptrX = 0, ptrY = 0, ptrR = 0, ptrOn = 0;
+        if (PointerInFrame() && Win32.GetCursorPos(out var cur) && _capture.OutputRect.Width > 0)
+        {
+            ptrX = (float)(cur.X - screen.X);
+            ptrY = (float)(cur.Y - screen.Y);
+            ptrR = 48f;
+            ptrOn = 1f;
+        }
+
         if (needColor || needBlur)
         {
-            SetConstants(blurRect, Array.Empty<GlassLayer>(), p, Vector2.Zero);
+            SetConstants(blurRect, Array.Empty<GlassLayer>(), p, Vector2.Zero, 0f, false,
+                0f, 0f, 0f, ptrX, ptrY, ptrR, ptrOn);
             _context.OMSetRenderTargets(_halfARtv!);
             _context.RSSetViewport(new Viewport(0, 0, halfTexW, halfTexH));
             _context.PSSetShader(_psDown);
@@ -2402,14 +2361,16 @@ internal sealed class BackdropWindow : IDisposable
             if (needBlur)
             {
                 SetConstants(blurRect, Array.Empty<GlassLayer>(), p,
-                    new Vector2(blurStepX, 0), 0f, false, blurTapsF, blurStepTexF, blurSigmaTex);
+                    new Vector2(blurStepX, 0), 0f, false, blurTapsF, blurStepTexF, blurSigmaTex,
+                    ptrX, ptrY, ptrR, ptrOn);
                 _context.OMSetRenderTargets(_halfBRtv!);
                 _context.PSSetShader(_psBlurDense);
                 _context.PSSetShaderResource(0, _halfASrv);
                 _context.Draw(3, 0);
 
                 SetConstants(blurRect, Array.Empty<GlassLayer>(), p,
-                    new Vector2(0, blurStepY), 0f, false, blurTapsF, blurStepTexF, blurSigmaTex);
+                    new Vector2(0, blurStepY), 0f, false, blurTapsF, blurStepTexF, blurSigmaTex,
+                    ptrX, ptrY, ptrR, ptrOn);
                 _context.OMSetRenderTargets(_halfARtv!);
                 _context.PSSetShaderResource(0, _halfBSrv);
                 _context.Draw(3, 0);
@@ -2469,7 +2430,8 @@ internal sealed class BackdropWindow : IDisposable
         // 6) 折射 + 表面 + 边光 + 内阴影 → 交换链
         // 仅色控（无模糊）时 Src 仍是全分辨率屏幕纹理，必须按屏幕坐标取样。
         // 背景纹理已与交换链同尺寸，两种来源都按屏幕坐标取样（FullRes 恒为 1）。
-        SetConstants(rect, bands, p, Vector2.Zero, 1f, colorOnly);
+        SetConstants(rect, bands, p, Vector2.Zero, 1f, colorOnly,
+            0f, 0f, 0f, ptrX, ptrY, ptrR, ptrOn);
         _context.OMSetRenderTargets(_backBufferRtv);
         _context.RSSetViewport(new Viewport(0, 0, fullW, fullH));
         _context.PSSetShader(_psComposite);
@@ -2685,10 +2647,6 @@ internal sealed class BackdropWindow : IDisposable
 
         ReleaseSwapChain();
         _screenSrv?.Dispose();
-        _dragSnapshotSrv?.Dispose();
-        _dragSnapshotSrv = null;
-        _dragSnapshot?.Dispose();
-        _dragSnapshot = null;
         _visual.Dispose();
         _target.Dispose();
         _dcomp.Dispose();

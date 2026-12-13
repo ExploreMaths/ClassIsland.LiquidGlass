@@ -45,6 +45,9 @@ internal static class BackdropShaders
             float BlurStepTex;         // 相邻抽头的间隔（背景纹理的 texel）
             float BlurSigmaTex;        // 模糊 sigma（背景纹理的 texel）
             float Pad1, Pad2;
+            float PointerX, PointerY;  // 光标位置（屏幕像素）
+            float PointerR;            // 需要绕开光标的半径（像素）
+            float PointerOn;           // 1=本帧画面里带着光标
             float4 Band0;              // 条带（窗口像素）：x, y, w, h
             float4 Band1;
             float4 Band2;
@@ -88,6 +91,22 @@ internal static class BackdropShaders
         float2 ScreenUV(float2 winUV)
         {
             return (WinOrigin() + winUV * WinSize()) / ScreenSizeSafe();
+        }
+
+        float2 ScreenPxUV(float2 px) { return px / ScreenSizeSafe(); }
+
+        // 光标屏蔽：拖动外部窗口时 Windows 把光标并进桌面画面，复制帧里就带着光标。
+        // 采样点落进光标周围的小块时把它推到块外，用紧邻的真实画面替代；
+        // 玻璃本身已模糊，替换区域看不出来。
+        float2 AvoidPointer(float2 px)
+        {
+            if (PointerOn < 0.5) return px;
+            float r = max(PointerR, 1.0);
+            float2 d = px - float2(PointerX, PointerY);
+            if (abs(d.x) > r || abs(d.y) > r) return px;
+            float len = length(d);
+            if (len < 1e-3) return px + float2(r + 2.0, 0);
+            return float2(PointerX, PointerY) + d / len * (r + 2.0);
         }
 
         float4 BandOf(int i)
@@ -159,11 +178,11 @@ internal static class BackdropShaders
         float4 PSDown(VSOut i) : SV_TARGET
         {
             float2 uv = i.uv;
-            float2 texel = 1.0 / WinSize();
-            float4 c = Src.Sample(Samp, ScreenUV(uv));
-            c += Src.Sample(Samp, ScreenUV(uv + float2(texel.x, texel.y) * 0.5));
-            c += Src.Sample(Samp, ScreenUV(uv + float2(-texel.x, texel.y) * 0.5));
-            c += Src.Sample(Samp, ScreenUV(uv + float2(texel.x, -texel.y) * 0.5));
+            float2 px = WinOrigin() + uv * WinSize();
+            float4 c = Src.Sample(Samp, ScreenPxUV(AvoidPointer(px)));
+            c += Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(0.5, 0.5))));
+            c += Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(-0.5, 0.5))));
+            c += Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(0.5, -0.5))));
             c *= 0.25;
 
             float3 rgb = c.rgb;
@@ -254,7 +273,7 @@ internal static class BackdropShaders
             // 全分辨率时按屏幕坐标取样；窗口纹理时按其自身覆盖范围换算 uv，
             // 不能使用窗口尺寸，否则交换链按 64px 步进放大后会整体拉伸并偏移。
             float4 c = FullRes > 0.5
-                ? Src.Sample(Samp, ScreenUV(winPixel / WinSize()))
+                ? Src.Sample(Samp, ScreenPxUV(AvoidPointer(WinOrigin() + winPixel)))
                 : Src.Sample(Samp, winPixel / TexExtent());
             if (ApplyColor > 0.5)
             {
