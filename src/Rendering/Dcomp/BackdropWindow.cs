@@ -955,12 +955,13 @@ internal sealed class BackdropWindow : IDisposable
                         Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms " +
                                         $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms " +
                                         $"GPU 平均 {(_gpuCount == 0 ? 0 : _gpuSum / _gpuCount):F2}ms 最大 {_gpuMax:F2}ms " +
-                                        $"帧数={_latCount}");
+                                        $"坏样本={_gpuInvalid} 帧数={_latCount}");
                         _phSum = 0;
                         _phMax = 0;
                         _gpuSum = 0;
                         _gpuMax = 0;
                         _gpuCount = 0;
+                        _gpuInvalid = 0;
                         _latSum = 0; _latMax = 0; _latCount = 0;
                     }
                 }
@@ -1827,6 +1828,7 @@ internal sealed class BackdropWindow : IDisposable
     private double _gpuSum;
     private double _gpuMax;
     private int _gpuCount;
+    private int _gpuInvalid;
     private double _latMax;
     private int _latCount;
     private int _presentCount;
@@ -2259,6 +2261,14 @@ internal sealed class BackdropWindow : IDisposable
             }
 
             var ms = (end - begin) * 1000.0 / frequency;
+            // 单帧玻璃合成不可能超过 200ms（那是十余个周期的量级）。超出说明时间戳跨越了
+            // 设备重建或驱动重置，频率不可信，直接丢弃，否则一个坏样本就能把均值拉到几百毫秒。
+            if (ms <= 0 || ms > 200)
+            {
+                _gpuInvalid++;
+                return;
+            }
+
             _gpuSum += ms;
             if (ms > _gpuMax)
             {

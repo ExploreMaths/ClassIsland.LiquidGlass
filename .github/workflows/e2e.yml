@@ -768,7 +768,12 @@ jobs:
           $gpuMax = @($lat | ForEach-Object {
               if ($_.Line -match 'GPU 平均 [0-9.]+ms 最大 ([0-9.]+)ms') { [double]$Matches[1] }
             }) | Measure-Object -Maximum
-          Write-Host ("GPU 单帧：各组平均的均值 {0:F2}ms，单帧最大 {1:F2}ms" -f $gpuMean, $gpuMax.Maximum)
+          $bad = @($lat | ForEach-Object {
+              if ($_.Line -match '坏样本=([0-9]+)') { [int]$Matches[1] }
+            }) | Measure-Object -Sum
+          Write-Host ("GPU 单帧：各组平均的均值 {0:F2}ms，单帧最大 {1:F2}ms，丢弃坏样本 {2} 个" -f $gpuMean, $gpuMax.Maximum, $bad.Sum)
+          # 注意：runner 没有硬件 GPU，走的是 WARP 软件光栅化，这里的绝对值远高于真实显卡，
+          # 因此只用于卡住「必然掉帧」的量级，不代表用户机器的实际耗时。
           if ($gpuMean -ge 16.7) { throw "GPU 单帧平均 $gpuMean ms 已超过一个刷新周期，必然掉帧" }
 
       - name: Summarize latency (motion backdrop)
