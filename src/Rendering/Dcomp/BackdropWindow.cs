@@ -217,7 +217,10 @@ internal sealed class BackdropWindow : IDisposable
         public float InnerSigma;
         public float FullRes;
         public float ApplyColor;
-        public float Pad1;
+        public float BlurTaps;
+        public float BlurStepTex;
+        public float BlurSigmaTex;
+        public float Pad1, Pad2;
         public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7;
         public Vector4 BandO0, BandO1;   // 每条带子的不透明度（沿用行自身设置）
         public float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7;
@@ -240,6 +243,7 @@ internal sealed class BackdropWindow : IDisposable
     private readonly ID3D11VertexShader _vs;
     private readonly ID3D11PixelShader _psDown;
     private readonly ID3D11PixelShader _psBlur;
+    private readonly ID3D11PixelShader _psBlurDense;
     private readonly ID3D11PixelShader _psComposite;
     private readonly ID3D11PixelShader _psShadow;
     private readonly ID3D11PixelShader _psInner;
@@ -329,7 +333,8 @@ internal sealed class BackdropWindow : IDisposable
     private BackdropWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
         IDCompositionDevice dcomp, IDCompositionTarget target, IDCompositionVisual visual,
         IDXGIFactory2 factory, ID3D11Device device, ID3D11DeviceContext context,
-        ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psBlur, ID3D11PixelShader psComposite,
+        ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psBlur, ID3D11PixelShader psBlurDense,
+        ID3D11PixelShader psComposite,
         ID3D11PixelShader psShadow, ID3D11PixelShader psInner,
         ID3D11SamplerState sampler, ID3D11Buffer cbuffer, ID3D11RasterizerState raster)
     {
@@ -345,6 +350,7 @@ internal sealed class BackdropWindow : IDisposable
         _vs = vs;
         _psDown = psDown;
         _psBlur = psBlur;
+        _psBlurDense = psBlurDense;
         _psComposite = psComposite;
         _psShadow = psShadow;
         _psInner = psInner;
@@ -476,6 +482,7 @@ internal sealed class BackdropWindow : IDisposable
             var vs = CompileVs(device, BackdropShaders.Common, BackdropShaders.VertexEntry);
             var psDown = CompilePs(device, BackdropShaders.Common, BackdropShaders.DownEntry);
             var psBlur = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurEntry);
+            var psBlurDense = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurDenseEntry);
             var psComposite = CompilePs(device, BackdropShaders.Common, BackdropShaders.CompositeEntry);
             var psShadow = CompilePs(device, BackdropShaders.Common, BackdropShaders.ShadowEntry);
             var psInner = CompilePs(device, BackdropShaders.Common, BackdropShaders.InnerEntry);
@@ -518,7 +525,8 @@ internal sealed class BackdropWindow : IDisposable
             ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
 
             window = new BackdropWindow(hwnd, below, capture, dcomp, target, visual, factory,
-                device, context, vs, psDown, psBlur, psComposite, psShadow, psInner, sampler, cbuffer, raster);
+                device, context, vs, psDown, psBlur, psBlurDense, psComposite, psShadow, psInner,
+                sampler, cbuffer, raster);
             return true;
         }
         catch (Exception ex)
@@ -2126,10 +2134,14 @@ internal sealed class BackdropWindow : IDisposable
         _halfA?.Dispose(); _halfARtv?.Dispose(); _halfASrv?.Dispose();
         _halfB?.Dispose(); _halfBRtv?.Dispose(); _halfBSrv?.Dispose();
 
+        // 背景模糊在半分辨率上完成：sigma 按整分辨率给定，纹理按半分辨率分配，
+        // 合成阶段仍按屏幕 uv 取样，两种分辨率口径一致，不引入缩放或偏移。
+        var blurW = Math.Max(1, width / 2);
+        var blurH = Math.Max(1, height / 2);
         var desc = new Texture2DDescription
         {
-            Width = (uint)width,
-            Height = (uint)height,
+            Width = (uint)blurW,
+            Height = (uint)blurH,
             MipLevels = 1,
             ArraySize = 1,
             Format = Format.B8G8R8A8_UNorm,
@@ -2239,7 +2251,8 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private unsafe void SetConstants(Rectangle rect, GlassLayer[] bands, BackdropStyle p, Vector2 blurDir,
-        float fullRes = 0, bool applyColor = false)
+        float fullRes = 0, bool applyColor = false,
+        float blurTaps = 0, float blurStepTex = 0, float blurSigmaTex = 0)
     {
         var screen = _capture.OutputRect;
         var cb = new CbParams
@@ -2278,6 +2291,9 @@ internal sealed class BackdropWindow : IDisposable
             InnerSigma = (float)Math.Max(1.0, p.ShadowRadius),
             FullRes = fullRes,
             ApplyColor = applyColor ? 1f : 0f,
+            BlurTaps = blurTaps,
+            BlurStepTex = blurStepTex,
+            BlurSigmaTex = blurSigmaTex,
             Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
             Band4 = Band(4), Band5 = Band(5), Band6 = Band(6), Band7 = Band(7),
             BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
@@ -2359,8 +2375,17 @@ internal sealed class BackdropWindow : IDisposable
         // 因此 uv 的纵向 0..1 对应 needH 行而非整屏 texH 行，写坐标与模糊步长都必须按 needH 换算；
         // 否则整幅桌面会被纵向压缩到玻璃上部，其余区域保持清零后的黑色。
         var blurRect = new Rectangle(screen.X, screen.Y, texW, needH);
-        var blurStepX = (float)(p.BlurRadius / 2.39) / texW;
-        var blurStepY = (float)(p.BlurRadius / 2.39) / needH;
+        // 背景纹理是半分辨率：sigma 折半后按 texel 计，抽头间隔固定约 1.3 texel，
+        // 抽头数随 sigma 增长，σ 到 40px 时仍有约 40 个抽头，采样点彼此衔接。
+        var halfTexW = Math.Max(1, texW / 2);
+        var halfTexH = Math.Max(1, needH / 2);
+        var halfTexWd = (double)halfTexW;
+        var halfTexHd = (double)halfTexH;
+        var blurSigmaTex = (float)(p.BlurRadius * 0.5);
+        var blurTapsF = (float)Math.Clamp(Math.Ceiling(3.0 * blurSigmaTex / 1.3), 3.0, 40.0);
+        var blurStepTexF = (float)(3.0 * blurSigmaTex / blurTapsF);
+        var blurStepX = (float)(blurStepTexF / halfTexWd);
+        var blurStepY = (float)(blurStepTexF / halfTexHd);
         var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texW;
         var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texH;
 
@@ -2368,7 +2393,7 @@ internal sealed class BackdropWindow : IDisposable
         {
             SetConstants(blurRect, Array.Empty<GlassLayer>(), p, Vector2.Zero);
             _context.OMSetRenderTargets(_halfARtv!);
-            _context.RSSetViewport(new Viewport(0, 0, texW, needH));
+            _context.RSSetViewport(new Viewport(0, 0, halfTexW, halfTexH));
             _context.PSSetShader(_psDown);
             _context.PSSetShaderResource(0, screenSrv);
             if (dbg) Diagnostics.Log("[DComp] Draw：拷贝 + 色控");
@@ -2377,14 +2402,14 @@ internal sealed class BackdropWindow : IDisposable
             if (needBlur)
             {
                 SetConstants(blurRect, Array.Empty<GlassLayer>(), p,
-                    new Vector2(blurStepX, 0));
+                    new Vector2(blurStepX, 0), 0f, false, blurTapsF, blurStepTexF, blurSigmaTex);
                 _context.OMSetRenderTargets(_halfBRtv!);
-                _context.PSSetShader(_psBlur);
+                _context.PSSetShader(_psBlurDense);
                 _context.PSSetShaderResource(0, _halfASrv);
                 _context.Draw(3, 0);
 
                 SetConstants(blurRect, Array.Empty<GlassLayer>(), p,
-                    new Vector2(0, blurStepY));
+                    new Vector2(0, blurStepY), 0f, false, blurTapsF, blurStepTexF, blurSigmaTex);
                 _context.OMSetRenderTargets(_halfARtv!);
                 _context.PSSetShaderResource(0, _halfBSrv);
                 _context.Draw(3, 0);
@@ -2673,6 +2698,7 @@ internal sealed class BackdropWindow : IDisposable
         _sampler.Dispose();
         _psComposite.Dispose();
         _psBlur.Dispose();
+        _psBlurDense.Dispose();
         _psDown.Dispose();
         _vs.Dispose();
         _capture.Dispose();

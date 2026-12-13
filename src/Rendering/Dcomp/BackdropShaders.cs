@@ -41,7 +41,10 @@ internal static class BackdropShaders
             float InnerSigma;          // 内阴影模糊 sigma = ShadowRadius（像素）
             float FullRes;             // 1=Src 是全分辨率屏幕纹理
             float ApplyColor;          // 1=Src 未做色控，本趟补矩阵（仅「无模糊但有色彩调整」时用）
-            float Pad1;
+            float BlurTaps;            // 稠密模糊的抽头数（背景趟专用）
+            float BlurStepTex;         // 相邻抽头的间隔（背景纹理的 texel）
+            float BlurSigmaTex;        // 模糊 sigma（背景纹理的 texel）
+            float Pad1, Pad2;
             float4 Band0;              // 条带（窗口像素）：x, y, w, h
             float4 Band1;
             float4 Band2;
@@ -181,6 +184,30 @@ internal static class BackdropShaders
                 c += Src.Sample(Samp, i.uv - BlurDir() * k) * w[k];
             }
             return c;
+        }
+
+        // 稠密高斯（背景趟专用，半分辨率）：抽头间隔固定在一个 texel 附近，
+        // 抽头数随 sigma 增长，权重取 exp(-k²·step²/2σ²) 后归一化。
+        // 旧的 9 抽头在 sigma 约 40px 时每 16px 才取一次样，高反差边缘会出现梳状条纹；
+        // 间隔压到约 1.3 texel 后，采样点连成一片，结果才与连续高斯一致。
+        float4 PSBlurDense(VSOut i) : SV_TARGET
+        {
+            int taps = (int)BlurTaps;
+            float sigma = max(BlurSigmaTex, 1e-3);
+            float denom = 2.0 * sigma * sigma;
+            float k2 = BlurStepTex * BlurStepTex;
+            float4 c = Src.Sample(Samp, i.uv);
+            float sum = 1.0;
+            [loop]
+            for (int k = 1; k <= 48; k++)
+            {
+                if (k > taps) break;
+                float w = exp(-(float)(k * k) * k2 / denom);
+                c += (Src.Sample(Samp, i.uv + BlurDir() * k)
+                    + Src.Sample(Samp, i.uv - BlurDir() * k)) * w;
+                sum += w * 2.0;
+            }
+            return c / sum;
         }
 
         // 投影遮罩：legacy 的「形状下移 oy 后画黑、再擦掉原形状」
@@ -421,6 +448,7 @@ internal static class BackdropShaders
     public const string VertexEntry = "VSMain";
     public const string DownEntry = "PSDown";
     public const string BlurEntry = "PSBlur";
+    public const string BlurDenseEntry = "PSBlurDense";
     public const string ShadowEntry = "PSShadow";
     public const string InnerEntry = "PSInner";
     public const string CompositeEntry = "PSComposite";
