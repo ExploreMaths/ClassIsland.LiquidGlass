@@ -822,10 +822,10 @@ jobs:
           # 是否递增（巡检频率看定时器间隔，启用开关看玻璃是否停止/恢复绘制）。探针自行还原。
           $probeFlag = Join-Path (Resolve-Path "out").Path 'settings-probe.flag'
           New-Item -ItemType File -Force $probeFlag | Out-Null
-          Start-Sleep -Seconds 16
+          Start-Sleep -Seconds 34
           $probeLines = @(Select-String -Path $log.FullName -Pattern '\[SettingsProbe\]')
           $probeLines | ForEach-Object { Write-Host $_.Line }
-          $summary = $probeLines | Where-Object { $_.Line -match '共 (\d+) 项，通过 (\d+)，失败 (\d+)' } | Select-Object -Last 1
+          $summary = $probeLines | Where-Object { $_.Line -match '共 (\d+) 项，通过 (\d+)' } | Select-Object -Last 1
           if (-not $summary) { throw '设置探针没有输出结论' }
           if ($summary.Line -notmatch '失败 0') { throw ("设置项实时性校验失败：{0}" -f $summary.Line) }
           Write-Host 'PASS: 所有设置项在下一拍即反馈到主界面'

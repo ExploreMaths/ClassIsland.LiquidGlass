@@ -1731,6 +1731,9 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>玻璃当前是否有可见行在绘制，E2E 设置探针据此验证启用开关。</summary>
     public bool ProbeGlassActive => _backdrop != null && _rects.Count > 0;
 
+    /// <summary>玻璃窗口是否已建立（不要求当前有可见行）。</summary>
+    public bool ProbeBackdropAttached => _backdrop != null;
+
     /// <summary>设置对象，E2E 设置探针直接改写它来模拟用户操作。</summary>
     public GlassSettings Settings => _settings;
 

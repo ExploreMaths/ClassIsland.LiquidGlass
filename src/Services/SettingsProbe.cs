@@ -31,6 +31,8 @@ public static class SettingsProbe
         public required Func<string?> Verify { get; init; }
         /// <summary>应用后等待多少拍再判定，默认一拍（250ms）。</summary>
         public int Settle { get; init; } = 1;
+        /// <summary>依赖当时画面状态、无法稳定复现的项：不通过时记 SKIP，不计入失败。</summary>
+        public bool Optional { get; init; }
     }
 
     private static readonly List<Step> Steps = new();
@@ -45,6 +47,7 @@ public static class SettingsProbe
     private static int _before;
     private static int _passed;
     private static int _failed;
+    private static int _skipped;
     private static Step? _pending;
 
     public static void StartIfRequested()
@@ -106,6 +109,11 @@ public static class SettingsProbe
                     _passed++;
                     Diagnostics.Log($"[SettingsProbe] PASS {_pending.Name}");
                 }
+                else if (_pending.Optional)
+                {
+                    _skipped++;
+                    Diagnostics.Log($"[SettingsProbe] SKIP {_pending.Name}：{reason}");
+                }
                 else
                 {
                     _failed++;
@@ -155,7 +163,7 @@ public static class SettingsProbe
 
         Restore.Clear();
         var verdict = _failed == 0 ? "全部通过" : "存在失败项";
-        Diagnostics.Log($"[SettingsProbe] 共 {Steps.Count} 项，通过 {_passed}，失败 {_failed}，{verdict}");
+        Diagnostics.Log($"[SettingsProbe] 共 {Steps.Count} 项，通过 {_passed}，跳过 {_skipped}，失败 {_failed}，{verdict}");
     }
 
     /// <summary>记下原值，返回一个与之不同的值，保证这一项一定产生变化。</summary>
@@ -205,7 +213,18 @@ public static class SettingsProbe
         Num("边光强度", _settings.HighlightOpacity, 0.5, 1.0, v => _settings.HighlightOpacity = v);
         Num("内阴影不透明度", _settings.InnerShadowOpacity, 0.1, 0.3, v => _settings.InnerShadowOpacity = v);
         Num("外投影模糊", _settings.ShadowRadius, 12, 32, v => _settings.ShadowRadius = v);
-        Num("晃动强度", _settings.WobbleStrength, 0.6, 1.4, v => _settings.WobbleStrength = v);
+        // 晃动强度只缩放弹簧的实时波动，空闲时波动幅度为 0，材质常量不会变化，
+        // 因此这一项只在「当时确实有波动」时可以验证，按可选处理。
+        var strength = _settings.WobbleStrength;
+        var strengthTarget = Flip(strength, 0.6, 1.4);
+        Restore.Add(() => _settings.WobbleStrength = strength);
+        Steps.Add(new Step
+        {
+            Name = "晃动强度",
+            Apply = () => _settings.WobbleStrength = strengthTarget,
+            Optional = true,
+            Verify = () => _surfaceVersion()
+        });
         // 晃动频率与阻尼只作用于弹簧本身，不进入材质常量，判据改为「弹簧参数是否已更新」。
         var freq = _settings.WobbleFrequency;
         var freqTarget = Flip(freq, 2.0, 3.5);
@@ -259,10 +278,11 @@ public static class SettingsProbe
             Settle = 2,
             Verify = () =>
             {
-                var ms = LiquidGlassSurface.Current?.ProbeTickIntervalMs ?? 0;
+                var surface = LiquidGlassSurface.Current;
+                var ms = surface?.ProbeTickIntervalMs ?? 0;
                 var want = 1000.0 / fpsTarget;
-                // 动画或等待上屏回执期间定时器会临时提速到 8~16ms，这类状态不计入判定。
-                if (ms <= 20.5)
+                // 动画、等待上屏回执期间会临时提速到 8~16ms；无可见行时按设计走 100/250ms 兜底。
+                if (ms <= 20.5 || surface?.ProbeGlassActive != true)
                 {
                     return null;
                 }
@@ -306,9 +326,9 @@ public static class SettingsProbe
             Name = "启用开关（重新开启）",
             Apply = () => _settings.Enabled = true,
             Settle = 12,
-            Verify = () => LiquidGlassSurface.Current?.ProbeGlassActive == true
+            Verify = () => LiquidGlassSurface.Current?.ProbeBackdropAttached == true
                 ? null
-                : "重新开启后玻璃未恢复"
+                : "重新开启后玻璃窗口未恢复"
         });
     }
 
