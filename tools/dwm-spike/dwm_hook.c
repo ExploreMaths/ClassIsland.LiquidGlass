@@ -17,7 +17,7 @@
 #define CFG_PATH  "C:\\Windows\\Temp\\dwm-hook-probe.txt"
 #define LOG_PATH  "C:\\Windows\\Temp\\dwm-hook-hit.log"
 #define RUN_MS    10000
-#define LOG_EVERY 120
+#define LOG_EVERY 10
 
 static volatile LONG  g_hits = 0;
 static volatile LONG  g_logged = 0;
@@ -61,7 +61,7 @@ void DwmHookTick(void)
         return;
     }
 
-    if ((n % LOG_EVERY) == 0) {
+    if (n <= 3 || (n % LOG_EVERY) == 0) {
         QueryPerformanceCounter(&now);
         tracef("hit n=%ld tid=%lu qpc=%lld", (long)n, (unsigned long)GetCurrentThreadId(),
              (long long)now.QuadPart);

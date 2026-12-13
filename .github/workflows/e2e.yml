@@ -1003,7 +1003,7 @@ jobs:
           Copy-Item -LiteralPath $log -Destination out -Force
 
           $text = Get-Content -LiteralPath $log -Encoding UTF8
-          if (-not ($text -match '^hooked target=0x[0-9A-Fa-f]+ trampoline=0x[0-9A-Fa-f]+')) {
+          if (-not ($text -match '^hooked target=[0-9A-Fa-fx]+ trampoline=[0-9A-Fa-fx]+')) {
             throw '没有成功建立挂钩'
           }
           if (-not ($text -match '^disabled=0 hits=(\d+)')) {
