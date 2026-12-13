@@ -5,8 +5,8 @@
 
 .DESCRIPTION
     验证「以管理员身份向 dwm.exe 创建远程线程并执行我们自己的代码」是否成立。
-    流程：打开目标进程 -> 写入载荷 DLL 路径 -> 远程调用 LoadLibraryW -> 读取线程返回值
-          -> 枚举目标进程模块确认载荷已加载 -> 读取载荷写入的标记 -> FreeLibrary 卸载并释放内存。
+    流程：打开目标进程 -> 比对 kernel32 基址 -> 写入载荷路径 -> 远程 LoadLibraryW
+          -> 读取线程返回值 -> 枚举目标模块确认载荷已加载 -> 读取载荷标记 -> 卸载并释放内存。
 
     本脚本不挂钩任何函数，不改变目标进程的渲染行为；无论成败都会清理现场。
 
@@ -17,7 +17,7 @@
     只做权限与基址检查，不执行注入。
 
 .PARAMETER NoSelfElevate
-    不做自提权重启。用于 CI 等已经以管理员运行、无法弹出 UAC 的环境。
+    不做自提权重启。用于 CI 等已以管理员运行、无法弹出 UAC 的环境。
 
 .NOTES
     风险：目标进程在远程线程执行期间若异常，桌面窗口管理器会由系统重启，
@@ -54,25 +54,12 @@ function Test-Elevated {
 }
 
 if (-not ('Spike.Api' -as [type])) {
-Add-Type -TypeDefinition @'
+    Add-Type -TypeDefinition @'
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 
 namespace Spike {
-
-[StructLayout(LayoutKind.Sequential)]
-public struct MODULEENTRY32 {
-    public int dwSize;
-    public int th32ModuleID;
-    public int th32ProcessID;
-    public int GlblcntUsage;
-    public int ProccntUsage;
-    public IntPtr modBaseAddr;
-    public int modBaseSize;
-    public IntPtr hModule;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string szModule;
-    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string szExePath;
-}
 
 public static class Api {
     public const uint PROCESS_CREATE_THREAD     = 0x0002;
@@ -84,8 +71,6 @@ public static class Api {
     public const uint MEM_RESERVE = 0x2000;
     public const uint MEM_RELEASE = 0x8000;
     public const uint PAGE_READWRITE = 0x04;
-    public const uint TH32CS_SNAPMODULE   = 0x00000008;
-    public const uint TH32CS_SNAPMODULE32 = 0x00000010;
 
     [DllImport("kernel32.dll", SetLastError = true)]
     public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
@@ -118,28 +103,25 @@ public static class Api {
     public static extern IntPtr GetProcAddress(IntPtr module, string name);
 
     [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr CreateToolhelp32Snapshot(uint flags, int pid);
+    public static extern bool EnumProcessModules(IntPtr process, IntPtr[] modules, int size, out int needed);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern bool Module32FirstW(IntPtr snapshot, ref MODULEENTRY32 entry);
+    public static extern int GetModuleBaseNameW(IntPtr process, IntPtr module, StringBuilder name, int size);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern bool Module32NextW(IntPtr snapshot, ref MODULEENTRY32 entry);
-
-    public static IntPtr FindModule(int pid, string name) {
-        IntPtr snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
-        if (snapshot == new IntPtr(-1)) return IntPtr.Zero;
-        try {
-            MODULEENTRY32 entry = new MODULEENTRY32();
-            entry.dwSize = Marshal.SizeOf(typeof(MODULEENTRY32));
-            if (!Module32FirstW(snapshot, ref entry)) return IntPtr.Zero;
-            do {
-                if (string.Equals(entry.szModule, name, StringComparison.OrdinalIgnoreCase)) return entry.modBaseAddr;
-            } while (Module32NextW(snapshot, ref entry));
-            return IntPtr.Zero;
-        } finally {
-            CloseHandle(snapshot);
+    // 在目标进程的模块表里按文件名查找模块基址；找不到返回 IntPtr.Zero。
+    public static IntPtr FindModule(IntPtr process, string name) {
+        IntPtr[] buffer = new IntPtr[1024];
+        int needed = 0;
+        if (!EnumProcessModules(process, buffer, buffer.Length * IntPtr.Size, out needed)) return IntPtr.Zero;
+        int count = needed / IntPtr.Size;
+        if (count > buffer.Length) count = buffer.Length;
+        StringBuilder sb = new StringBuilder(260);
+        for (int i = 0; i < count; i++) {
+            sb.Length = 0;
+            if (GetModuleBaseNameW(process, buffer[i], sb, sb.Capacity) == 0) continue;
+            if (string.Equals(sb.ToString(), name, StringComparison.OrdinalIgnoreCase)) return buffer[i];
         }
+        return IntPtr.Zero;
     }
 }
 }
@@ -182,30 +164,7 @@ if (-not (Test-Path -LiteralPath $Target)) {
 }
 Write-Step ('载荷：{0}（{1} 字节）' -f $Target, (Get-Item -LiteralPath $Target).Length)
 
-$localKernel32 = [Spike.Api]::GetModuleHandleW('kernel32.dll')
-$loadLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'LoadLibraryW')
-$freeLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'FreeLibrary')
-Write-Step ('本进程 kernel32=0x{0:X}  LoadLibraryW=0x{1:X}' -f [int64]$localKernel32, [int64]$loadLibrary)
-
-# 远程线程的入口地址取自本进程；两进程基址不一致时跳过去就是野指针，
-# 会直接把 DWM 打死，所以这一步必须比对再放行。
-$remoteKernel32 = [Spike.Api]::FindModule($dwm.Id, 'kernel32.dll')
-if ($remoteKernel32 -eq [IntPtr]::Zero) {
-    Write-Step '无法枚举目标进程模块，无法确认基址一致性，终止。' 'ERROR'
-    throw '枚举目标模块失败'
-}
-Write-Step ('目标 kernel32=0x{0:X}' -f [int64]$remoteKernel32)
-if ($remoteKernel32 -ne $localKernel32) {
-    Write-Step '两进程 kernel32 基址不一致，跳过注入。' 'ERROR'
-    throw '基址不一致'
-}
-
-if ($DryRun) {
-    Write-Step 'DryRun：检查全部通过，未执行注入。' 'OK'
-    return
-}
-
-# ---------------------------------------------------------------- 1. 申请内存并写入路径
+# ---------------------------------------------------------------- 1. 打开进程并比对基址
 $access = [Spike.Api]::PROCESS_CREATE_THREAD -bor
           [Spike.Api]::PROCESS_VM_OPERATION -bor
           [Spike.Api]::PROCESS_VM_WRITE -bor
@@ -219,6 +178,33 @@ if ($hProcess -eq [IntPtr]::Zero) {
 }
 Write-Step 'OpenProcess 成功'
 
+$localKernel32 = [Spike.Api]::GetModuleHandleW('kernel32.dll')
+$loadLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'LoadLibraryW')
+$freeLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'FreeLibrary')
+Write-Step ('本进程 kernel32=0x{0:X}  LoadLibraryW=0x{1:X}' -f [int64]$localKernel32, [int64]$loadLibrary)
+
+# 远程线程入口取自本进程；两进程基址不一致时跳过去就是野指针，会把 DWM 打死，
+# 所以这一步必须先比对再放行。
+$remoteKernel32 = [Spike.Api]::FindModule($hProcess, 'kernel32.dll')
+if ($remoteKernel32 -eq [IntPtr]::Zero) {
+    Write-Step ('无法枚举目标进程模块，err={0}' -f [Runtime.InteropServices.Marshal]::GetLastWin32Error()) 'ERROR'
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
+    throw '枚举目标模块失败'
+}
+Write-Step ('目标 kernel32=0x{0:X}' -f [int64]$remoteKernel32)
+if ($remoteKernel32 -ne $localKernel32) {
+    Write-Step '两进程 kernel32 基址不一致，跳过注入。' 'ERROR'
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
+    throw '基址不一致'
+}
+
+if ($DryRun) {
+    Write-Step 'DryRun：检查全部通过，未执行注入。' 'OK'
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
+    return
+}
+
+# ---------------------------------------------------------------- 2. 写入路径
 $byteCount = ($Target.Length + 1) * 2
 $size = [UIntPtr]([uint32]$byteCount)
 $remoteMemory = [Spike.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, $size,
@@ -240,7 +226,7 @@ if (-not [Spike.Api]::WriteProcessMemory($hProcess, $remoteMemory, $pathBytes, $
 }
 Write-Step ('路径已写入远程内存（{0} 字节）' -f $written.ToUInt32())
 
-# ---------------------------------------------------------------- 2. 远程执行
+# ---------------------------------------------------------------- 3. 远程执行
 $threadId = 0
 $hThread = [Spike.Api]::CreateRemoteThread($hProcess, [IntPtr]::Zero, [UIntPtr]::Zero,
     $loadLibrary, $remoteMemory, 0, [ref]$threadId)
@@ -259,12 +245,15 @@ Write-Step ('线程返回值（模块句柄）=0x{0:X}' -f [int64]$exitCode)
 $ok = $false
 if ($exitCode -ne [IntPtr]::Zero) {
     $moduleName = Split-Path -Leaf $Target
-    $remoteBase = [Spike.Api]::FindModule($dwm.Id, $moduleName)
+    $remoteBase = [Spike.Api]::FindModule($hProcess, $moduleName)
     Write-Step ('目标进程模块表：{0} 基址=0x{1:X}' -f $moduleName, [int64]$remoteBase)
     $ok = ($remoteBase -ne [IntPtr]::Zero)
 }
+else {
+    Write-Step 'LoadLibraryW 在目标进程内返回 0。' 'ERROR'
+}
 
-# ---------------------------------------------------------------- 3. 读取载荷标记
+# ---------------------------------------------------------------- 4. 读取载荷标记
 if ($ok) {
     Start-Sleep -Milliseconds 300
     $hit = $null
@@ -280,7 +269,7 @@ if ($ok) {
     }
 }
 
-# ---------------------------------------------------------------- 4. 卸载并清理
+# ---------------------------------------------------------------- 5. 卸载并清理
 $freeMemory = [Spike.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, [UIntPtr]([uint32]8),
     ([Spike.Api]::MEM_COMMIT -bor [Spike.Api]::MEM_RESERVE),
     [Spike.Api]::PAGE_READWRITE)
