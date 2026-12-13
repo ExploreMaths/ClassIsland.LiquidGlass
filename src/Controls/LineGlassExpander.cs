@@ -35,7 +35,7 @@ public class LineGlassExpander : SettingsExpander
 
         Header = "液态玻璃";
         Description = "该行是否显示玻璃。只有显示与不显示两种状态，与任何透明度设置无关。";
-        IconSource = new FluentIconSource("\uE7F4");
+        IconSource = new FluentIconSource("\uE794");
 
         _toggle = new ToggleSwitch
         {

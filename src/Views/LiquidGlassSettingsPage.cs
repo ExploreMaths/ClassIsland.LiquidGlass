@@ -55,7 +55,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Classes.Add("animated-intro");
 
         // ── 材质 ────────────────────────────────────────────────
-        panel.Children.Add(Group("材质", "\uE790"));
+        panel.Children.Add(Group("材质", "\uE794"));
 
         var presetBox = new ComboBox
         {
@@ -65,22 +65,22 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE81E", presetBox);
+        var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE8F1", presetBox);
         panel.Children.Add(presetRow);
 
         // 透镜类预设（Transparent / Adaptive）专属：折射为总开关；折射开启后显示
         // 「边缘反射」（深度分量依附于折射位移）与「边缘彩色」（色散采样折射位移）。
         var edgeRefractionRow = ToggleRow("边缘折射",
             "玻璃边缘的光线弯折（背景在边缘向内偏移）。关闭后边缘完全直通。仅 Transparent / Adaptive 预设生效。",
-            "\uE9D9",
+            "\uE8A3",
             v => _settings.EdgeRefraction = v, _settings.EdgeRefraction);
         var edgeReflectionRow = ToggleRow("边缘反射",
             "在折射上叠加向心深度分量（凸起厚度感、高光聚集）。仅在「边缘折射」开启时生效。",
-            "\uE793",
+            "\uEA80",
             v => _settings.EdgeReflection = v, _settings.EdgeReflection);
         var edgeChromaticRow = ToggleRow("边缘彩色",
             "在边缘折射上叠加色散彩虹纹。仅在「边缘折射」开启时生效。",
-            "\uF4A5",
+            "\uF354",
             v => _settings.EdgeChromatic = v, _settings.EdgeChromatic);
         panel.Children.Add(edgeRefractionRow);
         panel.Children.Add(edgeReflectionRow);
@@ -121,7 +121,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         };
 
         // ── 背景 ────────────────────────────────────────────────
-        panel.Children.Add(Group("背景", "\uE771"));
+        panel.Children.Add(Group("背景", "\uEAC7"));
 
         // 2.x 只有一条背景来源：桌面复制（Desktop Duplication）。旧的 wallpaper / none / auto
         // 分支属于 1.x 的放大镜抓屏路径，随该路径一并移除，因此不再提供该选项。
@@ -130,19 +130,19 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // 画面本身随合成器节拍上屏，该值改不动任何可见行为。
 
         // ── 行为 ────────────────────────────────────────────────
-        panel.Children.Add(Group("行为", "\uE713"));
+        panel.Children.Add(Group("行为", "\uF8B0"));
 
         // 「截屏时排除本窗口」不再提供：2.x 用桌面复制抓屏，玻璃窗口与宿主窗口必须始终排除出捕获，
         // 否则桌面复制会把玻璃自身抓回去，形成层层反馈的糊图。该开关在 2.x 无法生效，故移除。
 
         panel.Children.Add(ToggleRow("透明化主界面行背景",
             "由插件直接清除主界面行的底色，无需依赖主题包即可呈现玻璃效果。",
-            "\uE7B8",
+            "\uEF1F",
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
         panel.Children.Add(Row("诊断日志",
             "记录窗口排除的校验结果、抓取失败原因与背景变化量。实时桌面显示异常时，请附上该文件以便定位。",
-            "\uEA37",
+            "\uE9D9",
             LogButton()));
 
         Content = new ScrollViewer
@@ -173,7 +173,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             Header = "自定义材质",
             Description = "以下参数仅在预设为「自定义」时参与渲染计算。",
-            IconSource = new FluentIconSource("\uE790"),
+            IconSource = new FluentIconSource("\uE794"),
             IsExpanded = true,
             IsVisible = false,
             Margin = new Thickness(0, 4, 0, 0)
