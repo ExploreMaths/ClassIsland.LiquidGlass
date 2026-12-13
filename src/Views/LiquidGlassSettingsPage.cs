@@ -20,7 +20,7 @@ namespace ClassIsland.LiquidGlass.Views;
 /// （Header + Description + 右侧 Footer 控件），一个分组里有多条时用 <see cref="SettingsExpanderItem"/>。
 /// 界面仍然全部用代码构建，不引入 XAML 文件。
 /// </summary>
-[SettingsPageInfo("classisland.liquidglass.settings", "液态玻璃", "\uE7FB", "\uE7FB")]
+[SettingsPageInfo("classisland.liquidglass.settings", "液态玻璃", "\uEE69", "\uEE69")]
 public class LiquidGlassSettingsPage : SettingsPageBase
 {
     private readonly GlassSettings _settings;
@@ -173,7 +173,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             Header = "自定义材质",
             Description = "以下参数仅在预设为「自定义」时参与渲染计算。",
-            IconSource = new FluentIconSource("\uE7FB"),
+            IconSource = new FluentIconSource("\uEE69"),
             IsExpanded = true,
             IsVisible = false,
             Margin = new Thickness(0, 4, 0, 0)
