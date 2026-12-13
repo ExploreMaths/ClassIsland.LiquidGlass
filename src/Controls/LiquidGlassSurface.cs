@@ -15,6 +15,7 @@ using Avalonia.Skia;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using ClassIsland.LiquidGlass.Animation;
+using ClassIsland.Core.Models.Components;
 using ClassIsland.LiquidGlass.Models;
 using ClassIsland.LiquidGlass.Interop;
 using ClassIsland.LiquidGlass.Rendering;
@@ -178,6 +179,7 @@ public sealed class LiquidGlassSurface : Control
         base.OnAttachedToVisualTree(e);
 
         _itemsControl ??= FindItemsControl();
+        LineGlassInjector.Attach(_window, _itemsControl);
 
         StartDcomp();
 
@@ -559,6 +561,17 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
+            // 「主界面行设置」里的液态玻璃开关：关闭的行整行不产生玻璃，
+            // 开启的行强制产生玻璃并忽略该行的背景不透明度。未设置时沿用原逻辑。
+            var lineSettings = container.DataContext as MainWindowLineSettings;
+            var lineOverride = LineGlassStore.OverrideFor(items, lineSettings);
+            if (lineOverride == false)
+            {
+                continue;
+            }
+
+            var forced = lineOverride == true;
+
             // 实际可见的是容器内的 .line-background 边框（宽度可能小于整行容器），
             // 优先按它描出玻璃形状，找不到才退回容器本身。
             var shapes = new List<GlassRect>();
@@ -593,7 +606,7 @@ public sealed class LiquidGlassSurface : Control
                 // 并集宽度随之阶跃，弹簧被迫收缩或回弹，表现为「鼠标一动玻璃就变形、忽隐忽现」。
                 // 淡出属于观感，不应参与几何判定：透明度继续按 alpha 传给着色器即可。
                 var visualOpacity = RowOpacity(border);
-                if (visualOpacity <= 0.0)
+                if (!forced && visualOpacity <= 0.0)
                 {
                     continue;
                 }
@@ -602,8 +615,9 @@ public sealed class LiquidGlassSurface : Control
                 // 只要岛屿存在背景（BackgroundOpacity > 0），即整块显示为不透明玻璃；BackgroundOpacity=0
                 // 则无岛屿，整行不产生玻璃。岛屿的半透明底色已由本插件置空，玻璃若再乘一次 0.5，
                 // 只会和背后没折射过的桌面混叠，把折射、色散全冲淡。
-                var islandOpacity = Math.Clamp(border.Opacity, 0.0, 1.0);
-                if (islandOpacity <= 0.001)
+                // 行设置里显式开启玻璃时，背景不透明度不再参与判断。
+                var islandOpacity = forced ? 1.0 : Math.Clamp(border.Opacity, 0.0, 1.0);
+                if (!forced && islandOpacity <= 0.001)
                 {
                     continue;
                 }
@@ -611,8 +625,10 @@ public sealed class LiquidGlassSurface : Control
                 // 悬浮淡出（IsLineFaded 将 MainWindowLine 的 Opacity 设为 0.05）仍需作用于玻璃；
                 // 整条链中还包含岛屿 α 与行不透明度设置，需先除回，仅保留淡出与窗口级不透明度。
                 var rowSettingOpacity = ReadRowSettingOpacity(container);
-                var fade = visualOpacity / Math.Max(islandOpacity * rowSettingOpacity, 0.000001);
-                var alpha = Math.Clamp(fade, 0.0, 1.0);
+                var opacityChain = forced
+                    ? RowOpacity(border.GetVisualParent() ?? border)
+                    : visualOpacity / Math.Max(islandOpacity, 0.000001);
+                var alpha = Math.Clamp(opacityChain / Math.Max(rowSettingOpacity, 0.000001), 0.0, 1.0);
 
                 var borderMatrix = border.TransformToVisual(this);
                 if (borderMatrix == null)

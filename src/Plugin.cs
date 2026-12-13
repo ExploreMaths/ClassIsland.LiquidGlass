@@ -57,6 +57,9 @@ public class Plugin : PluginBase
         services.AddSingleton<LiquidGlassController>();
         services.AddSettingsPage<LiquidGlassSettingsPage>();
 
+        // 主界面行设置里的「是否显示玻璃」覆盖项，独立于插件设置另存。
+        LineGlassStore.Initialize(PluginConfigFolder);
+
         Diagnostics.LogEnvironment();
 
         // AppStarted 在插件 Initialize 之后触发，此时 MainWindow 已创建。
