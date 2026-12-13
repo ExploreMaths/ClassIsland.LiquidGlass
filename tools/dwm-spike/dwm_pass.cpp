@@ -151,6 +151,37 @@ static void make_reference()
 }
 
 
+/// 判断候选地址是否真的是一台 D3D11 设备：虚表本身可读，且前三个方法
+/// （QueryInterface / AddRef / Release）都落在同一个模块的可执行段里。
+/// 堆上也可能出现「某个字段恰好等于虚表指针」的普通内存，直接按其方法调用会崩掉工作线程。
+static bool looks_like_device(void* p, void* wantVt)
+{
+    if (!readable(p, sizeof(void*))) return false;
+    if (*(void**)p != wantVt) return false;
+    if (!readable(wantVt, 3 * sizeof(void*))) return false;
+
+    void** vt = (void**)wantVt;
+    HMODULE vtMod = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)vt, &vtMod) || !vtMod)
+    {
+        return false;
+    }
+
+    for (int i = 0; i < 3; i++)
+    {
+        HMODULE m = nullptr;
+        if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCSTR)vt[i], &m) || !m)
+        {
+            return false;
+        }
+        if (m != vtMod) return false;
+    }
+
+    return true;
+}
+
 /// 按虚表指针收集所有候选设备对象：载荷与 dwm 同进程，
 /// 不同适配器上可能同时存在多台设备，渲染目标只在其中一台的立即上下文里有绑定，
 /// 因此要把候选全部取出，由渲染线程逐个试。
@@ -181,6 +212,7 @@ static int collect_objects(void* wantVt, void** out, int max)
         for (; p <= end; p += sizeof(void*))
         {
             if (*(const unsigned char* const*)p != (const unsigned char*)wantVt) continue;
+            if (!looks_like_device((void*)p, wantVt)) continue;
             out[found++] = (void*)p;
             if (found >= max) break;
         }
@@ -463,7 +495,15 @@ static DWORD WINAPI worker(LPVOID)
             ID3D11Device* dev = (ID3D11Device*)objs[i];
             ID3D11DeviceContext* ctx = nullptr;
             // ID3D11Device::GetImmediateContext 是取值方法，返回 void，只能按是否拿到对象判断。
-            dev->GetImmediateContext(&ctx);
+            // 调用前已用 looks_like_device 校验，这里再加一层异常保护，避免把工作线程带走。
+            __try
+            {
+                dev->GetImmediateContext(&ctx);
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                ctx = nullptr;
+            }
             if (ctx)
             {
                 g_ctxs[g_ctxCount++] = ctx;
