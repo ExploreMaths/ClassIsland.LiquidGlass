@@ -103,7 +103,7 @@ namespace SymDump
                     int nameLen = Marshal.ReadInt32(info, 76);
                     if (address == 0 || nameLen <= 0) return true;
 
-                    string name = Marshal.PtrToStringUni(info + 84, nameLen) ?? string.Empty;
+                    string name = Marshal.PtrToStringAnsi(info + 84, nameLen) ?? string.Empty;
                     if (name.Length == 0) return true;
 
                     hits.Add($"{name}  RVA=0x{address - (long)moduleBase:X}");
