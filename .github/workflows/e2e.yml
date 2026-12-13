@@ -883,6 +883,12 @@ jobs:
           if (-not (Test-Path $dll)) { throw "载荷未生成：$dll" }
           Write-Host ("载荷已生成：{0}（{1} 字节）" -f $dll, (Get-Item $dll).Length)
 
+      - name: 解析 dwmcore 符号（只读，不注入）
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\resolve-symbols.ps1
+          if ($LASTEXITCODE -ne 0) { throw "符号解析失败，退出码 $LASTEXITCODE" }
+
       - name: 注入 dwm.exe 并校验
         shell: pwsh
         run: |
@@ -918,3 +924,4 @@ jobs:
             out/dwm-spike.log
             out/dwm_payload.dll
             out/dwm-spike-payload.log
+            out/dwm-symbols.txt
