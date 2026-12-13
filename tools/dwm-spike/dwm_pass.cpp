@@ -462,14 +462,15 @@ static DWORD WINAPI worker(LPVOID)
         {
             ID3D11Device* dev = (ID3D11Device*)objs[i];
             ID3D11DeviceContext* ctx = nullptr;
-            HRESULT hr = dev->GetImmediateContext(&ctx);
-            if (hr == S_OK && ctx)
+            // ID3D11Device::GetImmediateContext 是取值方法，返回 void，只能按是否拿到对象判断。
+            dev->GetImmediateContext(&ctx);
+            if (ctx)
             {
                 g_ctxs[g_ctxCount++] = ctx;
             }
             else
             {
-                logf("候选设备 %d 取上下文失败 hr=0x%08lX", i, (unsigned long)hr);
+                logf("候选设备 %d 取不到立即上下文", i);
             }
         }
     }
