@@ -10,6 +10,7 @@
  */
 
 #include <windows.h>
+#include <stdio.h>
 
 static const char *kLogPaths[] = {
     "C:\\Windows\\Temp\\dwm-spike-payload.log",
@@ -26,7 +27,8 @@ static void WriteMarker(void)
     QueryPerformanceCounter(&qpc);
     GetModuleFileNameA(NULL, imagePath, MAX_PATH);
 
-    wsprintfA(line,
+    sprintf_s(line,
+              sizeof(line),
               "payload pid=%lu tid=%lu qpc=%I64d tick=%lu parent=%s\r\n",
               (unsigned long)GetCurrentProcessId(),
               (unsigned long)GetCurrentThreadId(),
