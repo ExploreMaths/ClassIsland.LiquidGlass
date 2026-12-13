@@ -953,9 +953,14 @@ internal sealed class BackdropWindow : IDisposable
                     if (++_latCount >= 120)
                     {
                         Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms " +
-                                        $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms 帧数={_latCount}");
+                                        $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms " +
+                                        $"GPU 平均 {(_gpuCount == 0 ? 0 : _gpuSum / _gpuCount):F2}ms 最大 {_gpuMax:F2}ms " +
+                                        $"帧数={_latCount}");
                         _phSum = 0;
                         _phMax = 0;
+                        _gpuSum = 0;
+                        _gpuMax = 0;
+                        _gpuCount = 0;
                         _latSum = 0; _latMax = 0; _latCount = 0;
                     }
                 }
@@ -1812,6 +1817,16 @@ internal sealed class BackdropWindow : IDisposable
     private double _latSum;
     private double _phSum;
     private double _phMax;
+
+    // 单帧 GPU 耗时统计：两组查询交替使用，读取永远落后一帧。
+    private readonly ID3D11Query?[] _gpuDisjoint = new ID3D11Query?[2];
+    private readonly ID3D11Query?[] _gpuBeginTs = new ID3D11Query?[2];
+    private readonly ID3D11Query?[] _gpuEndTs = new ID3D11Query?[2];
+    private int _gpuSlot;
+    private bool _gpuSupported = true;
+    private double _gpuSum;
+    private double _gpuMax;
+    private int _gpuCount;
     private double _latMax;
     private int _latCount;
     private int _presentCount;
@@ -2000,6 +2015,8 @@ internal sealed class BackdropWindow : IDisposable
         if (_swapChain == null || _backBufferRtv == null || _screenSrv == null) return;
         if (bands.Length == 0) return;
 
+        GpuMarkBegin();
+
         // 交换链可能大于实际玻璃（64px 步进的余量），每帧先将整张清为全透明，
         // 否则余量区会残留上一帧的像素。
         _context.ClearRenderTargetView(_backBufferRtv, new Color4(0f, 0f, 0f, 0f));
@@ -2127,6 +2144,129 @@ internal sealed class BackdropWindow : IDisposable
         _context.PSSetShaderResource(1, null);
         _context.PSSetShaderResource(2, null);
         _context.OMSetRenderTargets((ID3D11RenderTargetView?)null);
+
+        GpuMarkEnd();
+    }
+
+    /// <summary>
+    /// 单帧 GPU 耗时的起点标记。用两组时间戳查询交替记录：写入一组的同时读取另一组，
+    /// 读取带 DoNotFlush，绝不等待 GPU 完成，因此不会把测量成本加进热路径。
+    /// </summary>
+    private void GpuMarkBegin()
+    {
+        if (!_gpuSupported)
+        {
+            return;
+        }
+
+        if (!EnsureGpuQueries())
+        {
+            return;
+        }
+
+        ReadGpuTime(_gpuSlot ^ 1);
+        _gpuSlot ^= 1;
+        var slot = _gpuSlot;
+        _context.Begin(_gpuDisjoint[slot]!);
+        _context.End(_gpuBeginTs[slot]!);
+    }
+
+    /// <summary>单帧 GPU 耗时的终点标记，与 <see cref="GpuMarkBegin"/> 成对调用。</summary>
+    private void GpuMarkEnd()
+    {
+        if (!_gpuSupported || _gpuDisjoint[0] == null)
+        {
+            return;
+        }
+
+        var slot = _gpuSlot;
+        _context.End(_gpuEndTs[slot]!);
+        _context.End(_gpuDisjoint[slot]!);
+    }
+
+    /// <summary>创建时间戳查询对象；设备不支持时置位并就此放弃统计。</summary>
+    private bool EnsureGpuQueries()
+    {
+        if (_gpuDisjoint[0] != null)
+        {
+            return true;
+        }
+
+        try
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                _gpuDisjoint[i] = _device.CreateQuery(new QueryDescription(QueryType.TimestampDisjoint));
+                _gpuBeginTs[i] = _device.CreateQuery(new QueryDescription(QueryType.Timestamp));
+                _gpuEndTs[i] = _device.CreateQuery(new QueryDescription(QueryType.Timestamp));
+            }
+
+            Diagnostics.Log("[GPU] 已启用单帧 GPU 耗时统计（时间戳查询）");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _gpuSupported = false;
+            Diagnostics.Log("[GPU] 时间戳查询不可用，跳过 GPU 耗时统计：" + ex.GetType().Name);
+            return false;
+        }
+    }
+
+    /// <summary>取回指定一组的结果并累计；未就绪直接跳过。</summary>
+    private unsafe void ReadGpuTime(int slot)
+    {
+        var disjointQuery = _gpuDisjoint[slot];
+        var beginQuery = _gpuBeginTs[slot];
+        var endQuery = _gpuEndTs[slot];
+        if (disjointQuery == null || beginQuery == null || endQuery == null)
+        {
+            return;
+        }
+
+        // D3D11_QUERY_DATA_TIMESTAMP_DISJOINT：8 字节频率 + 4 字节 Disjoint 标志（+4 填充）。
+        Span<byte> disjointBytes = stackalloc byte[16];
+        Span<byte> beginBytes = stackalloc byte[8];
+        Span<byte> endBytes = stackalloc byte[8];
+        fixed (byte* pDisjoint = disjointBytes)
+        fixed (byte* pBegin = beginBytes)
+        fixed (byte* pEnd = endBytes)
+        {
+            if (_context.GetData(disjointQuery, (IntPtr)pDisjoint, 16, AsyncGetDataFlags.DoNotFlush).Failure
+                || _context.GetData(beginQuery, (IntPtr)pBegin, 8, AsyncGetDataFlags.DoNotFlush).Failure
+                || _context.GetData(endQuery, (IntPtr)pEnd, 8, AsyncGetDataFlags.DoNotFlush).Failure)
+            {
+                return;
+            }
+
+            var disjointValue = BitConverter.ToInt32(disjointBytes[8..12]);
+            // Disjoint 置位说明显卡被抢占、频率不可信，本帧数据作废。
+            if (disjointValue != 0)
+            {
+                return;
+            }
+
+            var frequency = BitConverter.ToUInt64(disjointBytes[..8]);
+            if (frequency == 0)
+            {
+                return;
+            }
+
+            var begin = BitConverter.ToUInt64(beginBytes);
+            var end = BitConverter.ToUInt64(endBytes);
+            if (end <= begin)
+            {
+                return;
+            }
+
+            var ms = (end - begin) * 1000.0 / frequency;
+            _gpuSum += ms;
+            if (ms > _gpuMax)
+            {
+                _gpuMax = ms;
+            }
+
+            _gpuCount++;
+        }
     }
 
     private static ID3D11VertexShader CompileVs(ID3D11Device device, string source, string entry)

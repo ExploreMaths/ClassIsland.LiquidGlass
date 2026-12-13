@@ -759,6 +759,18 @@ jobs:
           Write-Host ("拍后相位：各组平均的均值 {0:F2}ms，单帧最大 {1:F2}ms（{2} 组）" -f $mean, $peak, $avg.Count)
           if ($mean -ge 14.0) { throw "平均相位 $mean ms 已贴近一个刷新周期（16.7ms），提交随时整帧推迟" }
 
+          # GPU 单帧耗时必须落在一个刷新周期内：超过就整帧掉一拍，再怎么配速也补不回来。
+          $gpu = @($lat | ForEach-Object {
+              if ($_.Line -match 'GPU 平均 ([0-9.]+)ms 最大 ([0-9.]+)ms') { [double]$Matches[1] }
+            })
+          if ($gpu.Count -eq 0) { throw "没有 GPU 耗时统计：时间戳查询未生效" }
+          $gpuMean = ($gpu | Measure-Object -Average).Average
+          $gpuMax = @($lat | ForEach-Object {
+              if ($_.Line -match 'GPU 平均 [0-9.]+ms 最大 ([0-9.]+)ms') { [double]$Matches[1] }
+            }) | Measure-Object -Maximum
+          Write-Host ("GPU 单帧：各组平均的均值 {0:F2}ms，单帧最大 {1:F2}ms" -f $gpuMean, $gpuMax.Maximum)
+          if ($gpuMean -ge 16.7) { throw "GPU 单帧平均 $gpuMean ms 已超过一个刷新周期，必然掉帧" }
+
       - name: Summarize latency (motion backdrop)
         if: always()
         shell: pwsh
