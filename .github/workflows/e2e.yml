@@ -839,7 +839,10 @@ jobs:
             Start-Sleep -Milliseconds 500
           }
           if (-not (Test-Path $shotPng)) { throw '设置页截图没有生成' }
-          Write-Host ("PASS: 设置页整页截图已生成（{0} 字节）" -f (Get-Item $shotPng).Length)
+          $shotLen = (Get-Item $shotPng).Length
+          # 空白页渲染出来只有一两 KB，必须卡住这个下限，否则拿到的是空图。
+          if ($shotLen -lt 30000) { throw ("设置页截图疑似空白：{0} 字节" -f $shotLen) }
+          Write-Host ("PASS: 设置页整页截图已生成（{0} 字节）" -f $shotLen)
 
       - name: Check compositor pacing
         if: always()

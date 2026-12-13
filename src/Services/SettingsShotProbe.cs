@@ -2,9 +2,9 @@ using System;
 using System.IO;
 using Avalonia;
 using Avalonia.Controls;
-using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.LiquidGlass.Models;
 using ClassIsland.LiquidGlass.Views;
@@ -68,48 +68,70 @@ public static class SettingsShotProbe
     {
         try
         {
-            var settings = IAppHost.GetService<GlassSettings>();
-            var page = new LiquidGlassSettingsPage(settings);
-            Control body = page;
-            if (page.Content is ScrollViewer scroll)
+            var page = FindPage();
+            if (page == null)
             {
-                if (scroll.Content is Control inner)
-                {
-                    scroll.Content = null;
-                    body = inner;
-                }
+                Diagnostics.Log("[Shot] 没有在可视树里找到设置页");
+                return;
             }
 
-            var host = new Border
-            {
-                Background = new SolidColorBrush(Color.Parse("#1F1F1F")),
-                Padding = new Thickness(24),
-                Child = body
-            };
+            var scroll = page.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+            var body = (scroll?.Content as Control) ?? page;
+            var size = body.Bounds.Size;
+            Diagnostics.Log($"[Shot] 设置页控件 {size.Width:F0}×{size.Height:F0}，滚动内容高度 {(scroll?.Extent.Height ?? 0):F0}");
 
-            const double width = 900;
-            host.Measure(new Size(width, double.PositiveInfinity));
-            var height = host.DesiredSize.Height;
-            host.Arrange(new Rect(0, 0, width, height));
+            // 滚动视图里内容往往是「按视口宽度、自然高度」排好的，Bounds 就是整页尺寸。
+            var width = size.Width > 200 ? size.Width : 880;
+            var height = size.Height > 200 ? size.Height : (scroll?.Extent.Height ?? 0);
+            if (height < 200)
+            {
+                Diagnostics.Log("[Shot] 页面高度异常，放弃渲染");
+                return;
+            }
 
             const double scale = 2.0;
             var bitmap = new RenderTargetBitmap(
                 new PixelSize((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale)),
                 new Vector(96 * scale, 96 * scale));
-            bitmap.Render(host);
-
-            var dir = Path.GetDirectoryName(_output);
-            if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            using (bitmap)
             {
-                Directory.CreateDirectory(dir);
+                // 用离屏副本承载同一棵子树不可行（模板依赖窗口），直接渲染可视树里的内容控件。
+                bitmap.Render(body);
+                var dir = Path.GetDirectoryName(_output);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+
+                bitmap.Save(_output);
             }
 
-            bitmap.Save(_output);
             Diagnostics.Log($"[Shot] 设置页已渲染 {width:F0}×{height:F0} → {_output}");
         }
         catch (Exception ex)
         {
             Diagnostics.Log("[Shot] 渲染失败：" + ex.GetType().Name + " " + ex.Message);
         }
+    }
+
+    private static LiquidGlassSettingsPage? FindPage()
+    {
+        var lifetime = Application.Current?.ApplicationLifetime as
+            Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+        if (lifetime == null)
+        {
+            return null;
+        }
+
+        foreach (var window in lifetime.Windows)
+        {
+            var hit = window.GetVisualDescendants().OfType<LiquidGlassSettingsPage>().FirstOrDefault();
+            if (hit != null)
+            {
+                return hit;
+            }
+        }
+
+        return null;
     }
 }
