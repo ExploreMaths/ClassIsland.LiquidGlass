@@ -270,6 +270,22 @@ internal sealed class BackdropWindow : IDisposable
     private ID3D11ShaderResourceView? _innerBSrv;
     private bool _shadowDirty = true;
     private ID3D11ShaderResourceView? _screenSrv;
+
+    /// <summary>
+    /// 拖动外部窗口前的桌面快照。
+    /// </summary>
+    /// <remarks>
+    /// 桌面复制本身不含光标，但窗口拖动期间系统会合成一块含光标的临时位图，
+    /// 这块位图属于系统进程，无法用捕获排除移除。仅在拖动期间停止刷新只能保住
+    /// 「拖动开始那一帧」，而那一帧里光标往往已经进入画面。
+    /// 因此在左键按下、窗口尚未开始移动时先把干净的桌面复制到这张纹理，
+    /// 拖动期间改用它作为背景，光标与拖动位图都不会进入玻璃。
+    /// </remarks>
+    private ID3D11Texture2D? _dragSnapshot;
+    private ID3D11ShaderResourceView? _dragSnapshotSrv;
+    private int _dragSnapWidth;
+    private int _dragSnapHeight;
+
     private ID3D11Texture2D? _lumTex;
     private ID3D11RenderTargetView? _lumRtv;
     private ID3D11Texture2D? _lumStaging;
@@ -895,6 +911,11 @@ internal sealed class BackdropWindow : IDisposable
                         _acquires++;
                         try
                         {
+                            // 左键按下、窗口尚未开始移动：此刻画面干净，先把桌面存成快照。
+                            if (LeftButtonDown() && !_dragFreeze && IsForegroundForeign())
+                            {
+                                CaptureDragSnapshot(tex);
+                            }
                             BindScreenTexture(tex);
                             if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
                             {
@@ -945,7 +966,13 @@ internal sealed class BackdropWindow : IDisposable
                     // DWM，内容随时可能被改写，重画就会读到半旧或全黑的像素。
                     // 鼠标在岛屿上移动时几何逐帧变化，这条路径每帧都被走到，表现为持续闪黑。
                     // 改为在此处再抓一次帧；仍取不到则跳过本轮，保留上一帧画面。
-                    if (!dragFrozen && _capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
+                    if (dragFrozen && _dragSnapshotSrv != null)
+                    {
+                        Draw(rect, bands, p);
+                        _statDraw++;
+                        gotFrame = true;
+                    }
+                    else if (!dragFrozen && _capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
                     {
                         try
                         {
@@ -1643,6 +1670,16 @@ internal sealed class BackdropWindow : IDisposable
     /// 判定条件是左键按住、前台窗口不属于本进程、且该窗口的位置在两次采样间发生变化，
     /// 因此普通点击、拖动滚动条等不会触发冻结。
     /// </remarks>
+    private static bool LeftButtonDown() => (GetAsyncKeyState(0x01) & 0x8000) != 0;
+
+    private static bool IsForegroundForeign()
+    {
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return false;
+        GetWindowThreadProcessId(fg, out var pid);
+        return pid != GetCurrentProcessId();
+    }
+
     private bool UpdateForeignDrag()
     {
         if ((GetAsyncKeyState(0x01) & 0x8000) == 0)
@@ -2149,6 +2186,38 @@ internal sealed class BackdropWindow : IDisposable
         _shadowDirty = true;
     }
 
+    /// <summary>
+    /// 把当前桌面复制内容复制到拖动快照纹理。
+    /// </summary>
+    /// <remarks>只在左键按下、窗口尚未移动的瞬间调用，此时画面中不含拖动位图与光标。</remarks>
+    private void CaptureDragSnapshot(ID3D11Texture2D tex)
+    {
+        if (_context == null || _device == null) return;
+        var d = tex.Description;
+        if (_dragSnapshot == null || _dragSnapWidth != (int)d.Width || _dragSnapHeight != (int)d.Height)
+        {
+            _dragSnapshotSrv?.Dispose();
+            _dragSnapshot?.Dispose();
+            _dragSnapshot = _device.CreateTexture2D(new Texture2DDescription
+            {
+                Width = d.Width,
+                Height = d.Height,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = d.Format,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.ShaderResource,
+                CPUAccessFlags = CpuAccessFlags.None,
+                MiscFlags = ResourceOptionFlags.None
+            });
+            _dragSnapshotSrv = _device.CreateShaderResourceView(_dragSnapshot);
+            _dragSnapWidth = (int)d.Width;
+            _dragSnapHeight = (int)d.Height;
+        }
+        _context.CopyResource(_dragSnapshot, tex);
+    }
+
     private void BindScreenTexture(ID3D11Texture2D tex)
     {
         // DD 会在少数几张表面之间轮换；指针相同时复用 SRV，省去每帧创建的开销。
@@ -2237,7 +2306,8 @@ internal sealed class BackdropWindow : IDisposable
 
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
-        if (_swapChain == null || _backBufferRtv == null || _screenSrv == null) return;
+        var screenSrv = _dragFreeze && _dragSnapshotSrv != null ? _dragSnapshotSrv : _screenSrv;
+        if (_swapChain == null || _backBufferRtv == null || screenSrv == null) return;
         if (bands.Length == 0) return;
 
         GpuMarkBegin();
@@ -2300,7 +2370,7 @@ internal sealed class BackdropWindow : IDisposable
             _context.OMSetRenderTargets(_halfARtv!);
             _context.RSSetViewport(new Viewport(0, 0, texW, needH));
             _context.PSSetShader(_psDown);
-            _context.PSSetShaderResource(0, _screenSrv);
+            _context.PSSetShaderResource(0, screenSrv);
             if (dbg) Diagnostics.Log("[DComp] Draw：拷贝 + 色控");
             _context.Draw(3, 0);
 
@@ -2378,7 +2448,7 @@ internal sealed class BackdropWindow : IDisposable
         _context.OMSetRenderTargets(_backBufferRtv);
         _context.RSSetViewport(new Viewport(0, 0, fullW, fullH));
         _context.PSSetShader(_psComposite);
-        _context.PSSetShaderResource(0, sharp || colorOnly ? _screenSrv : _halfASrv);
+        _context.PSSetShaderResource(0, sharp || colorOnly ? screenSrv : _halfASrv);
         _context.PSSetShaderResource(1, _shadowASrv);
         _context.PSSetShaderResource(2, _innerASrv);
         if (dbg) Diagnostics.Log("[DComp] Draw：合成");
@@ -2590,6 +2660,10 @@ internal sealed class BackdropWindow : IDisposable
 
         ReleaseSwapChain();
         _screenSrv?.Dispose();
+        _dragSnapshotSrv?.Dispose();
+        _dragSnapshotSrv = null;
+        _dragSnapshot?.Dispose();
+        _dragSnapshot = null;
         _visual.Dispose();
         _target.Dispose();
         _dcomp.Dispose();
