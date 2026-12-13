@@ -190,7 +190,7 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct CbParams
+    internal struct CbParams
     {
         public float BX, BY;
         public float SX, SY;
@@ -373,6 +373,9 @@ internal sealed class BackdropWindow : IDisposable
     {
         window = null;
         error = string.Empty;
+
+        // 模糊内核自检：CI 里没有可比的画面，只能把模糊本身量化，见 BlurSelfTest。
+        BlurSelfTest.RunIfRequested();
 
         if (!DesktopDuplicationCapture.TryCreate(out var capture, out error) || capture == null)
         {

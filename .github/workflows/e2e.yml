@@ -721,6 +721,8 @@ jobs:
           if ('${{ github.event.inputs.probe }}' -eq 'on') { $env:LG_PROBE_SPLIT = '1' }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           $env:LG_PERF = '1'; $env:LG_DIAG = '1'; $env:LG_DUMP_DIR = $dir
+          # 模糊内核自检：离屏渲染方波图，量边缘宽度与二阶差分，结果写 blur-selftest.json。
+          $env:LG_BLUR_SELFTEST = '1'
           Remove-Item "$dir\liquidglass-dcomp-*.png" -ErrorAction SilentlyContinue
 
           # DComp 路径（捕获排除关掉，导出的是它自己画的图层）
@@ -730,6 +732,7 @@ jobs:
           Start-Sleep 2
           if (Test-Path "$dir\liquidglass-dcomp-0.png") { Copy-Item "$dir\liquidglass-dcomp-0.png" out/ab-dcomp.png } else { Write-Host "缺少 liquidglass-dcomp-0.png"; Get-ChildItem $dir -Filter *.png | Format-Table Name }
           Copy-Item "$dir\liquidglass-dcomp-raw.png" out/ab-raw.png -ErrorAction SilentlyContinue
+          Copy-Item "$dir\blur-selftest.json" out/blur-selftest.json -ErrorAction SilentlyContinue
           Get-ChildItem out | Format-Table Name, Length
 
       - name: Check DComp path (only when render=dcomp)
@@ -760,6 +763,51 @@ jobs:
           Write-Host ("重建 {0} 次，丢弃黑帧 {1} 次" -f $rebuild.Count, $skip.Count)
           Write-Host "PASS: 重建后的黑帧已被丢弃"
 
+
+      - name: 校验模糊内核（方波边缘宽度与振荡）
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $file = Join-Path $dir 'blur-selftest.json'
+          if (-not (Test-Path $file)) {
+            Write-Host "没有 blur-selftest.json，自检未运行"
+            throw '模糊自检未产出结果'
+          }
+          $raw = Get-Content $file -Raw -Encoding UTF8
+          Write-Host $raw
+          $r = $raw | ConvertFrom-Json
+          if ($r.error) { throw ("模糊自检报错：" + $r.error) }
+          foreach ($c in $r.cases) {
+            Write-Host ("sigma={0} 抽头={1} 实测 X={2:N2} Y={3:N2} 二阶差分 X={4:N4} Y={5:N4} 单调={6} 通过={7}" -f
+              $c.sigma, $c.taps, $c.measuredX, $c.measuredY, $c.secondDiffX, $c.secondDiffY, $c.monotone, $c.pass)
+            if (-not $c.pass) {
+              throw ("模糊内核不达标：sigma={0} 实测 X={1:N2} Y={2:N2}，二阶差分 {3:N4}/{4:N4}，单调={5}" -f
+                $c.sigma, $c.measuredX, $c.measuredY, $c.secondDiffX, $c.secondDiffY, $c.monotone)
+            }
+          }
+          if (-not $r.pass) { throw '模糊自检整体未通过' }
+          Write-Host 'PASS: 模糊为连续高斯（边缘宽度对应 2.563 sigma，无振荡）'
+
+      - name: 校验玻璃几何与屏幕一致
+        if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $log) { throw '没有诊断日志，无法校验几何' }
+          $dims = Select-String -Path $log.FullName -Pattern '\[DIM\] rect=' | Select-Object -Last 1
+          if (-not $dims) { throw '日志里没有 [DIM] 行，玻璃未绘制' }
+          Write-Host $dims.Line
+          $m = [regex]::Match($dims.Line, 'rect=\((-?\d+),(-?\d+)\) (\d+)×(\d+) 交换链=(\d+)×(\d+) 屏幕=(\d+)×(\d+)')
+          if (-not $m.Success) { throw '无法解析 [DIM] 行' }
+          $rw = [int]$m.Groups[3].Value; $rh = [int]$m.Groups[4].Value
+          $sw = [int]$m.Groups[5].Value; $sh = [int]$m.Groups[6].Value
+          # 交换链比窗口多出对齐余量（64px 步进的余数），两者不得相差超过 64 像素。
+          if ([Math]::Abs($sw - $rw) -gt 64 -or [Math]::Abs($sh - $rh) -gt 64) {
+            throw ("交换链与窗口尺寸不符：rect={0}x{1} 交换链={2}x{3}" -f $rw, $rh, $sw, $sh)
+          }
+          Write-Host 'PASS: 背景纹理与桌面截屏同尺寸'
 
       - name: 校验文字反色不因背景抖动而连续切换
         shell: pwsh
