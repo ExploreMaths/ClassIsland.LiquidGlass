@@ -1136,6 +1136,11 @@ public sealed class LiquidGlassSurface : Control
 
     private bool _freezeLifted = true;
 
+    // 文字反色的稳定性判据：仅在连续命中同一档位、且持续够久之后才真正切换。
+    private double _lumCandidateLevel = -1;
+    private int _lumCandidateTicks;
+    private DateTime _lumCandidateSince;
+
     /// <summary>将亮度平滑为灰度前景色并写回宿主设置（约 1 秒到位，与上游 tween(1000) 接近）。</summary>
     private void StepAdaptiveForeground(double dt)
     {
@@ -1164,9 +1169,8 @@ public sealed class LiquidGlassSurface : Control
 
         // 仅取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：当前为白字时，需明显变亮才转为黑字；当前为黑字时，需明显变暗才转为白字。
-        // 否则背景亮度恰好在边界附近时会来回闪。
-        const float ToWhite = 0.42f;
-        const float ToBlack = 0.60f;
+        const float ToWhite = 0.38f;
+        const float ToBlack = 0.62f;
 
         // 首次判定直接按暗阈值二分，避免启动瞬间先显示白字再转为黑字。
         var wasWhite = _appliedGray >= 0 ? _appliedGray >= 0.5 : lum <= ToWhite;
@@ -1185,7 +1189,45 @@ public sealed class LiquidGlassSurface : Control
             // 已经是对的档位：撤销没落地的挂起
             _pendingGray = -1;
             _pendingAckVersion = 0;
+            _lumCandidateLevel = -1;
+            _lumCandidateTicks = 0;
             return;
+        }
+
+        // 弹簧与悬停动画期间采样区域每帧都在变（岛屿在伸长、收窄），亮度值随之在明暗之间
+        // 反复穿越阈值，逐帧切换就是反馈里「鼠标一动主界面就一直闪」。
+        // 动画期间只允许「明显反转」（背景几乎全黑或几乎全白）直接生效，其余一律等动画停下再判。
+        var animating = !_wobble.IsIdle;
+        var decisive = level >= 0.5 ? lum <= 0.30f : lum >= 0.72f;
+
+        if (animating && !decisive)
+        {
+            _lumCandidateLevel = -1;
+            _lumCandidateTicks = 0;
+            return;
+        }
+
+        // 非决定性变化需要连续命中：边缘附近的单点抖动不再能改字色。
+        if (!decisive)
+        {
+            if (Math.Abs(_lumCandidateLevel - level) > 0.001)
+            {
+                _lumCandidateLevel = level;
+                _lumCandidateTicks = 0;
+                _lumCandidateSince = DateTime.UtcNow;
+                return;
+            }
+
+            _lumCandidateTicks++;
+            if (_lumCandidateTicks < 2 || (DateTime.UtcNow - _lumCandidateSince).TotalMilliseconds < 240)
+            {
+                return;
+            }
+        }
+        else
+        {
+            _lumCandidateLevel = -1;
+            _lumCandidateTicks = 0;
         }
 
         // 仅当材质会随亮度变化（Adaptive Full）时才需等待新玻璃帧上屏；

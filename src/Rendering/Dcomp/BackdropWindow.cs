@@ -913,14 +913,39 @@ internal sealed class BackdropWindow : IDisposable
                 }
                 // 几何或参数一旦变化即重画上屏，不再等待 16ms：宽度变化时玻璃必须与布局同帧，
                 // 此前的节流会使玻璃最多滞后一帧（表现为「玻璃比岛屿宽出一截」）。
-                if (gotFrame || dirty)
+                if (dirty && !gotFrame)
                 {
-                    // 抓屏没新帧但参数/位置变了，也要按最新参数重画一次
-                    if (!gotFrame && _screenSrv != null)
+                    // 几何或参数变了但这一轮没抓到新帧。旧实现直接用 _screenSrv 重画，
+                    // 而该 SRV 指向上一轮已经 Release 的桌面复制表面：Release 之后表面归还给
+                    // DWM，内容随时可能被改写，重画就会读到半旧或全黑的像素。
+                    // 鼠标在岛屿上移动时几何逐帧变化，这条路径每帧都被走到，表现为持续闪黑。
+                    // 改为在此处再抓一次帧；仍取不到则跳过本轮，保留上一帧画面。
+                    if (_capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
                     {
-                        Draw(rect, bands, p);
-                        _statDraw++;
+                        try
+                        {
+                            BindScreenTexture(retryTex);
+                            Draw(rect, bands, p);
+                            _statDraw++;
+                            gotFrame = true;
+                            var lumRetry = Environment.TickCount64;
+                            if (_settingsAdaptive && lumRetry - _lastLumAt >= LumIntervalMs)
+                            {
+                                _lastLumAt = lumRetry;
+                                SampleLuminance(rect, bands, p);
+                            }
+                        }
+                        finally
+                        {
+                            _capture.Release();
+                            retryTex.Dispose();
+                        }
                     }
+                }
+
+                // 未抓到帧就不提交：宁可让上一帧画面多留一拍，也不提交一张缺内容的帧。
+                if (gotFrame)
+                {
                     // 上屏前确认层级：玻璃必须紧贴宿主下方，否则这一帧就会盖住文字。
                     ForceZOrder();
                     if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
@@ -1377,6 +1402,9 @@ internal sealed class BackdropWindow : IDisposable
 
     private double _precomputedLum = -1;
     private double _lastLum = -1;
+    private readonly double[] _lumHistory = new double[3];
+    private int _lumHistoryIndex;
+    private int _lumHistoryFilled;
 
     /// <summary>按区域将 DD 帧降采样至 5×5 后求平均亮度；区域越界或未绑定纹理时返回 -1。</summary>
     private unsafe double SampleRegionOnce(Rectangle region, BackdropStyle p)
@@ -1478,8 +1506,27 @@ internal sealed class BackdropWindow : IDisposable
                 focus.Y + (focus.Height - fh) / 2,
                 fw, fh);
 
-            var lum = SampleRegionOnce(sample, p);
-            if (lum < 0) return;
+            var raw = SampleRegionOnce(sample, p);
+            if (raw < 0) return;
+
+            // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
+            // 若按背景原色判定文字颜色，则「前台窗口全黑」时即便玻璃本身相当白，也会判成暗背景
+            // 而把文字反白——白字浮在白玻璃上，正是反馈里「太敏感」的来源。
+            // 判定必须使用叠加表面之后的等效亮度。
+            var surface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
+            var lum = raw * (1.0 - surface) + surface;
+
+            // 三点中位数：DD 帧偶发含自身计数或半帧，单点抖动不应改变文字颜色。
+            _lumHistory[_lumHistoryIndex] = lum;
+            _lumHistoryIndex = (_lumHistoryIndex + 1) % _lumHistory.Length;
+            if (_lumHistoryFilled < _lumHistory.Length) _lumHistoryFilled++;
+            if (_lumHistoryFilled == _lumHistory.Length)
+            {
+                var a = _lumHistory[0];
+                var b = _lumHistory[1];
+                var c = _lumHistory[2];
+                lum = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
+            }
 
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
             {
@@ -1566,7 +1613,11 @@ internal sealed class BackdropWindow : IDisposable
             return;
         }
 
-        if (GetWindow(_hwnd, GW_HWNDPREV) == _below) return;
+        // 只要求「宿主在玻璃之上」，不要求两者严格相邻。
+        // 旧判据是 GetWindow(GW_HWNDPREV) == _below，即必须紧邻；一旦有别的窗口插在中间
+        // （悬停提示、输入法候选、宿主自己在动画期间重排），判据即告失败，
+        // 2ms 看门狗于是每轮都重插一次，表现为鼠标一动玻璃就连续闪。
+        if (IsGlassBelowHost()) return;
         // 重插本身会再触发一次重排事件，用该标记避免回调里互相递归。
         if (_fixingZOrder) return;
         _fixingZOrder = true;
@@ -1583,6 +1634,20 @@ internal sealed class BackdropWindow : IDisposable
         {
             _fixingZOrder = false;
         }
+    }
+
+    /// <summary>沿 z 序向上回溯，判断宿主是否确实位于玻璃之上（中间允许夹着别的窗口）。</summary>
+    private bool IsGlassBelowHost()
+    {
+        var w = GetWindow(_hwnd, GW_HWNDPREV);
+        var guard = 0;
+        while (w != IntPtr.Zero && guard++ < 512)
+        {
+            if (w == _below) return true;
+            w = GetWindow(w, GW_HWNDPREV);
+        }
+
+        return false;
     }
 
     /// <summary>
