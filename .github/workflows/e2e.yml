@@ -953,6 +953,53 @@ jobs:
           if ($probed.Count -lt 3) { throw ("探测条目不足，只有 {0} 条" -f $probed.Count) }
           Write-Host 'PASS: 符号 RVA 与运行中映像逐字节一致，且全部落在可执行页'
 
+      - name: 在 PreRender 上放置 detour 并统计调用
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          if (-not (Test-Path out\minhook)) {
+            git clone --depth 1 https://github.com/TsudaKageyu/minhook.git out\minhook
+          }
+
+          $cfiles = @(Get-ChildItem out\minhook\src -Filter *.c -File | ForEach-Object { $_.FullName })
+          $cfiles += @(Get-ChildItem out\minhook\src\hde -Filter *.c -File | ForEach-Object { $_.FullName })
+          $clArgs = @(
+            '/nologo', '/LD', '/O2', '/MT', '/W3', '/DMH_STATIC',
+            '/I', 'out\minhook\include', '/I', 'out\minhook\src',
+            'tools\dwm-spike\dwm_hook.c', 'tools\dwm-spike\dwm_hook.asm'
+          ) + $cfiles + @('/Fe:out\dwm_hook.dll', '/link', '/DLL')
+
+          & cl @clArgs
+          if ($LASTEXITCODE -ne 0) { throw "挂钩载荷编译失败，退出码 $LASTEXITCODE" }
+          if (-not (Test-Path out\dwm_hook.dll)) { throw '没有生成 out\dwm_hook.dll' }
+
+          Remove-Item 'C:\Windows\Temp\dwm-hook-hit.log' -ErrorAction SilentlyContinue
+          $dll = Join-Path (Get-Location).Path 'out\dwm_hook.dll'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate
+          if ($LASTEXITCODE -ne 0) { throw "挂钩载荷注入失败，退出码 $LASTEXITCODE" }
+
+          Start-Sleep -Seconds 15
+
+          $log = 'C:\Windows\Temp\dwm-hook-hit.log'
+          if (-not (Test-Path $log)) { throw '没有生成挂钩命中日志' }
+          Get-Content -LiteralPath $log -Encoding UTF8 | Write-Host
+          Copy-Item -LiteralPath $log -Destination out -Force
+
+          $text = Get-Content -LiteralPath $log -Encoding UTF8
+          if (-not ($text -match '^hooked target=0x[0-9A-Fa-f]+ trampoline=0x[0-9A-Fa-f]+')) {
+            throw '没有成功建立挂钩'
+          }
+          if (-not ($text -match '^disabled=0 hits=(\d+)')) {
+            throw '挂钩未能干净撤销'
+          }
+          $hits = [int]$Matches[1]
+          if ($hits -lt 2) { throw ("PreRender 命中次数过少：{0}" -f $hits) }
+          $samples = @($text | Where-Object { $_ -match '^hit n=' })
+          if ($samples.Count -lt 2) { throw ("命中日志样本不足：{0}" -f $samples.Count) }
+          Write-Host ("PASS: PreRender 被拦截 {0} 次，采样 {1} 条，挂钩已撤销且 dwm 存活" -f $hits, $samples.Count)
+
+
 
       - name: 汇总探针结果
         if: always()
@@ -983,3 +1030,4 @@ jobs:
             out/dwm-spike-payload.log
             out/dwm-symbols.txt
             out/dwm-hook-probe.log
+            out/dwm-hook-hit.log
