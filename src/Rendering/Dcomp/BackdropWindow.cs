@@ -1627,8 +1627,13 @@ internal sealed class BackdropWindow : IDisposable
             var h = r.Bottom - r.Top;
             if (w <= 0 || h <= 0) return true;
             var other = new Rectangle(r.Left, r.Top, w, h);
-            var inter = Rectangle.Intersect(glassRect, other);
-            if (inter.Width <= 0 || inter.Height <= 0) return true;
+            // 只排除「完全落在玻璃范围内」的窗口：岛屿的文字层与玻璃同处一块矩形，
+            // 需要排除以免自抓重影。设置窗口、提醒窗口等虽然可能覆盖玻璃，
+            // 但面积大于玻璃，属于用户桌面的一部分，必须保留在抓屏结果里，
+            // 否则玻璃内会出现该窗口位置上的空洞。
+            var contained = other.X >= glassRect.X && other.Y >= glassRect.Y &&
+                            other.Right <= glassRect.Right && other.Bottom <= glassRect.Bottom;
+            if (!contained) return true;
             if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) count++;
             return true;
         }, IntPtr.Zero);

@@ -1,6 +1,10 @@
 # ClassIsland.LiquidGlass
 
-为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面提供液态玻璃材质。桌面背景原样透过玻璃层，仅在边缘发生折射与色散；主界面长度变化时，玻璃以弹簧形变跟随。
+为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面提供液态玻璃材质。
+
+桌面背景原样透过玻璃层，仅在边缘发生折射与色散；
+
+主界面长度变化时，玻璃以弹簧形变跟随。
 
 渲染基于 DirectComposition：玻璃绘制在独立的分层窗口中，由 Desktop Duplication 抓取桌面纹理、GPU 着色后直接交由合成器提交，主界面线程只负责测量矩形与转发参数。
 
@@ -10,7 +14,9 @@
 
 ![主界面](docs/screenshot.png)
 
-桌面内容不经模糊、不着色地透过玻璃，只有边缘约 12dp 的带状区域发生折射。岛屿、圆角与行间距均保持 ClassIsland 原有布局。
+桌面内容不经模糊、不着色地透过玻璃，只有边缘约 12dp 的带状区域发生折射。
+
+岛屿、圆角与行间距均保持 ClassIsland 原有布局。
 
 ### 边缘细节
 
@@ -28,19 +34,25 @@
 
 ![浅色与深色背景下的文字颜色](docs/adaptive-foreground.png)
 
-同一玻璃层置于两种背景之上：浅色背景下文字转为黑色，深色背景下转为白色。切换带有迟滞，背景亮度处于边界时不会反复闪动。
+同一玻璃层置于两种背景之上：浅色背景下文字转为黑色，深色背景下转为白色。
+
+切换带有迟滞，背景亮度处于边界时不会反复闪动。
 
 ### 材质随亮度自适应
 
 ![Adaptive Full](docs/adaptive-full.png)
 
-Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使玻璃压暗、边缘变清晰、文字转白；浅色桌面使玻璃提亮、整体变模糊、文字转黑。
+Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使玻璃压暗、边缘变清晰、文字转白；
+
+浅色桌面使玻璃提亮、整体变模糊、文字转黑。
 
 ### 弹簧形变
 
 ![弹簧形变](docs/wobble.gif)
 
-行内新增组件时（布局宽度 647 → 723 DIP），玻璃先滞后，随后轻微过冲并回正。动图由渲染器逐帧输出，按 0.5 倍速播放。
+行内新增组件时（布局宽度 647 → 723 DIP），玻璃先滞后，随后轻微过冲并回正。
+
+动图由渲染器逐帧输出，按 0.5 倍速播放。
 
 ### 设置页
 
@@ -69,7 +81,7 @@ Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使
 
 ## 安装
 
-1. 从 Release 下载 `ClassIsland.LiquidGlass-2.0.0.cipx`
+1. 从 Release 下载 `ClassIsland.LiquidGlass-2.1.12.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」导入
 3. 插件加载后自动接管主界面背景，无需启用主题包
 
@@ -83,13 +95,16 @@ data/
   Config/Plugins/classisland.liquidglass/GlassSettings.json   配置，首次运行生成
 ```
 
-运行环境要求 Windows 10 及以上，具备可用的 D3D11 设备与桌面窗口管理器。远程桌面、虚拟显示器等不支持 Desktop Duplication 的环境无法显示玻璃，设置页会给出具体原因。
+运行环境要求 Windows 10 及以上，具备可用的 D3D11 设备与桌面窗口管理器。
+
+远程桌面、虚拟显示器等不支持 Desktop Duplication 的环境无法显示玻璃，设置页会给出具体原因。
 
 ## 预设
 
 设置页顶部的「材质预设」决定材质表现。插件安装后立即生效，没有额外的全局开关。
 
-- **Transparent**：全透明。模糊 0、饱和度 1.0、表面着色 0，桌面原样透过，仅在边缘折射
+- **Transparent**：全透明。
+- 模糊 0、饱和度 1.0、表面着色 0，桌面原样透过，仅在边缘折射
 - **Surface**：磨砂。模糊 4dp、饱和度 1.5、表面着色 8%、内阴影 12%
 - **Adaptive**：文字自适应。材质同 Transparent，仅文字颜色随背景亮度切换
 - **Adaptive Full**：文字与材质全自适应。亮处提亮并变模糊，暗处压暗并变清晰
@@ -103,7 +118,8 @@ data/
 
 ### 通用
 
-- `Preset`（默认 `adaptive`）：材质预设，可选 `transparent`、`surface`、`adaptive`、`adaptivefull`、`custom`
+- `Preset`（默认 `adaptive`）：材质预设，
+- 可选 `transparent`、`surface`、`adaptive`、`adaptivefull`、`custom`
 - `ForceTransparentBackground`（默认 `true`）：将主界面行背景置为透明
 - `WobbleStrength`（默认 1）：弹簧形变幅度
 - `WobbleFrequency`（默认 2.5）：弹簧刚度，单位 Hz
@@ -118,8 +134,10 @@ data/
 - `BlurRadius`（默认 0）：背景模糊半径，为 0 时完全透明
 - `Saturation`（默认 1.0）：背景饱和度增益
 - `SurfaceOpacity`（默认 0）：玻璃表面叠加的白色不透明度
-- `HighlightOpacity`（默认 1.0）：边光强度，语义等同上游 `Highlight.alpha`
-- `HighlightStyle`（默认 `default`）：边光样式，可选 `default`、`ambient`、`plain`
+- `HighlightOpacity`（默认 1.0）：边光强度，
+- 语义等同上游 `Highlight.alpha`
+- `HighlightStyle`（默认 `default`）：边光样式，
+- 可选 `default`、`ambient`、`plain`
 - `InnerShadowOpacity`（默认 0）：玻璃内侧内阴影强度
 - `ShadowRadius`（默认 24）：外投影模糊半径，为 0 时不绘制
 - `DepthEffect`（默认 `false`）：折射是否叠加向心分量
@@ -130,7 +148,9 @@ data/
 
 ### 亮度采样
 
-在玻璃区域降采样为 5×5，按 `0.2126R + 0.7152G + 0.0722B` 求平均亮度。亮度先以 0.3 秒时间常数平滑，随后只取两档：
+在玻璃区域降采样为 5×5，按 `0.2126R + 0.7152G + 0.0722B` 求平均亮度。
+
+亮度先以 0.3 秒时间常数平滑，随后只取两档：
 
 - 暗背景配纯白文字，亮背景配纯黑文字，不经过中间灰阶
 - 阈值带迟滞：当前为白字时，亮度需达到 0.60 才转黑；当前为黑字时，亮度需降至 0.42 才转白
@@ -147,7 +167,9 @@ data/
 
 ### 全自适应的材质映射
 
-Adaptive 仅调整文字颜色，材质保持 Transparent。Adaptive Full 将材质一并交由亮度决定，与上游 Adaptive luminance glass 一致：先将亮度映射为 `l = sign(x)·x²`（`x = 2·luminance − 1`），再按符号侧取值。
+Adaptive 仅调整文字颜色，材质保持 Transparent。
+
+Adaptive Full 将材质一并交由亮度决定，与上游 Adaptive luminance glass 一致：先将亮度映射为 `l = sign(x)·x²`（`x = 2·luminance − 1`），再按符号侧取值。
 
 亮侧（l > 0）：
 
@@ -163,7 +185,9 @@ Adaptive 仅调整文字颜色，材质保持 Transparent。Adaptive Full 将材
 - blur 由 8dp 降至 2dp
 - saturation 固定 1.5
 
-三项参数合成为单个颜色矩阵，平移量按 Skia 的 0 至 1 归一化分量取值，即 `t = 0.5 − 0.5·contrast + brightness`。取值量化到 0.01 后才重新提交，静止时不产生额外开销。
+三项参数合成为单个颜色矩阵，平移量按 Skia 的 0 至 1 归一化分量取值，即 `t = 0.5 − 0.5·contrast + brightness`。
+
+取值量化到 0.01 后才重新提交，静止时不产生额外开销。
 
 ## 性能
 
@@ -173,15 +197,21 @@ Adaptive 仅调整文字颜色，材质保持 Transparent。Adaptive Full 将材
 - **GPU 着色**：折射、模糊、边光与内阴影在合成器侧完成，主界面线程不参与绘制
 - **合成提交**：玻璃窗口与主界面窗口由 DWM 统一合成，无需额外的位图传递
 
-几何或参数发生变化时，当帧即提交新参数并重绘上屏，不再等待固定节拍。桌面静止时不产生抓取与重绘。
+几何或参数发生变化时，当帧即提交新参数并重绘上屏，不再等待固定节拍。
+
+桌面静止时不产生抓取与重绘。
 
 端到端延迟约为 1 至 2 个刷新周期（60Hz 下 17 至 33 毫秒）：桌面抓取本身滞后一帧，参数提交后再等待一次合成。
 
-内存方面，连续 120 秒倒计时场景实测进程工作集维持在 284 至 478 MB，交换链尺寸恒定，句柄数量无增长。工作集超过 1.1 GiB 时会主动回收图形缓存，避免触发宿主的内存监控。
+内存方面，连续 120 秒倒计时场景实测进程工作集维持在 284 至 478 MB，交换链尺寸恒定，句柄数量无增长。
+
+工作集超过 1.1 GiB 时会主动回收图形缓存，避免触发宿主的内存监控。
 
 ## 诊断日志
 
-位置：`%LOCALAPPDATA%\ClassIsland\liquidglass-diag-YYYYMMDD.log`，每天一个文件，单日不按体积切分；启动时清理 14 天前的日志。
+位置：`%LOCALAPPDATA%\ClassIsland\liquidglass-diag-YYYYMMDD.log`，每天一个文件，单日不按体积切分；
+
+启动时清理 14 天前的日志。
 
 格式为时间戳加中文说明，例如：
 
@@ -196,7 +226,9 @@ Adaptive 仅调整文字颜色，材质保持 Transparent。Adaptive Full 将材
 
 ## 构建
 
-需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）。两个仓库放在同一级目录，插件通过相对路径定位 SDK：
+需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）。
+
+两个仓库放在同一级目录，插件通过相对路径定位 SDK：
 
 ```
 某个目录/
