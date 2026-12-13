@@ -1662,7 +1662,14 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        var x = _luminanceCurrent * 2f - 1f;
+        // 材质映射的输入亮度封顶：主界面是一条约 110 像素高的窄带，
+        // 只要背后压着一个白色窗口，整条玻璃的平均亮度就会顶到 1，
+        // 此时上游公式给出 brightness 0.5 / contrast 0，输出恒为纯白，
+        // 整条玻璃糊成一片，与上游大尺寸卡片在同一张壁纸上的表现差异极大。
+        // 上游以整块玻璃取平均，实际很难到达 1，因此这里把映射输入封顶到 0.85：
+        // 常规浅色背景（约 0.6~0.8）不受影响，纯白窗口背后保留可辨认的材质。
+        var lum = Math.Clamp(_luminanceCurrent, 0f, 0.85f);
+        var x = lum * 2f - 1f;
         var l = MathF.Sign(x) * x * x;
 
         var targetBrightness = l > 0f ? Lerp(0.1f, 0.5f, l) : Lerp(0.1f, -0.2f, -l);
