@@ -734,6 +734,41 @@ jobs:
           Write-Host ("重建 {0} 次，丢弃黑帧 {1} 次" -f $rebuild.Count, $skip.Count)
           Write-Host "PASS: 重建后的黑帧已被丢弃"
 
+
+      - name: 校验文字反色不因背景抖动而连续切换
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $log) { throw '没有诊断日志，无法校验文字反色' }
+
+          $times = @()
+          foreach ($line in (Get-Content $log.FullName -Encoding UTF8)) {
+            if ($line -notmatch '前景色 背景亮度') { continue }
+            $m = [regex]::Match($line, '^\[(\d\d):(\d\d):(\d\d\.\d+)\]')
+            if (-not $m.Success) { continue }
+            $times += [double]$m.Groups[1].Value * 3600.0 + [double]$m.Groups[2].Value * 60.0 +
+              [double]$m.Groups[3].Value
+          }
+
+          if ($times.Count -lt 2) {
+            Write-Host ("文字反色样本 {0} 条，不足以判断抖动，跳过" -f $times.Count)
+            exit 0
+          }
+
+          $minGap = [double]::MaxValue
+          for ($k = 1; $k -lt $times.Count; $k++) {
+            $gap = $times[$k] - $times[$k - 1]
+            if ($gap -gt 0 -and $gap -lt $minGap) { $minGap = $gap }
+          }
+
+          Write-Host ("文字反色 {0} 次，最小间隔 {1:F2}s" -f $times.Count, $minGap)
+          if ($minGap -lt 0.8) {
+            throw ("文字颜色在 {0:F2}s 内连续切换，属背景抖动导致的闪烁" -f $minGap)
+          }
+          Write-Host 'PASS: 文字反色只在背景明显变化时切换'
+
       - name: Check compositor pacing
         if: always()
         shell: pwsh
