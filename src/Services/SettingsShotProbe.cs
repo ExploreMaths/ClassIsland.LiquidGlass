@@ -77,6 +77,31 @@ public static class SettingsShotProbe
 
             var scroll = page.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
             var body = (scroll?.Content as Control) ?? page;
+
+            // 滚回顶部并关掉入场动画：页面带 animated-intro，滚动偏移与动画中间态
+            // 会让截图出现「半透明残缺的标题」「内容被裁掉一截」。
+            if (scroll != null)
+            {
+                scroll.Offset = new Vector(0, 0);
+            }
+
+            body.Classes.Remove("animated-intro");
+            body.Opacity = 1;
+            body.RenderTransform = null;
+
+            // 让上面的改动先走一轮布局，再截图。
+            DispatcherTimer.RunOnce(() => Capture(page, body, scroll), TimeSpan.FromMilliseconds(800));
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[Shot] 准备渲染失败：" + ex.GetType().Name + " " + ex.Message);
+        }
+    }
+
+    private static void Capture(LiquidGlassSettingsPage page, Control body, ScrollViewer? scroll)
+    {
+        try
+        {
             var size = body.Bounds.Size;
             Diagnostics.Log($"[Shot] 设置页控件 {size.Width:F0}×{size.Height:F0}，滚动内容高度 {(scroll?.Extent.Height ?? 0):F0}");
 
