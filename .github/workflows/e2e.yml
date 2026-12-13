@@ -778,7 +778,7 @@ jobs:
 
           # 采样区域必须是屏幕坐标下的岛屿区域：曾因把窗口局部坐标当屏幕坐标用，
           # 采样点落到屏幕左上角，前方有深色窗口时玻璃底下是亮桌面、文字却反白。
-          $geo = @(Select-String -Path $log.FullName -Pattern '采样区域=\((\d+),(\d+)\) (\d+)×(\d+) 窗口=\((\d+),(\d+)\) (\d+)×(\d+)')
+          $geo = @(Select-String -Path $log.FullName -Pattern '采样区域=\((-?\d+),(-?\d+)\) (\d+)×(\d+) 窗口=\((-?\d+),(-?\d+)\) (\d+)×(\d+)')
           if ($geo.Count -lt 3) { throw ("采样区域日志过少：{0} 条" -f $geo.Count) }
           foreach ($g in $geo) {
             $v = $g.Matches[0].Groups
