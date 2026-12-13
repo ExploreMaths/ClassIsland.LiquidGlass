@@ -53,9 +53,12 @@ function Test-Elevated {
     return (New-Object Security.Principal.WindowsPrincipal($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 }
 
-Add-Type -Namespace Spike -Name Native -MemberDefinition @'
+if (-not ('Spike.Api' -as [type])) {
+Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
+
+namespace Spike {
 
 [StructLayout(LayoutKind.Sequential)]
 public struct MODULEENTRY32 {
@@ -139,7 +142,9 @@ public static class Api {
         }
     }
 }
+}
 '@
+}
 
 # ---------------------------------------------------------------- 0. 前置检查
 if (-not (Test-Elevated)) {
@@ -177,14 +182,14 @@ if (-not (Test-Path -LiteralPath $Target)) {
 }
 Write-Step ('载荷：{0}（{1} 字节）' -f $Target, (Get-Item -LiteralPath $Target).Length)
 
-$localKernel32 = [Spike.Native.Api]::GetModuleHandleW('kernel32.dll')
-$loadLibrary = [Spike.Native.Api]::GetProcAddress($localKernel32, 'LoadLibraryW')
-$freeLibrary = [Spike.Native.Api]::GetProcAddress($localKernel32, 'FreeLibrary')
+$localKernel32 = [Spike.Api]::GetModuleHandleW('kernel32.dll')
+$loadLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'LoadLibraryW')
+$freeLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'FreeLibrary')
 Write-Step ('本进程 kernel32=0x{0:X}  LoadLibraryW=0x{1:X}' -f [int64]$localKernel32, [int64]$loadLibrary)
 
 # 远程线程的入口地址取自本进程；两进程基址不一致时跳过去就是野指针，
 # 会直接把 DWM 打死，所以这一步必须比对再放行。
-$remoteKernel32 = [Spike.Native.Api]::FindModule($dwm.Id, 'kernel32.dll')
+$remoteKernel32 = [Spike.Api]::FindModule($dwm.Id, 'kernel32.dll')
 if ($remoteKernel32 -eq [IntPtr]::Zero) {
     Write-Step '无法枚举目标进程模块，无法确认基址一致性，终止。' 'ERROR'
     throw '枚举目标模块失败'
@@ -201,13 +206,13 @@ if ($DryRun) {
 }
 
 # ---------------------------------------------------------------- 1. 申请内存并写入路径
-$access = [Spike.Native.Api]::PROCESS_CREATE_THREAD -bor
-          [Spike.Native.Api]::PROCESS_VM_OPERATION -bor
-          [Spike.Native.Api]::PROCESS_VM_WRITE -bor
-          [Spike.Native.Api]::PROCESS_VM_READ -bor
-          [Spike.Native.Api]::PROCESS_QUERY_INFORMATION
+$access = [Spike.Api]::PROCESS_CREATE_THREAD -bor
+          [Spike.Api]::PROCESS_VM_OPERATION -bor
+          [Spike.Api]::PROCESS_VM_WRITE -bor
+          [Spike.Api]::PROCESS_VM_READ -bor
+          [Spike.Api]::PROCESS_QUERY_INFORMATION
 
-$hProcess = [Spike.Native.Api]::OpenProcess($access, $false, $dwm.Id)
+$hProcess = [Spike.Api]::OpenProcess($access, $false, $dwm.Id)
 if ($hProcess -eq [IntPtr]::Zero) {
     Write-Step ('OpenProcess 失败，err={0}' -f [Runtime.InteropServices.Marshal]::GetLastWin32Error()) 'ERROR'
     throw '打开 dwm.exe 失败'
@@ -216,45 +221,45 @@ Write-Step 'OpenProcess 成功'
 
 $byteCount = ($Target.Length + 1) * 2
 $size = [UIntPtr]([uint32]$byteCount)
-$remoteMemory = [Spike.Native.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, $size,
-    ([Spike.Native.Api]::MEM_COMMIT -bor [Spike.Native.Api]::MEM_RESERVE),
-    [Spike.Native.Api]::PAGE_READWRITE)
+$remoteMemory = [Spike.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, $size,
+    ([Spike.Api]::MEM_COMMIT -bor [Spike.Api]::MEM_RESERVE),
+    [Spike.Api]::PAGE_READWRITE)
 if ($remoteMemory -eq [IntPtr]::Zero) {
     Write-Step ('VirtualAllocEx 失败，err={0}' -f [Runtime.InteropServices.Marshal]::GetLastWin32Error()) 'ERROR'
-    [Spike.Native.Api]::CloseHandle($hProcess) | Out-Null
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
     throw '远程申请内存失败'
 }
 
 $pathBytes = [Text.Encoding]::Unicode.GetBytes($Target + [char]0)
 $written = [UIntPtr]::Zero
-if (-not [Spike.Native.Api]::WriteProcessMemory($hProcess, $remoteMemory, $pathBytes, $size, [ref]$written)) {
+if (-not [Spike.Api]::WriteProcessMemory($hProcess, $remoteMemory, $pathBytes, $size, [ref]$written)) {
     Write-Step ('WriteProcessMemory 失败，err={0}' -f [Runtime.InteropServices.Marshal]::GetLastWin32Error()) 'ERROR'
-    [Spike.Native.Api]::VirtualFreeEx($hProcess, $remoteMemory, [UIntPtr]::Zero, [Spike.Native.Api]::MEM_RELEASE) | Out-Null
-    [Spike.Native.Api]::CloseHandle($hProcess) | Out-Null
+    [Spike.Api]::VirtualFreeEx($hProcess, $remoteMemory, [UIntPtr]::Zero, [Spike.Api]::MEM_RELEASE) | Out-Null
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
     throw '写入远程内存失败'
 }
 Write-Step ('路径已写入远程内存（{0} 字节）' -f $written.ToUInt32())
 
 # ---------------------------------------------------------------- 2. 远程执行
 $threadId = 0
-$hThread = [Spike.Native.Api]::CreateRemoteThread($hProcess, [IntPtr]::Zero, [UIntPtr]::Zero,
+$hThread = [Spike.Api]::CreateRemoteThread($hProcess, [IntPtr]::Zero, [UIntPtr]::Zero,
     $loadLibrary, $remoteMemory, 0, [ref]$threadId)
 if ($hThread -eq [IntPtr]::Zero) {
     Write-Step ('CreateRemoteThread 失败，err={0}' -f [Runtime.InteropServices.Marshal]::GetLastWin32Error()) 'ERROR'
-    [Spike.Native.Api]::CloseHandle($hProcess) | Out-Null
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
     throw '创建远程线程失败'
 }
 Write-Step ('远程线程已创建，tid={0}，等待返回' -f $threadId)
-[Spike.Native.Api]::WaitForSingleObject($hThread, 15000) | Out-Null
+[Spike.Api]::WaitForSingleObject($hThread, 15000) | Out-Null
 
 $exitCode = [IntPtr]::Zero
-[Spike.Native.Api]::GetExitCodeThread($hThread, [ref]$exitCode) | Out-Null
+[Spike.Api]::GetExitCodeThread($hThread, [ref]$exitCode) | Out-Null
 Write-Step ('线程返回值（模块句柄）=0x{0:X}' -f [int64]$exitCode)
 
 $ok = $false
 if ($exitCode -ne [IntPtr]::Zero) {
     $moduleName = Split-Path -Leaf $Target
-    $remoteBase = [Spike.Native.Api]::FindModule($dwm.Id, $moduleName)
+    $remoteBase = [Spike.Api]::FindModule($dwm.Id, $moduleName)
     Write-Step ('目标进程模块表：{0} 基址=0x{1:X}' -f $moduleName, [int64]$remoteBase)
     $ok = ($remoteBase -ne [IntPtr]::Zero)
 }
@@ -276,28 +281,28 @@ if ($ok) {
 }
 
 # ---------------------------------------------------------------- 4. 卸载并清理
-$freeMemory = [Spike.Native.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, [UIntPtr]([uint32]8),
-    ([Spike.Native.Api]::MEM_COMMIT -bor [Spike.Native.Api]::MEM_RESERVE),
-    [Spike.Native.Api]::PAGE_READWRITE)
+$freeMemory = [Spike.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, [UIntPtr]([uint32]8),
+    ([Spike.Api]::MEM_COMMIT -bor [Spike.Api]::MEM_RESERVE),
+    [Spike.Api]::PAGE_READWRITE)
 if ($freeMemory -ne [IntPtr]::Zero) {
     $handleBytes = [BitConverter]::GetBytes([int64]$exitCode)
     $handleWritten = [UIntPtr]::Zero
-    if ([Spike.Native.Api]::WriteProcessMemory($hProcess, $freeMemory, $handleBytes, [UIntPtr]([uint32]8), [ref]$handleWritten)) {
+    if ([Spike.Api]::WriteProcessMemory($hProcess, $freeMemory, $handleBytes, [UIntPtr]([uint32]8), [ref]$handleWritten)) {
         $freeThreadId = 0
-        $hFreeThread = [Spike.Native.Api]::CreateRemoteThread($hProcess, [IntPtr]::Zero, [UIntPtr]::Zero,
+        $hFreeThread = [Spike.Api]::CreateRemoteThread($hProcess, [IntPtr]::Zero, [UIntPtr]::Zero,
             $freeLibrary, $freeMemory, 0, [ref]$freeThreadId)
         if ($hFreeThread -ne [IntPtr]::Zero) {
-            [Spike.Native.Api]::WaitForSingleObject($hFreeThread, 10000) | Out-Null
-            [Spike.Native.Api]::CloseHandle($hFreeThread) | Out-Null
+            [Spike.Api]::WaitForSingleObject($hFreeThread, 10000) | Out-Null
+            [Spike.Api]::CloseHandle($hFreeThread) | Out-Null
             Write-Step 'FreeLibrary 已调用，载荷卸载完成'
         }
     }
-    [Spike.Native.Api]::VirtualFreeEx($hProcess, $freeMemory, [UIntPtr]::Zero, [Spike.Native.Api]::MEM_RELEASE) | Out-Null
+    [Spike.Api]::VirtualFreeEx($hProcess, $freeMemory, [UIntPtr]::Zero, [Spike.Api]::MEM_RELEASE) | Out-Null
 }
 
-[Spike.Native.Api]::VirtualFreeEx($hProcess, $remoteMemory, [UIntPtr]::Zero, [Spike.Native.Api]::MEM_RELEASE) | Out-Null
-[Spike.Native.Api]::CloseHandle($hThread) | Out-Null
-[Spike.Native.Api]::CloseHandle($hProcess) | Out-Null
+[Spike.Api]::VirtualFreeEx($hProcess, $remoteMemory, [UIntPtr]::Zero, [Spike.Api]::MEM_RELEASE) | Out-Null
+[Spike.Api]::CloseHandle($hThread) | Out-Null
+[Spike.Api]::CloseHandle($hProcess) | Out-Null
 Write-Step '现场已清理'
 
 if (-not $ok) {
