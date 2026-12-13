@@ -23,6 +23,12 @@ public class LineGlassExpander : SettingsExpander
     private MainWindowLineSettings? _line;
     private bool _syncing;
 
+    /// <summary>
+    /// Avalonia 按控件的实际类型查找 ControlTheme，派生类默认拿不到基类的主题，
+    /// 结果就是控件在抽屉里“占位但不绘制”（零高度）。这里固定沿用 SettingsExpander 的主题。
+    /// </summary>
+    protected override Type StyleKeyOverride => typeof(SettingsExpander);
+
     public LineGlassExpander(ItemsControl? items)
     {
         _items = items;
