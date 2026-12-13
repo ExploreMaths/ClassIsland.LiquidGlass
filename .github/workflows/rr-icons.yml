@@ -1,0 +1,22 @@
+name: 圆角矩形候选图
+
+# 用 runner 自带的 Segoe Fluent Icons 把「圆角矩形」几个候选渲染成一张 PNG，
+# 每行同时给出 96 像素大字与 24 像素实际显示效果。
+
+on:
+  workflow_dispatch:
+
+jobs:
+  sheet:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 渲染候选图
+        shell: pwsh
+        run: pwsh -NoProfile -File .github/scripts/roundedrect.ps1 -Out out/roundedrect.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roundedrect
+          path: out/roundedrect.png
