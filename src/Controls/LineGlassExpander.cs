@@ -28,7 +28,7 @@ public class LineGlassExpander : SettingsExpander
         _items = items;
 
         Header = "液态玻璃";
-        Description = "关闭后该行不显示玻璃；开启后强制显示，与本行的背景不透明度无关。";
+        Description = "该行是否显示玻璃。只有显示与不显示两种状态，与任何透明度设置无关。";
         IconSource = new FluentIconSource("\uE7F4");
 
         _toggle = new ToggleSwitch
@@ -60,8 +60,7 @@ public class LineGlassExpander : SettingsExpander
         _syncing = true;
         try
         {
-            var over = LineGlassStore.OverrideFor(_items, _line);
-            _toggle.IsChecked = over ?? GuessFromLine(_line);
+            _toggle.IsChecked = LineGlassStore.ShouldShowGlass(_items, _line);
         }
         finally
         {
@@ -69,14 +68,4 @@ public class LineGlassExpander : SettingsExpander
         }
     }
 
-    /// <summary>没有覆盖项时，按该行的背景是否可见推测开关位置，避免和实际观感相反。</summary>
-    private static bool GuessFromLine(MainWindowLineSettings? line)
-    {
-        if (line == null)
-        {
-            return true;
-        }
-
-        return !line.IsCustomBackgroundOpacityEnabled || line.BackgroundOpacity > 0.01;
-    }
 }

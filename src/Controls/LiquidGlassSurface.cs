@@ -561,16 +561,13 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
-            // 「主界面行设置」里的液态玻璃开关：关闭的行整行不产生玻璃，
-            // 开启的行强制产生玻璃并忽略该行的背景不透明度。未设置时沿用原逻辑。
+            // 「主界面行设置」里的液态玻璃开关只有显示与不显示两种状态：
+            // 关闭的行整行不产生玻璃，开启的行一律产生玻璃，与任何透明度设置无关。
             var lineSettings = container.DataContext as MainWindowLineSettings;
-            var lineOverride = LineGlassStore.OverrideFor(items, lineSettings);
-            if (lineOverride == false)
+            if (!LineGlassStore.ShouldShowGlass(items, lineSettings))
             {
                 continue;
             }
-
-            var forced = lineOverride == true;
 
             // 实际可见的是容器内的 .line-background 边框（宽度可能小于整行容器），
             // 优先按它描出玻璃形状，找不到才退回容器本身。
@@ -596,38 +593,17 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 主题中部分行（如仅放置文字的副行）虽带有 line-background 边框，但界面将其整体设为全透明，
-                // 并不存在可见岛屿。透明度可能定义在边框上，也可能定义在外层容器或行元素上，
-                // 因此按祖先链累乘后的实际不透明度判断；仅检查边框自身会将不可见的行计入，
-                // 多行合并后玻璃将被扩大或整体下移。全透明的行不产生岛屿。
-                // 仅「完全透明」才判为没有岛屿，不再使用 0.02 之类的中间阈值。
-                // 宿主在鼠标悬停时会把整行 Opacity 设为 0.05（IsLineFaded），该值再与窗口级
-                // 不透明度相乘后可能低于任何中间阈值，一旦跨过阈值整行就会从岛屿集合中消失，
-                // 并集宽度随之阶跃，弹簧被迫收缩或回弹，表现为「鼠标一动玻璃就变形、忽隐忽现」。
-                // 淡出属于观感，不应参与几何判定：透明度继续按 alpha 传给着色器即可。
-                var visualOpacity = RowOpacity(border);
-                if (!forced && visualOpacity <= 0.0)
-                {
-                    continue;
-                }
+                // 这一行有没有玻璃完全由行设置里的开关决定，透明度只影响玻璃的 alpha。
+                // 旧实现按「沿祖先链累乘的不透明度」判定岛屿是否存在，宿主悬停淡出
+                // （整行 Opacity=0.05）会把行从岛屿集合里抹掉，并集宽度阶跃，弹簧随之收缩回弹。
 
-                // 玻璃透明度不随岛屿的「背景不透明度」变化，也不乘以行自身的「不透明度」：
-                // 只要岛屿存在背景（BackgroundOpacity > 0），即整块显示为不透明玻璃；BackgroundOpacity=0
-                // 则无岛屿，整行不产生玻璃。岛屿的半透明底色已由本插件置空，玻璃若再乘一次 0.5，
-                // 只会和背后没折射过的桌面混叠，把折射、色散全冲淡。
-                // 行设置里显式开启玻璃时，背景不透明度不再参与判断。
-                var islandOpacity = forced ? 1.0 : Math.Clamp(border.Opacity, 0.0, 1.0);
-                if (!forced && islandOpacity <= 0.001)
-                {
-                    continue;
-                }
-
-                // 悬浮淡出（IsLineFaded 将 MainWindowLine 的 Opacity 设为 0.05）仍需作用于玻璃；
-                // 整条链中还包含岛屿 α 与行不透明度设置，需先除回，仅保留淡出与窗口级不透明度。
+                // 玻璃是否存在只由行设置里的开关决定，不再看该行的「背景不透明度」：
+                // 岛屿的半透明底色已由本插件置空，玻璃若再乘一次 0.5，只会和背后没折射过的
+                // 桌面混叠，把折射、色散全冲淡。
+                // 行的「不透明度」设置与宿主悬停淡出仍作用于玻璃的 alpha（否则会出现
+                // 「文字已经淡出、玻璃还是实心」），但它们不参与「有没有玻璃」的判定。
                 var rowSettingOpacity = ReadRowSettingOpacity(container);
-                var opacityChain = forced
-                    ? RowOpacity(border.GetVisualParent() ?? border)
-                    : visualOpacity / Math.Max(islandOpacity, 0.000001);
+                var opacityChain = RowOpacity(border.GetVisualParent() ?? border);
                 var alpha = Math.Clamp(opacityChain / Math.Max(rowSettingOpacity, 0.000001), 0.0, 1.0);
 
                 var borderMatrix = border.TransformToVisual(this);

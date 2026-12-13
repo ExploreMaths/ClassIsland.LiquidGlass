@@ -131,23 +131,23 @@ public static class LineGlassStore
     }
 
     /// <summary>
-    /// 该行的覆盖状态：<c>null</c> 表示未设置（沿用宿主背景不透明度），
-    /// <c>true</c> 强制显示玻璃，<c>false</c> 强制不显示。
+    /// 该行是否显示玻璃。开关只有显示与不显示两种状态，与任何透明度设置无关：
+    /// 未记录过的行默认显示。指纹不匹配（行内容已变）时同样回落到默认值。
     /// </summary>
-    public static bool? OverrideFor(ItemsControl? items, MainWindowLineSettings? line)
+    public static bool ShouldShowGlass(ItemsControl? items, MainWindowLineSettings? line)
     {
         if (line == null)
         {
-            return null;
+            return true;
         }
 
         var index = IndexOf(items, line);
         if (index < 0 || !Entries.TryGetValue(index.ToString(), out var entry))
         {
-            return null;
+            return true;
         }
 
-        return entry.Fingerprint == Fingerprint(line) ? entry.ShowGlass : null;
+        return entry.Fingerprint == Fingerprint(line) ? entry.ShowGlass : true;
     }
 
     public static void Set(ItemsControl? items, MainWindowLineSettings? line, bool showGlass)
