@@ -78,7 +78,7 @@ using System.Runtime.InteropServices;
 
 namespace Sym {
 
-public delegate bool EnumSymCallback(IntPtr name, ulong address, uint size, IntPtr context);
+public delegate bool EnumSymCallback(string name, ulong address, uint size, IntPtr context);
 
 public static class Api {
     [DllImport("dbghelp.dll", SetLastError = true)]
@@ -121,7 +121,8 @@ if (-not [Sym.Api]::SymInitialize($process, $null, $false)) {
 Write-Out ('符号路径：{0}' -f $symbolPath)
 
 $sw = [Diagnostics.Stopwatch]::StartNew()
-$loaded = [Sym.Api]::SymLoadModuleEx($process, [IntPtr]::Zero, $modulePath, 'dwmcore', 0, 0, [IntPtr]::Zero, 0)
+$script:loaded = [Sym.Api]::SymLoadModuleEx($process, [IntPtr]::Zero, $modulePath, 'dwmcore', 0, 0, [IntPtr]::Zero, 0)
+$loaded = $script:loaded
 if ($loaded -eq 0) {
     $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
     throw ('SymLoadModuleEx 失败，err={0}（符号下载可能被网络阻断）' -f $err)
@@ -136,9 +137,9 @@ foreach ($mask in $Masks) {
     $script:hits = New-Object System.Collections.Generic.List[string]
     $callback = [Sym.EnumSymCallback] {
         param($name, $address, $size, $context)
-        if ($address -ne 0) {
-            $text = [Runtime.InteropServices.Marshal]::PtrToStringAnsi($name)
-            if ($text) { $script:hits.Add($text) }
+        if ($address -ne 0 -and $name) {
+            $rva = [uint64]$address - [uint64]$script:loaded
+            $script:hits.Add(('{0}  RVA=0x{1:X}' -f $name, $rva))
         }
         return $true
     }
