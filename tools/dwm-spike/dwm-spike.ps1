@@ -102,10 +102,10 @@ public static class Api {
     [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
     public static extern IntPtr GetProcAddress(IntPtr module, string name);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
+    [DllImport("psapi.dll", SetLastError = true)]
     public static extern bool EnumProcessModules(IntPtr process, IntPtr[] modules, int size, out int needed);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern int GetModuleBaseNameW(IntPtr process, IntPtr module, StringBuilder name, int size);
 
     // 在目标进程的模块表里按文件名查找模块基址；找不到返回 IntPtr.Zero。
