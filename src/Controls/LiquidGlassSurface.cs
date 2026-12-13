@@ -799,7 +799,7 @@ public sealed class LiquidGlassSurface : Control
 
     private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel)
     {
-        var strength = Math.Clamp(_settings.WobbleStrength, 0, 3);
+        var strength = _settings.WobbleEnabled ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0;
         if (strength <= 0.001 || panel.Width <= 0)
         {
             return rects;
@@ -1943,14 +1943,16 @@ public sealed class LiquidGlassSurface : Control
         _style.DepthEffect = _settings.ActiveDepthEffect;
         _style.ChromaticAberration = _settings.ActiveChromaticAberration;
         _style.ShadowRadius = _settings.ActiveShadowRadius;
-        _style.RippleAmplitude = _wobble.RippleAmplitude * Math.Clamp(_settings.WobbleStrength, 0, 3);
+        _style.RippleAmplitude = _wobble.RippleAmplitude *
+                                 (_settings.WobbleEnabled ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0);
         _style.RipplePhase = _wobble.RipplePhase;
         _style.RippleFrequency = _wobble.RippleFrequency;
         _style.RippleDecay = _wobble.RippleDecay;
         _style.RippleDirectionX = _wobble.RippleDirection.X;
         _style.RippleDirectionY = _wobble.RippleDirection.Y;
         _style.GlintPhase = _wobble.GlintPhase;
-        _style.GlintAmount = _wobble.GlintAmplitude * Math.Clamp(_settings.WobbleStrength, 0, 3);
+        _style.GlintAmount = _wobble.GlintAmplitude *
+                             (_settings.WobbleEnabled ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0);
         return _style;
     }
 

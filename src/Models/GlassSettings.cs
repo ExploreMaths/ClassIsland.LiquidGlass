@@ -34,6 +34,7 @@ public class GlassSettings : INotifyPropertyChanged
     private double _wobbleStrength = 1;
     private double _wobbleFrequency = 2.5;
     private double _wobbleDamping = 0.6;
+    private bool _wobbleEnabled = true;
     private bool _excludeWindowFromCapture = true;
     private bool _forceTransparentBackground = true;
     private bool _adaptiveForeground = true;
@@ -186,6 +187,13 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _shadowRadius;
         set => Set(ref _shadowRadius, value);
+    }
+
+    /// <summary>是否启用弹簧：行宽变化时玻璃形变并回弹。关闭后玻璃宽度即时贴合布局，不再形变。</summary>
+    public bool WobbleEnabled
+    {
+        get => _wobbleEnabled;
+        set => Set(ref _wobbleEnabled, value);
     }
 
     /// <summary>晃动强度倍率。</summary>

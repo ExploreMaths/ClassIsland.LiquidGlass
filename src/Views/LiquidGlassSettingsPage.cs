@@ -4,6 +4,7 @@ using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Media;
 using ClassIsland.Core.Abstractions.Controls;
@@ -89,6 +90,31 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var customSection = BuildCustomSection();
         panel.Children.Add(customSection);
 
+        // ── 弹簧 ────────────────────────────────────────────────
+        panel.Children.Add(Group("弹簧", "\uE099"));
+
+        var springToggleRow = ToggleRow("弹簧",
+            "行宽变化时玻璃沿宽度方向形变并回弹，形成液面波动。关闭后玻璃宽度即时贴合布局，不产生形变与余摆。",
+            "\uE099",
+            v => _settings.WobbleEnabled = v, _settings.WobbleEnabled);
+
+        var springExampleRow = Row("触发弹簧示例",
+            "把主界面收窄到最窄，再展开回当前宽度，用于观察形变与回弹。",
+            "\uEDB9",
+            SpringPreviewButton());
+        springExampleRow.IsVisible = _settings.WobbleEnabled;
+
+        _settings.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName == nameof(GlassSettings.WobbleEnabled))
+            {
+                springExampleRow.IsVisible = _settings.WobbleEnabled;
+            }
+        };
+
+        panel.Children.Add(springToggleRow);
+        panel.Children.Add(springExampleRow);
+
         void SyncPresetUi()
         {
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
@@ -121,7 +147,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         };
 
         // ── 背景 ────────────────────────────────────────────────
-        panel.Children.Add(Group("背景", "\uF42D"));
+        // 2.x 只有一条背景来源（桌面复制），且抓取节拍由内部策略决定，
+        // 该分组已没有可调项，故整体移除，不留空标题。
 
         // 2.x 只有一条背景来源：桌面复制（Desktop Duplication）。旧的 wallpaper / none / auto
         // 分支属于 1.x 的放大镜抓屏路径，随该路径一并移除，因此不再提供该选项。
@@ -220,6 +247,68 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return expander;
     }
 
+    /// <summary>弹簧示例按钮：点击后收窄主界面再展开，观察回弹。</summary>
+    private Button SpringPreviewButton()
+    {
+        var button = new Button
+        {
+            Content = "触发示例",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        button.Click += (_, _) => _ = RunSpringPreviewAsync();
+        return button;
+    }
+
+    /// <summary>
+    /// 把宿主主窗口宽度收窄到最窄再展开回原值。玻璃宽度逐帧跟随窗口，
+    /// 因此窗口宽度的变化会直接驱动弹簧形变，无需额外触发渲染侧动画。
+    /// </summary>
+    private async Task RunSpringPreviewAsync()
+    {
+        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime)
+        {
+            return;
+        }
+
+        var window = lifetime.MainWindow;
+        if (window is null)
+        {
+            return;
+        }
+
+        var original = double.IsNaN(window.Width) ? window.ClientSize.Width : window.Width;
+        if (original <= 0)
+        {
+            return;
+        }
+
+        // 最窄取当前宽度的 35%，且不小于 200：过窄会让行内容换行，反而不是「收窄」。
+        var shortest = Math.Max(200, Math.Round(original * 0.35));
+
+        try
+        {
+            await AnimateWidthAsync(window, original, shortest, 10, 10);
+            await Task.Delay(80);
+            await AnimateWidthAsync(window, shortest, original, 14, 12);
+        }
+        finally
+        {
+            window.Width = original;
+        }
+    }
+
+    /// <summary>按缓出曲线把窗口宽度从 <paramref name="from"/> 夹到 <paramref name="to"/>。</summary>
+    private static async Task AnimateWidthAsync(Window window, double from, double to, int steps, int stepMs)
+    {
+        for (var i = 1; i <= steps; i++)
+        {
+            var t = (double)i / steps;
+            var eased = 1 - (1 - t) * (1 - t);
+            window.Width = from + (to - from) * eased;
+            await Task.Delay(stepMs);
+        }
+    }
+
     private Button RestoreDefaultsButton()
     {
         var button = new Button
@@ -269,6 +358,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         _settings.HighlightOpacity = defaults.HighlightOpacity;
         _settings.InnerShadowOpacity = defaults.InnerShadowOpacity;
         _settings.ShadowRadius = defaults.ShadowRadius;
+        _settings.WobbleEnabled = defaults.WobbleEnabled;
         _settings.WobbleStrength = defaults.WobbleStrength;
         _settings.WobbleFrequency = defaults.WobbleFrequency;
         _settings.WobbleDamping = defaults.WobbleDamping;
