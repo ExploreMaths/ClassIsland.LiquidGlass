@@ -66,8 +66,8 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 玻璃层的刷新频率（帧/秒），同时决定巡检频率与实时背景的抓取频率，实际帧率与该值一致。
-    /// 静态壁纸模式不受其影响（固定每 5 秒兜底刷新）。
+    /// 仅供旧配置兼容：2.x 的上屏节奏由合成器时钟决定，行位置巡检间隔由控件内部策略决定
+    /// （自适应前景 100ms，其余 250ms），该值不参与渲染。
     /// </summary>
     public int CaptureFrameRate
     {

@@ -126,10 +126,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // 2.x 只有一条背景来源：桌面复制（Desktop Duplication）。旧的 wallpaper / none / auto
         // 分支属于 1.x 的放大镜抓屏路径，随该路径一并移除，因此不再提供该选项。
 
-        panel.Children.Add(Row("巡检频率",
-            "每秒重新量取主界面行位置的次数。玻璃本身随合成器节拍上屏，与该值无关；降低该值只影响行位置变化的跟随速度。",
-            "\uE895",
-            SliderRow(5, 60, 1, v => _settings.CaptureFrameRate = (int)Math.Round(v), _settings.CaptureFrameRate)));
+        // 「巡检频率」不再提供：2.x 的巡检间隔由内部策略决定（自适应前景 100ms，其余 250ms），
+        // 画面本身随合成器节拍上屏，该值改不动任何可见行为。
 
         // ── 行为 ────────────────────────────────────────────────
         panel.Children.Add(Group("行为", "\uE713"));

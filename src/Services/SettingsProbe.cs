@@ -267,30 +267,6 @@ public static class SettingsProbe
             Verify = () => _surfaceVersion()
         });
 
-        // 巡检频率走定时器间隔，不产生新的参数版本，单独判定。
-        var fps = _settings.CaptureFrameRate;
-        var fpsTarget = fps >= 45 ? 20 : 60;
-        Restore.Add(() => _settings.CaptureFrameRate = fps);
-        Steps.Add(new Step
-        {
-            Name = "巡检频率",
-            Apply = () => _settings.CaptureFrameRate = fpsTarget,
-            Settle = 2,
-            Verify = () =>
-            {
-                var surface = LiquidGlassSurface.Current;
-                var ms = surface?.ProbeTickIntervalMs ?? 0;
-                var want = 1000.0 / fpsTarget;
-                // 动画、等待上屏回执期间会临时提速到 8~16ms；无可见行时按设计走 100/250ms 兜底。
-                if (ms <= 20.5 || surface?.ProbeGlassActive != true)
-                {
-                    return null;
-                }
-
-                return Math.Abs(ms - want) < 5 ? null : $"定时器间隔 {ms:F0}ms，期望 {want:F0}ms";
-            }
-        });
-
         // 边缘折射只在透镜类预设（Transparent / Adaptive）下生效，需先切过去。
         var preset2 = _settings.Preset;
         Restore.Add(() => _settings.Preset = preset2);

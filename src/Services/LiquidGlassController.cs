@@ -151,8 +151,7 @@ public sealed class LiquidGlassController : IDisposable
                 }
                 break;
             case nameof(GlassSettings.CaptureFrameRate):
-                // 巡检间隔实时改：旧实现为此重建整个玻璃窗口，切换滑块会闪一下白。
-                _surface?.ApplyFrameRate();
+                // 仅供旧配置兼容：巡检间隔由控件内部策略决定，该值不参与渲染。
                 break;
             case nameof(GlassSettings.ExcludeWindowFromCapture):
                 // 2.x 恒排除本进程窗口（桌面复制抓屏必需），该值不参与渲染。
