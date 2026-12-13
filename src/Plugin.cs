@@ -57,6 +57,9 @@ public class Plugin : PluginBase
         services.AddSingleton<LiquidGlassController>();
         services.AddSettingsPage<LiquidGlassSettingsPage>();
 
+        // 仅供 CI：把设置页整页离屏渲染成 PNG，方便对照设置项挑图标。
+        SettingsShotProbe.StartIfRequested();
+
         // 主界面行设置里的「是否显示玻璃」覆盖项，独立于插件设置另存。
         LineGlassStore.Initialize(PluginConfigFolder);
 

@@ -483,6 +483,9 @@ jobs:
           # 设置项实时性探针：等前面的延迟与交互门禁跑完、标志文件出现后才逐项改设置，
           # 每项都在下一拍校验参数版本是否递增，结束时还原。
           $env:LG_SETTINGS_PROBE = (Resolve-Path "out").Path + "\settings-probe.flag"
+          # 设置页整页截图：离屏渲染，方便对照真实设置项挑图标。
+          $env:LG_SETTINGS_SHOT = (Resolve-Path "out").Path + "\settings-shot.flag"
+          $env:LG_SETTINGS_SHOT_OUT = (Resolve-Path "out").Path + "\settings-page.png"
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           # 到点强制重建一次桌面复制，验证重建后首帧（黑帧）会被丢弃、玻璃不会整块闪黑
           $env:LG_TEST_REBUILD_AT = '12'
@@ -826,6 +829,17 @@ jobs:
           if (-not $summary) { throw '设置探针没有输出结论' }
           if ($summary.Line -notmatch '失败 0') { throw ("设置项实时性校验失败：{0}" -f $summary.Line) }
           Write-Host 'PASS: 所有设置项在下一拍即反馈到主界面'
+
+          # 设置页整页截图（离屏渲染，2 倍缩放），产物随 artifact 一起上传
+          $shotFlag = Join-Path (Resolve-Path "out").Path 'settings-shot.flag'
+          New-Item -ItemType File -Force $shotFlag | Out-Null
+          $shotPng = Join-Path (Resolve-Path "out").Path 'settings-page.png'
+          for ($i = 0; $i -lt 40; $i++) {
+            if (Test-Path $shotPng) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not (Test-Path $shotPng)) { throw '设置页截图没有生成' }
+          Write-Host ("PASS: 设置页整页截图已生成（{0} 字节）" -f (Get-Item $shotPng).Length)
 
       - name: Check compositor pacing
         if: always()
