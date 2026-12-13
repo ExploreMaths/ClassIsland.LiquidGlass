@@ -130,6 +130,8 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
     [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint evMin, uint evMax, IntPtr module,
         WinEventProc proc, uint pid, uint tid, uint flags);
@@ -871,8 +873,10 @@ internal sealed class BackdropWindow : IDisposable
                 // 用 0 超时会整拍取不到帧、把刷新率砍半；6ms 足够覆盖发布延迟，
                 // 同时给绘制与提交留下大半个周期。未锚定（不支持该 API）时保留 8ms 阻塞抓帧。
                 var acquireTimeout = clockAnchored ? 6 : 8;
+                // 拖动外部窗口期间冻结背景，避免拖动位图（含鼠标光标）进入玻璃。
+                var dragFrozen = UpdateForeignDrag();
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
-                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out var frameInfo, acquireTimeout) && tex != null)
+                if (_exclusionReady && !_holdLive && !dragFrozen && _capture.TryAcquire(out var tex, out var frameInfo, acquireTimeout) && tex != null)
                 {
                     // 指针在桌面任意位置移动都会让桌面复制给出新帧，但画面像素并未变化
                     // （AccumulatedFrames 为 0，只有指针位置更新）。这类帧若照常重画并提交，
@@ -941,7 +945,7 @@ internal sealed class BackdropWindow : IDisposable
                     // DWM，内容随时可能被改写，重画就会读到半旧或全黑的像素。
                     // 鼠标在岛屿上移动时几何逐帧变化，这条路径每帧都被走到，表现为持续闪黑。
                     // 改为在此处再抓一次帧；仍取不到则跳过本轮，保留上一帧画面。
-                    if (_capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
+                    if (!dragFrozen && _capture.TryAcquire(out var retryTex, out _, 8) && retryTex != null)
                     {
                         try
                         {
@@ -1611,6 +1615,12 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>捕获排除是否已生效；未生效前不绘制，避免采样到玻璃自身。</summary>
     private bool _exclusionReady;
+    /// <summary>其它进程的窗口正处于拖动中：此时冻结背景，避免把 DWM 的拖动位图（含光标）抓进玻璃。</summary>
+    private bool _dragFreeze;
+    private IntPtr _dragFg;
+    private int _dragFgX;
+    private int _dragFgY;
+
 
 
     /// <summary>
@@ -1622,6 +1632,43 @@ internal sealed class BackdropWindow : IDisposable
     /// 岛屿宿主、以及宿主上承载文字的子窗口都位于玻璃之前，因此会命中；
     /// 设置窗口、提醒窗口等普通窗口位于玻璃之后，不会被误排除。
     /// </remarks>
+    /// <summary>
+    /// 判定是否处在「拖动其它进程窗口」的过程中。
+    /// </summary>
+    /// <remarks>
+    /// 桌面复制本身不含光标，但窗口拖动期间 Windows 会用一块临时位图承载被拖窗口与移动光标，
+    /// 并把它合成进桌面画面，桌面复制抓到的就是这块已合成的位图；那块位图属于系统进程，
+    /// 无法用 SetWindowDisplayAffinity 排除。这里改为在拖动期间停止刷新背景，
+    /// 玻璃保留拖动前的画面，松手后立即恢复。
+    /// 判定条件是左键按住、前台窗口不属于本进程、且该窗口的位置在两次采样间发生变化，
+    /// 因此普通点击、拖动滚动条等不会触发冻结。
+    /// </remarks>
+    private bool UpdateForeignDrag()
+    {
+        if ((GetAsyncKeyState(0x01) & 0x8000) == 0)
+        {
+            _dragFreeze = false;
+            _dragFg = IntPtr.Zero;
+            return false;
+        }
+
+        var fg = GetForegroundWindow();
+        if (fg == IntPtr.Zero) return _dragFreeze;
+        GetWindowThreadProcessId(fg, out var pid);
+        if (pid == GetCurrentProcessId())
+        {
+            _dragFreeze = false;
+            return false;
+        }
+        if (!GetWindowRect(fg, out var r)) return _dragFreeze;
+
+        if (_dragFg == fg && (_dragFgX != r.Left || _dragFgY != r.Top)) _dragFreeze = true;
+        _dragFg = fg;
+        _dragFgX = r.Left;
+        _dragFgY = r.Top;
+        return _dragFreeze;
+    }
+
     private static bool IsAboveGlass(IntPtr hwnd, IntPtr glassHwnd)
     {
         if (glassHwnd == IntPtr.Zero || hwnd == IntPtr.Zero) return false;
