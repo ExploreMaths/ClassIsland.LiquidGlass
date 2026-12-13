@@ -32,9 +32,9 @@ on:
         type: string
         default: ''
       wobble:
-        description: '演示晃动（每 2.4s 拉一次行宽，压交换链重分配/内存）'
+        description: '演示晃动：on=每 2.4s 拉一次行宽（压交换链）；spring=关闭弹簧后阶跃收窄再恢复（配 recsec 录屏）'
         type: choice
-        options: ['off', 'on']
+        options: ['off', 'on', 'spring']
         default: 'off'
       shrink:
         description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
@@ -67,11 +67,6 @@ on:
         default: 'off'
       glassshot:
         description: '取景档：只让玻璃自己能进截图，宿主照常排除（截图里玻璃+一层文字，不自抓）'
-        type: choice
-        options: ['off', 'on']
-        default: 'off'
-      springdemo:
-        description: '关闭弹簧后把主界面宽度阶跃收窄再恢复（配 recsec 录屏对照）'
         type: choice
         options: ['off', 'on']
         default: 'off'
@@ -478,6 +473,7 @@ jobs:
             $env:LG_DEMO_WOBBLE = '1'
             $env:LG_MEM_LOG_EVERY = '600'
           }
+          if ('${{ github.event.inputs.wobble }}' -eq 'spring') { $env:LG_SPRING_DEMO = '1' }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
             $env:LG_MEM_LOG_EVERY = '300'
@@ -536,7 +532,6 @@ jobs:
             Start-Sleep -Milliseconds 600
           }
 
-          if ('${{ github.event.inputs.springdemo }}' -eq 'on') { $env:LG_SPRING_DEMO = '1' }
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
