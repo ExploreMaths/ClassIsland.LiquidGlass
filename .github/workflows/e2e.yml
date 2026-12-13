@@ -962,17 +962,33 @@ jobs:
             git clone --depth 1 https://github.com/TsudaKageyu/minhook.git out\minhook
           }
 
-          $cfiles = @(Get-ChildItem out\minhook\src -Filter *.c -File | ForEach-Object { $_.FullName })
-          $cfiles += @(Get-ChildItem out\minhook\src\hde -Filter *.c -File | ForEach-Object { $_.FullName })
-          $clArgs = @(
-            '/nologo', '/LD', '/O2', '/MT', '/W3', '/DMH_STATIC',
-            '/I', 'out\minhook\include', '/I', 'out\minhook\src',
-            'tools\dwm-spike\dwm_hook.c', 'tools\dwm-spike\dwm_hook.asm'
-          ) + $cfiles + @('/Fe:out\dwm_hook.dll', '/link', '/DLL')
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { throw '找不到 vswhere' }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw '找不到 MSVC 工具集' }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
 
-          & cl @clArgs
+          $root = (Get-Location).Path
+          $sources = @(
+            (Join-Path $root 'tools\dwm-spike\dwm_hook.c'),
+            (Join-Path $root 'tools\dwm-spike\dwm_hook.asm')
+          )
+          $sources += @(Get-ChildItem (Join-Path $root 'out\minhook\src') -Filter *.c -File | ForEach-Object { $_.FullName })
+          $sources += @(Get-ChildItem (Join-Path $root 'out\minhook\src\hde') -Filter *.c -File | ForEach-Object { $_.FullName })
+          Write-Host ("源文件 {0} 个" -f $sources.Count)
+
+          $batLines = @(
+            '@echo off'
+            ('call "{0}" >nul || exit 1' -f $vcvars)
+            ('cd /d "{0}\out"' -f $root)
+            ('cl /nologo /LD /O2 /MT /W3 /DMH_STATIC /I "{0}\out\minhook\include" /I "{0}\out\minhook\src" {1} /link /DLL' -f $root, ($sources -join ' '))
+          )
+          Set-Content -LiteralPath build-hook.bat -Value $batLines -Encoding ascii
+          cmd /c build-hook.bat
           if ($LASTEXITCODE -ne 0) { throw "挂钩载荷编译失败，退出码 $LASTEXITCODE" }
+
           if (-not (Test-Path out\dwm_hook.dll)) { throw '没有生成 out\dwm_hook.dll' }
+          Write-Host ("挂钩载荷已生成：{0} 字节" -f (Get-Item out\dwm_hook.dll).Length)
 
           Remove-Item 'C:\Windows\Temp\dwm-hook-hit.log' -ErrorAction SilentlyContinue
           $dll = Join-Path (Get-Location).Path 'out\dwm_hook.dll'
