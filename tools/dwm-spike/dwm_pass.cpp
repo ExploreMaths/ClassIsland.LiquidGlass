@@ -44,6 +44,15 @@ static uintptr_t g_refDevRva = 0;
 
 static ID3D11DeviceContext* g_ctx = nullptr;
 static ID3D11Device* g_dev = nullptr;
+// 载荷在本进程内就能直接以 ID3D11Device 的接口方法调用找到的对象，
+// 因此不需要按槽位跨进程调用：候选设备逐个取立即上下文，谁的渲染目标可用就用谁。
+// dwm 自己那台设备可能由硬件驱动实现，也可能是 Basic Render Driver（WARP）实现，
+// 两者虚表不同；因此两种参考设备都建一台，按各自的虚表分别收集候选。
+static void* g_refDevVts[2] = {};
+static int g_refDevVtCount = 0;
+static ID3D11DeviceContext* g_ctxs[16] = {};
+static int g_ctxCount = 0;
+static int g_ctxIndex = 0;
 static ID3D11Texture2D* g_rtTex = nullptr;
 static ID3D11Texture2D* g_band = nullptr;
 static D3D11_TEXTURE2D_DESC g_rtDesc = {};
@@ -106,103 +115,78 @@ static bool vtable_of(void* obj, HMODULE* outMod, uintptr_t* outRva)
     return true;
 }
 
-/// 用设备虚表的固定槽位取立即上下文（实现见下方定义，此处先声明）。
-typedef HRESULT (__stdcall* GetImmediateContextFn)(ID3D11Device*, ID3D11DeviceContext**);
-static const int kSlotGetImmediateContext = 40;
-static int g_slotGetImmCtx = -1;
-static bool probe_slot(ID3D11Device* dev, int slot, ID3D11DeviceContext** out);
 
-static void make_reference()
+static void add_reference(D3D_DRIVER_TYPE type, const char* label)
 {
     ID3D11Device* dev = nullptr;
     ID3D11DeviceContext* ctx = nullptr;
     D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
 
-    HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+    HRESULT hr = D3D11CreateDevice(nullptr, type, nullptr, 0, nullptr, 0,
                                    D3D11_SDK_VERSION, &dev, &fl, &ctx);
-    if (FAILED(hr) || !dev)
+    if (SUCCEEDED(hr) && dev)
     {
-        if (dev) { dev->Release(); dev = nullptr; }
-        if (ctx) { ctx->Release(); ctx = nullptr; }
-        hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
-                               D3D11_SDK_VERSION, &dev, &fl, &ctx);
-    }
-
-    // D3D11CreateDevice 返回的上下文在不同驱动上可能是运行时自建的代理对象，
-    // 其首字段未必直接指向模块内的虚表；改用设备自己给出的立即上下文，
-    // 这一份在所有驱动上都由设备模块实现，虚表可定位。
-    ID3D11DeviceContext* imm = nullptr;
-    if (dev)
-    {
-        dev->GetImmediateContext(&imm);
-    }
-
-    if (imm)
-    {
-        if (ctx) { ctx->Release(); ctx = nullptr; }
-        ctx = imm;
-    }
-
-    vtable_of(ctx, &g_refCtxMod, &g_refCtxRva);
-    vtable_of(dev, &g_refDevMod, &g_refDevRva);
-
-    if (!g_refCtxMod)
-    {
-        // 定位失败时把原因写清楚：地址是否可读、是否落在模块内。
-        MEMORY_BASIC_INFORMATION mbi;
-        SIZE_T q = VirtualQuery(ctx, &mbi, sizeof(mbi));
-        logf("ctx 虚表定位失败：ctx=%p VirtualQuery=%llu state=0x%lX protect=0x%lX type=0x%lX",
-             (void*)ctx, (unsigned long long)q, mbi.State, mbi.Protect, mbi.Type);
-    }
-
-    logf("ref hr=0x%08lX ctxMod=%p ctxRva=0x%llX devMod=%p devRva=0x%llX",
-         (unsigned long)hr, (void*)g_refCtxMod, (unsigned long long)g_refCtxRva,
-         (void*)g_refDevMod, (unsigned long long)g_refDevRva);
-
-    // 槽位由 d3d11.h 的接口声明顺序固定（IUnknown 三槽 + 37 个方法之后是
-    // GetDeviceRemovedReason、GetImmediateContext），不逐个试探，避免用错签名
-    // 调用其它方法把设备调坏；只用本进程自建设备验证这一次调用确实成功。
-    if (dev)
-    {
-        ID3D11DeviceContext* probe = nullptr;
-        if (probe_slot(dev, kSlotGetImmediateContext, &probe) && probe)
+        void* vt = *(void**)dev;
+        if (vt && g_refDevVtCount < 2)
         {
-            probe->Release();
-            g_slotGetImmCtx = kSlotGetImmediateContext;
+            g_refDevVts[g_refDevVtCount++] = vt;
         }
-        else
-        {
-            logf("本进程设备上取不到立即上下文，槽位 %d 不可用", kSlotGetImmediateContext);
-        }
+        logf("ref %s hr=0x%08lX vt=%p", label, (unsigned long)hr, vt);
     }
-
-    logf("slot(GetImmediateContext)=%d", g_slotGetImmCtx);
+    else
+    {
+        logf("ref %s 创建失败 hr=0x%08lX", label, (unsigned long)hr);
+    }
 
     if (ctx) ctx->Release();
     if (dev) dev->Release();
 }
 
-/// 运行时自建的上下文对象首字段不一定指向模块内虚表（实测取到的是堆内存），
-/// 因此不再以「上下文虚表」为锚点，改以设备虚表为锚点，再按 ID3D11Device 的
-/// 方法顺序取 GetImmediateContext 槽位。槽位顺序由 d3d11.h 的接口声明决定，
-/// 与 Windows 版本无关；调用前先用本进程自建设备验证该槽位确实返回上下文。
-static bool probe_slot(ID3D11Device* dev, int slot, ID3D11DeviceContext** out)
+static void make_reference()
 {
-    if (out) *out = nullptr;
-    if (!dev || slot < 3) return false;
-    void** vt = *(void***)dev;
-    if (!readable(vt, (size_t)(slot + 1) * sizeof(void*))) return false;
-    GetImmediateContextFn fn = (GetImmediateContextFn)vt[slot];
-    bool ok = false;
-    __try
+    // 只需要设备的虚表：载荷与 dwm 同进程，虚表地址可直接比较，
+    // 因此按虚表指针在堆里找设备对象，再直接调用其接口方法取立即上下文。
+    add_reference(D3D_DRIVER_TYPE_HARDWARE, "hardware");
+    add_reference(D3D_DRIVER_TYPE_WARP, "warp");
+}
+
+
+/// 按虚表指针收集所有候选设备对象：载荷与 dwm 同进程，
+/// 不同适配器上可能同时存在多台设备，渲染目标只在其中一台的立即上下文里有绑定，
+/// 因此要把候选全部取出，由渲染线程逐个试。
+static int collect_objects(void* wantVt, void** out, int max)
+{
+    if (!wantVt || !out || max <= 0) return 0;
+
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const unsigned char* addr = (const unsigned char*)si.lpMinimumApplicationAddress;
+    const unsigned char* maxAddr = (const unsigned char*)si.lpMaximumApplicationAddress;
+    int found = 0;
+
+    while (addr < maxAddr && found < max)
     {
-        ok = fn(dev, out) == S_OK;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(addr, &mbi, sizeof(mbi)) != sizeof(mbi)) break;
+        addr = (const unsigned char*)mbi.BaseAddress + mbi.RegionSize;
+        if (mbi.State != MEM_COMMIT) continue;
+        if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) continue;
+        const DWORD ok = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                         PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!(mbi.Protect & ok)) continue;
+        if (mbi.Type == MEM_MAPPED || mbi.Type == MEM_IMAGE) continue;
+
+        const unsigned char* p = (const unsigned char*)mbi.BaseAddress;
+        const unsigned char* end = p + mbi.RegionSize - sizeof(void*);
+        for (; p <= end; p += sizeof(void*))
+        {
+            if (*(const unsigned char* const*)p != (const unsigned char*)wantVt) continue;
+            out[found++] = (void*)p;
+            if (found >= max) break;
+        }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        ok = false;
-    }
-    return ok;
+
+    return found;
 }
 
 /// 在 dwm 的可写内存里搜索「首字段等于目标虚表」的对象，返回对象地址。
@@ -409,8 +393,18 @@ extern "C" void DwmPassTick(void* self)
     {
         if (!prepare())
         {
+            // 该上下文没有绑定渲染目标：换成下一个候选设备继续试。
+            if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+            g_ctxIndex++;
+            if (g_ctxIndex < g_ctxCount)
+            {
+                g_ctx = g_ctxs[g_ctxIndex];
+                logf("切换到候选上下文 %d", g_ctxIndex);
+                return;
+            }
+
             InterlockedExchange(&g_ready, 0);
-            logf("准备阶段失败，停止");
+            logf("所有候选上下文都没有渲染目标，停止");
             return;
         }
     }
@@ -451,30 +445,44 @@ static DWORD WINAPI worker(LPVOID)
     logf("self=%p", g_self);
 
     make_reference();
-    if (!g_refDevRva || g_slotGetImmCtx < 0)
+    if (g_refDevVtCount == 0)
     {
-        logf("参考设备虚表或上下文槽位不可用，停止");
+        logf("参考设备虚表不可用，停止");
         return 0;
     }
 
-    // 以设备为锚点在 dwm 内存里找 ID3D11Device，再用已验证的槽位取它的立即上下文。
-    // 上下文对象本身的首字段指向堆内存，无法作为锚点；设备对象可以。
-    ID3D11Device* dev = (ID3D11Device*)find_object(g_refDevMod, g_refDevRva, "dev");
-    if (!dev)
+    // 逐个取立即上下文；上下文只在渲染线程上使用，这里只负责拿到对象。
+    for (int v = 0; v < g_refDevVtCount; v++)
     {
-        logf("没有找到 ID3D11Device，停止");
+        void* objs[16] = {};
+        const int n = collect_objects(g_refDevVts[v], objs, 16);
+        logf("虚表 %d 命中候选设备 %d 个", v, n);
+
+        for (int i = 0; i < n && g_ctxCount < 16; i++)
+        {
+            ID3D11Device* dev = (ID3D11Device*)objs[i];
+            ID3D11DeviceContext* ctx = nullptr;
+            HRESULT hr = dev->GetImmediateContext(&ctx);
+            if (hr == S_OK && ctx)
+            {
+                g_ctxs[g_ctxCount++] = ctx;
+            }
+            else
+            {
+                logf("候选设备 %d 取上下文失败 hr=0x%08lX", i, (unsigned long)hr);
+            }
+        }
+    }
+
+    logf("取得上下文 %d 个", g_ctxCount);
+    if (g_ctxCount <= 0)
+    {
+        logf("没有任何可用上下文，停止");
         return 0;
     }
 
-    ID3D11DeviceContext* ctx = nullptr;
-    if (!probe_slot(dev, g_slotGetImmCtx, &ctx) || !ctx)
-    {
-        logf("设备上取不到立即上下文，停止");
-        return 0;
-    }
-
-    g_ctx = ctx;
-    logf("ctx=%p（由设备槽位 %d 取得）", (void*)g_ctx, g_slotGetImmCtx);
+    g_ctxIndex = 0;
+    g_ctx = g_ctxs[0];
 
     InterlockedExchange(&g_ready, 1);
 
