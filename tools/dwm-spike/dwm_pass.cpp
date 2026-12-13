@@ -114,14 +114,40 @@ static void make_reference()
 
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
                                    D3D11_SDK_VERSION, &dev, &fl, &ctx);
-    if (FAILED(hr) || !ctx)
+    if (FAILED(hr) || !dev)
     {
+        if (dev) { dev->Release(); dev = nullptr; }
+        if (ctx) { ctx->Release(); ctx = nullptr; }
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
                                D3D11_SDK_VERSION, &dev, &fl, &ctx);
     }
 
+    // D3D11CreateDevice 返回的上下文在不同驱动上可能是运行时自建的代理对象，
+    // 其首字段未必直接指向模块内的虚表；改用设备自己给出的立即上下文，
+    // 这一份在所有驱动上都由设备模块实现，虚表可定位。
+    ID3D11DeviceContext* imm = nullptr;
+    if (dev)
+    {
+        dev->GetImmediateContext(&imm);
+    }
+
+    if (imm)
+    {
+        if (ctx) { ctx->Release(); ctx = nullptr; }
+        ctx = imm;
+    }
+
     vtable_of(ctx, &g_refCtxMod, &g_refCtxRva);
     vtable_of(dev, &g_refDevMod, &g_refDevRva);
+
+    if (!g_refCtxMod)
+    {
+        // 定位失败时把原因写清楚：地址是否可读、是否落在模块内。
+        MEMORY_BASIC_INFORMATION mbi;
+        SIZE_T q = VirtualQuery(ctx, &mbi, sizeof(mbi));
+        logf("ctx 虚表定位失败：ctx=%p VirtualQuery=%llu state=0x%lX protect=0x%lX type=0x%lX",
+             (void*)ctx, (unsigned long long)q, mbi.State, mbi.Protect, mbi.Type);
+    }
 
     logf("ref hr=0x%08lX ctxMod=%p ctxRva=0x%llX devMod=%p devRva=0x%llX",
          (unsigned long)hr, (void*)g_refCtxMod, (unsigned long long)g_refCtxRva,
