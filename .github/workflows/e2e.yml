@@ -776,6 +776,14 @@ jobs:
           # 因此只用于卡住「必然掉帧」的量级，不代表用户机器的实际耗时。
           if ($gpuMean -ge 16.7) { throw "GPU 单帧平均 $gpuMean ms 已超过一个刷新周期，必然掉帧" }
 
+          # DWM 侧：注入可行性必须被记录，且 DWM 自己的丢拍计数必须能读到。
+          $dwmInject = @(Select-String -Path $logs.FullName -Pattern '\[DWM\] dwm.exe pid=')
+          if ($dwmInject.Count -eq 0) { throw "没有 DWM 注入可行性探测记录" }
+          $dwmInject | Select-Object -First 1 | ForEach-Object { Write-Host $_.Line }
+          $dwmStats = @(Select-String -Path $logs.FullName -Pattern '\[DWM\] 刷新率=')
+          if ($dwmStats.Count -eq 0) { throw "读不到 DWM 合成统计（DwmGetCompositionTimingInfo 不可用）" }
+          $dwmStats | Select-Object -Last 3 | ForEach-Object { Write-Host $_.Line }
+
       - name: Summarize latency (motion backdrop)
         if: always()
         shell: pwsh

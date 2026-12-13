@@ -336,6 +336,9 @@ internal sealed class BackdropWindow : IDisposable
         }
         // 重排监听必须由带消息循环的线程安装：钩子事件投递到安装线程的消息队列，
         // 帧循环每轮都会 PeekMessage 抽空队列，回调因此能被及时派发。
+        // 只做可行性探测，不修改 DWM 任何状态：注入所需的权限是否拿得到，日志里留证据。
+        DwmProbe.LogInjectionFeasibility();
+
         _thread = new Thread(Loop) { IsBackground = true, Name = "LG-DComp" };
         _thread.Start();
     }
@@ -956,6 +959,13 @@ internal sealed class BackdropWindow : IDisposable
                                         $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms " +
                                         $"GPU 平均 {(_gpuCount == 0 ? 0 : _gpuSum / _gpuCount):F2}ms 最大 {_gpuMax:F2}ms " +
                                         $"坏样本={_gpuInvalid} 帧数={_latCount}");
+                        if (DwmProbe.TryReadStats(_hwnd, out var dwmInfo))
+                        {
+                            Diagnostics.Log($"[DWM] 刷新率={dwmInfo.rateRefresh} 刷新周期={dwmInfo.qpcRefreshPeriod / 10000.0:F2}ms " +
+                                            $"已显示={dwmInfo.cFramesDisplayed} 丢弃={dwmInfo.cFramesDropped} 错过={dwmInfo.cFramesMissed} " +
+                                            $"滞后={dwmInfo.cFramesLate}");
+                        }
+
                         _phSum = 0;
                         _phMax = 0;
                         _gpuSum = 0;
