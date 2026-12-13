@@ -189,6 +189,7 @@ internal static class BlurSelfTest
                 context.PSSetShader(psDown);
                 context.PSSetShaderResource(0, sourceSrv);
                 context.Draw(3, 0);
+                context.Flush();
 
                 var downStats = ReadStats(context, staging, a);
 
@@ -197,12 +198,14 @@ internal static class BlurSelfTest
                 context.PSSetShader(psBlur);
                 context.PSSetShaderResource(0, aSrv);
                 context.Draw(3, 0);
+                context.Flush();
                 var hStats = ReadStats(context, staging, b);
 
                 WriteConstants(context, cbuffer, sigma, new Vector2(0, stepUv), taps, stepTex, (float)sigmaTex);
                 context.OMSetRenderTargets(aRtv);
                 context.PSSetShaderResource(0, bSrv);
                 context.Draw(3, 0);
+                context.Flush();
 
                 context.CopyResource(staging, a);
                 var mapped = context.Map(staging, 0, MapMode.Read);
