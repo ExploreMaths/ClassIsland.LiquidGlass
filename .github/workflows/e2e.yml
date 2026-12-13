@@ -562,10 +562,13 @@ jobs:
               # 就绪标记用插件自己的首帧日志「[DComp] Draw：合成」：
               # CI 的「启动共花费」只说明主体起来了，玻璃可能还没画第一帧，
               # 早开录就会得到几秒空带（窗口在、玻璃和文字还没合成上去）。
-              $diag = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
+              $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
               $readyAt = $null
               for ($w = 0; $w -lt 480; $w++) {
-                if ((Test-Path $diag) -and (Select-String -Path $diag -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
+                # 日志按天分文件：每轮重新取当天最新写入的那一个，避免跨天时盯住旧文件。
+                $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
                 Start-Sleep -Milliseconds 500
               }
               Write-Host "玻璃首帧检测：$(if ($readyAt) { '已合成' } else { '超时（继续）' })"
@@ -640,7 +643,7 @@ jobs:
           if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
 
           # 先保存诊断日志：探针失败时也要有日志可查
-          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
 
           # 点击穿透：玻璃窗口铺满屏幕顶部一条，位于普通窗口之上；
@@ -663,10 +666,9 @@ jobs:
           }
 
           # 诊断日志与 CI 日志归拢到 out/
-          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log" out/ -ErrorAction SilentlyContinue
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
           Copy-Item out/ab-*.png out/ -ErrorAction SilentlyContinue
-          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag.log.1" out/ -ErrorAction SilentlyContinue
           Copy-Item ci/data/Logs/*.log out/ -ErrorAction SilentlyContinue
           Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
           Start-Sleep 2
@@ -708,9 +710,11 @@ jobs:
         if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
         shell: pwsh
         run: |
-          $log = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
-          if (Test-Path $log) {
-            $dcomp = Select-String -Path $log -Pattern '\[DComp\]'
+          $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if ($log) {
+            $dcomp = Select-String -Path $log.FullName -Pattern '\[DComp\]'
             if ($dcomp) { $dcomp | ForEach-Object { Write-Host $_.Line } } else { Write-Host '没有 [DComp] 日志' }
             if ($dcomp | Where-Object { $_.Line -match '启动失败|帧循环异常' }) {
               throw "DComp 路径报错，见上面的 [DComp] 行"
@@ -721,10 +725,10 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $log = "out/liquidglass-diag.log"
-          if (-not (Test-Path $log)) { throw "没有诊断日志，无法确认黑帧处理" }
-          $rebuild = Select-String -Path $log -Pattern '强制重建桌面复制'
-          $skip = Select-String -Path $log -Pattern '已丢弃桌面复制重建后的首帧'
+          $logs = @(Get-ChildItem out -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
+          if ($logs.Count -eq 0) { throw "没有诊断日志，无法确认黑帧处理" }
+          $rebuild = Select-String -Path $logs.FullName -Pattern '强制重建桌面复制'
+          $skip = Select-String -Path $logs.FullName -Pattern '已丢弃桌面复制重建后的首帧'
           if (-not $rebuild) { throw "没有触发桌面复制重建，黑帧处理未验证" }
           if (-not $skip) { throw "重建后没有丢弃首帧：玻璃会闪黑" }
           Write-Host ("重建 {0} 次，丢弃黑帧 {1} 次" -f $rebuild.Count, $skip.Count)
@@ -734,9 +738,9 @@ jobs:
         if: always()
         shell: pwsh
         run: |
-          $log = "out/liquidglass-diag.log"
-          if (-not (Test-Path $log)) { Write-Host "没有诊断日志，跳过统计"; exit 0 }
-          $lines = Get-Content $log -Encoding UTF8
+          $logs = @(Get-ChildItem out -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
+          if ($logs.Count -eq 0) { Write-Host "没有诊断日志，跳过统计"; exit 0 }
+          $lines = Get-Content $logs.FullName -Encoding UTF8
           function Stat($name, $values) {
             $list = @($values)
             if ($list.Count -eq 0) { Write-Host "$name : 无样本"; return }

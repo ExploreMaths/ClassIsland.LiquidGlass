@@ -3,8 +3,12 @@
 # 2) 玻璃窗口始终位于岛屿窗口之下——否则会瞬间盖住文字。
 $ErrorActionPreference = 'Stop'
 
-$log = Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-diag.log'
-if (-not (Test-Path $log)) { throw "找不到诊断日志：$log" }
+# 日志按天分文件，取当天最新写入的那一个。
+$diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+$log = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $log) { throw "找不到诊断日志：$diagDir\liquidglass-diag-*.log" }
+$log = $log.FullName
 $lines = Get-Content $log -Encoding UTF8
 $excludeAt = ($lines | Select-String -Pattern '玻璃窗口自身已排除出捕获' | Select-Object -First 1).LineNumber
 $firstDrawAt = ($lines | Select-String -Pattern 'Draw：合成' | Select-Object -First 1).LineNumber

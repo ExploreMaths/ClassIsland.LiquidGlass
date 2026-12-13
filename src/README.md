@@ -183,7 +183,7 @@ Adaptive 仅调整文字颜色，材质保持 Transparent。Adaptive Full 将材
 
 ## 诊断日志
 
-位置：`%LOCALAPPDATA%\ClassIsland\liquidglass-diag.log`，单文件 2 MB 轮转，历史保留一份 `.1`。
+位置：`%LOCALAPPDATA%\ClassIsland\liquidglass-diag-YYYYMMDD.log`，每天一个文件；当天文件超过 2 MB 后另起 `liquidglass-diag-YYYYMMDD-1.log`，启动时清理 14 天前的日志。
 
 格式为时间戳加中文说明，例如：
 
