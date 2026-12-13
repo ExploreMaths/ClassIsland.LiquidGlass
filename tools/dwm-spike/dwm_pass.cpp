@@ -106,6 +106,12 @@ static bool vtable_of(void* obj, HMODULE* outMod, uintptr_t* outRva)
     return true;
 }
 
+/// 用设备虚表的固定槽位取立即上下文（实现见下方定义，此处先声明）。
+typedef HRESULT (__stdcall* GetImmediateContextFn)(ID3D11Device*, ID3D11DeviceContext**);
+static const int kSlotGetImmediateContext = 40;
+static int g_slotGetImmCtx = -1;
+static bool probe_slot(ID3D11Device* dev, int slot, ID3D11DeviceContext** out);
+
 static void make_reference()
 {
     ID3D11Device* dev = nullptr;
@@ -153,18 +159,20 @@ static void make_reference()
          (unsigned long)hr, (void*)g_refCtxMod, (unsigned long long)g_refCtxRva,
          (void*)g_refDevMod, (unsigned long long)g_refDevRva);
 
-    // 在本进程自建的设备上验证 GetImmediateContext 的槽位，验证通过才用于 dwm 内的设备。
+    // 槽位由 d3d11.h 的接口声明顺序固定（IUnknown 三槽 + 37 个方法之后是
+    // GetDeviceRemovedReason、GetImmediateContext），不逐个试探，避免用错签名
+    // 调用其它方法把设备调坏；只用本进程自建设备验证这一次调用确实成功。
     if (dev)
     {
-        for (int slot = 36; slot <= 41; slot++)
+        ID3D11DeviceContext* probe = nullptr;
+        if (probe_slot(dev, kSlotGetImmediateContext, &probe) && probe)
         {
-            ID3D11DeviceContext* probe = nullptr;
-            if (probe_slot(dev, slot, &probe) && probe)
-            {
-                probe->Release();
-                g_slotGetImmCtx = slot;
-                break;
-            }
+            probe->Release();
+            g_slotGetImmCtx = kSlotGetImmediateContext;
+        }
+        else
+        {
+            logf("本进程设备上取不到立即上下文，槽位 %d 不可用", kSlotGetImmediateContext);
         }
     }
 
@@ -174,14 +182,10 @@ static void make_reference()
     if (dev) dev->Release();
 }
 
-/// 用设备虚表的固定槽位取立即上下文。
 /// 运行时自建的上下文对象首字段不一定指向模块内虚表（实测取到的是堆内存），
 /// 因此不再以「上下文虚表」为锚点，改以设备虚表为锚点，再按 ID3D11Device 的
-/// 方法顺序调用第 38 个槽位（GetImmediateContext）。槽位顺序由 d3d11.h 的接口声明决定，
+/// 方法顺序取 GetImmediateContext 槽位。槽位顺序由 d3d11.h 的接口声明决定，
 /// 与 Windows 版本无关；调用前先用本进程自建设备验证该槽位确实返回上下文。
-typedef HRESULT (__stdcall* GetImmediateContextFn)(ID3D11Device*, ID3D11DeviceContext**);
-static int g_slotGetImmCtx = -1;
-
 static bool probe_slot(ID3D11Device* dev, int slot, ID3D11DeviceContext** out)
 {
     if (out) *out = nullptr;
