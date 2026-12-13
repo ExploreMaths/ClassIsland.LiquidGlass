@@ -64,6 +64,10 @@ public static class LineGlassProbe
         {
             IAppHost.GetService<IUriNavigationService>().Navigate(new Uri("classisland://app/edit"));
             Diagnostics.Log("[LineGlass] 探针：已请求进入编辑模式");
+
+            // 首次进入编辑模式会启动引导教程，它会在整个窗口上盖一层压暗遮罩，
+            // 抽屉里的文字会被压到几乎看不见，截图无法核对。这里直接把教程停掉。
+            DispatcherTimer.RunOnce(() => StopTutorial("进入编辑模式后"), TimeSpan.FromMilliseconds(1500));
         }
         catch (Exception ex)
         {
@@ -76,6 +80,8 @@ public static class LineGlassProbe
         DispatcherTimer? timer = null;
         timer = new DispatcherTimer(TimeSpan.FromMilliseconds(700), DispatcherPriority.Background, (_, _) =>
         {
+            StopTutorial("打开抽屉前");
+
             if (OpenDrawer())
             {
                 timer?.Stop();
@@ -91,6 +97,25 @@ public static class LineGlassProbe
             Diagnostics.Log("[LineGlass] 探针：未找到行设置按钮");
         });
         timer.Start();
+    }
+
+    private static void StopTutorial(string when)
+    {
+        try
+        {
+            var tutorial = IAppHost.GetService<ITutorialService>();
+            if (!tutorial.IsTutorialRunning)
+            {
+                return;
+            }
+
+            tutorial.StopTutorial();
+            Diagnostics.Log($"[LineGlass] 探针：{when}已停止引导教程（其压暗遮罩会盖住抽屉）");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log($"[LineGlass] 探针：停止教程失败：{ex.Message}");
+        }
     }
 
     private static bool OpenDrawer()
