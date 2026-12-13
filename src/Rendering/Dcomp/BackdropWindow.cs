@@ -130,6 +130,7 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hwnd, IntPtr after,
         int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
     [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint evMin, uint evMax, IntPtr module,
         WinEventProc proc, uint pid, uint tid, uint flags);
     [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
@@ -434,7 +435,9 @@ internal sealed class BackdropWindow : IDisposable
                     GetWindowRect(below, out var hostNative);
                     var hostRect = new Rectangle(hostNative.Left, hostNative.Top,
                         hostNative.Right - hostNative.Left, hostNative.Bottom - hostNative.Top);
-                    var count = ExcludeProcessWindowsFromCapture(hostRect);
+                    // 设备初始化阶段玻璃窗口尚未绑定，这里仅做宿主自身的排除；
+                    // 按层级扫描全部窗口的排除由帧循环每 0.5 秒复核。
+                    var count = ExcludeProcessWindowsFromCapture(hostRect, IntPtr.Zero);
                     Diagnostics.Log($"[DComp] 已排除本进程 {count} 个可见窗口（含宿主 {below}）");
                 }
             }
@@ -1609,7 +1612,31 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>捕获排除是否已生效；未生效前不绘制，避免采样到玻璃自身。</summary>
     private bool _exclusionReady;
 
-    private static int ExcludeProcessWindowsFromCapture(Rectangle glassRect)
+
+    /// <summary>
+    /// 判断某窗口的顶层根窗口是否位于玻璃窗口之上。
+    /// </summary>
+    /// <remarks>
+    /// 平铺窗口的 z 序是一条链，从玻璃窗口沿 <c>GW_HWNDPREV</c> 逐级向上，
+    /// 命中目标窗口的根窗口即说明它位于玻璃之前；未命中则位于玻璃之后。
+    /// 岛屿宿主、以及宿主上承载文字的子窗口都位于玻璃之前，因此会命中；
+    /// 设置窗口、提醒窗口等普通窗口位于玻璃之后，不会被误排除。
+    /// </remarks>
+    private static bool IsAboveGlass(IntPtr hwnd, IntPtr glassHwnd)
+    {
+        if (glassHwnd == IntPtr.Zero || hwnd == IntPtr.Zero) return false;
+        var root = GetAncestor(hwnd, 2 /* GA_ROOT */);
+        if (root == IntPtr.Zero) root = hwnd;
+        var cursor = GetWindow(glassHwnd, GW_HWNDPREV);
+        for (var guard = 0; cursor != IntPtr.Zero && guard < 512; guard++)
+        {
+            if (cursor == root) return true;
+            cursor = GetWindow(cursor, GW_HWNDPREV);
+        }
+        return false;
+    }
+
+    private static int ExcludeProcessWindowsFromCapture(Rectangle glassRect, IntPtr glassHwnd)
     {
         var pid = GetCurrentProcessId();
         var count = 0;
@@ -1626,14 +1653,18 @@ internal sealed class BackdropWindow : IDisposable
             var w = r.Right - r.Left;
             var h = r.Bottom - r.Top;
             if (w <= 0 || h <= 0) return true;
-            var other = new Rectangle(r.Left, r.Top, w, h);
-            // 只排除「完全落在玻璃范围内」的窗口：岛屿的文字层与玻璃同处一块矩形，
-            // 需要排除以免自抓重影。设置窗口、提醒窗口等虽然可能覆盖玻璃，
-            // 但面积大于玻璃，属于用户桌面的一部分，必须保留在抓屏结果里，
+            // 判定依据是层级而非面积：位于玻璃之上的窗口不可能出现在「玻璃背后的桌面」里，
+            // 一旦被 DD 抓进来就是错的，因此一律排除；位于玻璃之下的窗口，
+            // 哪怕被玻璃完全覆盖（设置窗口、提醒窗口、对话框），也必须留在抓屏里，
             // 否则玻璃内会出现该窗口位置上的空洞。
-            var contained = other.X >= glassRect.X && other.Y >= glassRect.Y &&
-                            other.Right <= glassRect.Right && other.Bottom <= glassRect.Bottom;
-            if (!contained) return true;
+            var other = new Rectangle(r.Left, r.Top, w, h);
+            // 玻璃窗口尚未绑定（设备初始化阶段）时没有 z 序基准，退化为「完全落在宿主矩形内」，
+            // 保证岛屿自身的文字在首帧就不会被抓进玻璃。
+            var matched = glassHwnd != IntPtr.Zero
+                ? IsAboveGlass(hwnd, glassHwnd)
+                : other.X >= glassRect.X && other.Y >= glassRect.Y &&
+                  other.Right <= glassRect.Right && other.Bottom <= glassRect.Bottom;
+            if (!matched) return true;
             if (SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)) count++;
             return true;
         }, IntPtr.Zero);
@@ -1852,7 +1883,7 @@ internal sealed class BackdropWindow : IDisposable
 
         // 仅识别启动时的单一窗口句柄并不充分：ClassIsland 更换布局或应用设置时会重建岛屿窗口，
         // 新 HWND 未包含排除，DD 会将岛屿文字一并抓入。此处每 0.5s 重新扫描一次本进程窗口。
-        var reapplied = ExcludeProcessWindowsFromCapture(_rect);
+        var reapplied = ExcludeProcessWindowsFromCapture(_rect, _hwnd);
 
         // 排除必须实际生效：宿主窗口（岛屿）一旦未被排除，DD 会抓取岛屿自身文字，
         // 玻璃中出现「文字重影与自身背景被折射」。此处逐窗口回读校验，连续失败即停止绘制。
