@@ -26,18 +26,29 @@ internal static class SpringDemo
 
     private static async Task RunAsync(GlassSettings settings)
     {
+        Diagnostics.Log("[SpringDemo] 已启用，等待主窗口就绪");
+
         // 等主窗口、玻璃与录屏进入稳定状态：录屏在首帧后 3 秒开始，
         // 这里再往后留一段，确保收缩动作一定落在录制窗口内。
-        await Task.Delay(6000);
+        await Task.Delay(4000);
 
-        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime)
+        Window? window = null;
+        for (var i = 0; i < 20 && window is null; i++)
         {
-            return;
+            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime life)
+            {
+                window = life.MainWindow;
+            }
+
+            if (window is null)
+            {
+                await Task.Delay(500);
+            }
         }
 
-        var window = lifetime.MainWindow;
         if (window is null)
         {
+            Diagnostics.Log("[SpringDemo] 拿不到主窗口，放弃");
             return;
         }
 
@@ -47,6 +58,7 @@ internal static class SpringDemo
         var original = double.IsNaN(window.Width) ? window.ClientSize.Width : window.Width;
         if (original <= 0)
         {
+            Diagnostics.Log("[SpringDemo] 主窗口宽度无效，放弃");
             return;
         }
 
@@ -55,19 +67,35 @@ internal static class SpringDemo
 
         try
         {
-            for (var round = 0; round < 4; round++)
+            for (var round = 0; round < 8; round++)
             {
                 // 阶跃变化：不经缓动，才能看出「没有弹簧」时是否立即到位。
-                window.Width = shortest;
+                await SetWidthAsync(window, shortest);
                 await Task.Delay(600);
-                window.Width = original;
+                await SetWidthAsync(window, original);
                 await Task.Delay(1600);
             }
         }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[SpringDemo] 异常：" + ex.Message);
+        }
         finally
         {
-            window.Width = original;
+            await SetWidthAsync(window, original);
             Diagnostics.Log("[SpringDemo] 结束");
         }
+    }
+
+    /// <summary>在 UI 线程上设置窗口宽度；Avalonia 的窗口属性不允许跨线程写。</summary>
+    private static Task SetWidthAsync(Window window, double width)
+    {
+        if (Avalonia.Threading.Dispatcher.UIThread.CheckAccess())
+        {
+            window.Width = width;
+            return Task.CompletedTask;
+        }
+
+        return Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() => window.Width = width).GetTask();
     }
 }

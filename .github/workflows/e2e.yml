@@ -523,8 +523,17 @@ jobs:
           if ($doRecord) {
             $env:LG_RECORD = '1'
             $env:LG_RECORD_DIR = (Join-Path $outPath 'rec')
-            $env:LG_RECORD_MAX = '180'
-            $env:LG_RECORD_INTERVAL = '8'
+            # 给了 recsec / recfps 就按它们定帧数与间隔，否则用默认的 180 帧 / 8ms。
+            $rsec = 0; $rfps = 0
+            if ('${{ github.event.inputs.recsec }}' -match '^[0-9]+$') { $rsec = [int]'${{ github.event.inputs.recsec }}' }
+            if ('${{ github.event.inputs.recfps }}' -match '^[0-9]+$') { $rfps = [int]'${{ github.event.inputs.recfps }}' }
+            if ($rsec -gt 0 -and $rfps -gt 0) {
+              $env:LG_RECORD_MAX = [string]($rsec * $rfps)
+              $env:LG_RECORD_INTERVAL = [string][Math]::Max(8, [int](1000 / $rfps))
+            } else {
+              $env:LG_RECORD_MAX = '180'
+              $env:LG_RECORD_INTERVAL = '8'
+            }
             Remove-Item $env:LG_RECORD_DIR -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force $env:LG_RECORD_DIR | Out-Null
             $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/mover.ps1").Path) -PassThru -WindowStyle Hidden
