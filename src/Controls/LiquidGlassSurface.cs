@@ -180,6 +180,7 @@ public sealed class LiquidGlassSurface : Control
 
         _itemsControl ??= FindItemsControl();
         LineGlassInjector.Attach(_window, _itemsControl);
+        LineGlassProbe.StartIfRequested(_window);
 
         StartDcomp();
 

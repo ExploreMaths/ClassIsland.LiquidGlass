@@ -46,6 +46,11 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
+      lineui:
+        description: '打开主界面行设置并截图（核对「液态玻璃」开关是否注入）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       memlog:
         description: '[MEM] 日志间隔（帧，默认 600；内存/句柄排查时可填 120）'
         type: string
@@ -476,6 +481,10 @@ jobs:
           }
           if ('${{ github.event.inputs.memlog }}' -ne '') { $env:LG_MEM_LOG_EVERY = '${{ github.event.inputs.memlog }}' }
           if ('${{ github.event.inputs.probe }}' -eq 'on') { $env:LG_PROBE_SPLIT = '1' }
+          # 行设置探针：标志文件出现后才进编辑模式，避免干扰前面的抓屏与点击穿透检查
+          if ('${{ github.event.inputs.lineui }}' -eq 'on') {
+            $env:LG_LINE_UI_PROBE = (Resolve-Path "out").Path + "\line-probe.flag"
+          }
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           # 到点强制重建一次桌面复制，验证重建后首帧（黑帧）会被丢弃、玻璃不会整块闪黑
           $env:LG_TEST_REBUILD_AT = '12'
@@ -641,6 +650,23 @@ jobs:
           Start-Sleep 2
 
           if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
+
+          # 行设置抽屉：让插件自己切编辑模式并点开抽屉，这里只负责截图与断言。
+          # 用标志文件触发而不是固定延时，前面的抓屏、点击穿透、层级检查都不会被编辑模式影响。
+          if ('${{ github.event.inputs.lineui }}' -eq 'on') {
+            New-Item -ItemType File -Force (Join-Path $outPath 'line-probe.flag') | Out-Null
+            Start-Sleep 12
+            RaiseCiWindow
+            Shot "line-settings.png"
+            $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+            $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            if (-not $diag) { throw '没有诊断日志，无法确认行设置注入' }
+            if (-not (Select-String -Path $diag.FullName -Pattern '已向主界面行设置注入' -Quiet -ErrorAction SilentlyContinue)) {
+              throw '行设置抽屉里没有出现「液态玻璃」开关'
+            }
+            Write-Host 'PASS: 行设置抽屉已出现「液态玻璃」开关（截图 line-settings.png）'
+          }
 
           # 先保存诊断日志：探针失败时也要有日志可查
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" out/ -ErrorAction SilentlyContinue
