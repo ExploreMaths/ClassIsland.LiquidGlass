@@ -265,12 +265,13 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// </summary>
     private async Task RunSpringPreviewAsync()
     {
-        if (Application.Current?.ApplicationLifetime is not IClassicDesktopStyleApplicationLifetime lifetime)
+        // 主窗口优先取宿主 AppBase 上的实例；桌面生命周期里的 MainWindow 不一定被赋值。
+        Window? window = ClassIsland.Core.AppBase.Current?.MainWindow;
+        if (window is null && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
         {
-            return;
+            window = lifetime.MainWindow;
         }
 
-        var window = lifetime.MainWindow;
         if (window is null)
         {
             return;

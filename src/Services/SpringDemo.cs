@@ -32,10 +32,12 @@ internal static class SpringDemo
         // 这里再往后留一段，确保收缩动作一定落在录制窗口内。
         await Task.Delay(4000);
 
+        // 宿主的主窗口挂在 AppBase 上，Avalonia 的桌面生命周期里不一定有 MainWindow。
         Window? window = null;
         for (var i = 0; i < 20 && window is null; i++)
         {
-            if (Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime life)
+            window = ClassIsland.Core.AppBase.Current?.MainWindow;
+            if (window is null && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime life)
             {
                 window = life.MainWindow;
             }
