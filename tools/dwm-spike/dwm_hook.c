@@ -27,7 +27,7 @@ static volatile LONG64 g_first_qpc = 0;
 void *g_trampoline = NULL;
 void DwmHookThunk(void);
 
-static void logf(const char *fmt, ...)
+static void tracef(const char *fmt, ...)
 {
     char buf[512];
     va_list ap;
@@ -56,14 +56,14 @@ void DwmHookTick(void)
     if (n == 1) {
         QueryPerformanceCounter(&now);
         g_first_qpc = now.QuadPart;
-        logf("hit n=1 tid=%lu qpc=%lld", (unsigned long)GetCurrentThreadId(), (long long)now.QuadPart);
+        tracef("hit n=1 tid=%lu qpc=%lld", (unsigned long)GetCurrentThreadId(), (long long)now.QuadPart);
         InterlockedIncrement(&g_logged);
         return;
     }
 
     if ((n % LOG_EVERY) == 0) {
         QueryPerformanceCounter(&now);
-        logf("hit n=%ld tid=%lu qpc=%lld", (long)n, (unsigned long)GetCurrentThreadId(),
+        tracef("hit n=%ld tid=%lu qpc=%lld", (long)n, (unsigned long)GetCurrentThreadId(),
              (long long)now.QuadPart);
         InterlockedIncrement(&g_logged);
     }
@@ -107,50 +107,50 @@ static DWORD WINAPI hook_thread(LPVOID param)
                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 
     if (!read_rva(&rva)) {
-        logf("ERROR 未读到挂钩目标配置 %s", CFG_PATH);
+        tracef("ERROR 未读到挂钩目标配置 %s", CFG_PATH);
         return 0;
     }
 
     dwmcore = GetModuleHandleA("dwmcore.dll");
     if (!dwmcore) {
-        logf("ERROR 当前进程未加载 dwmcore.dll");
+        tracef("ERROR 当前进程未加载 dwmcore.dll");
         return 0;
     }
 
     target = (void *)((unsigned char *)dwmcore + rva);
-    logf("init base=%p rva=0x%lX target=%p", (void *)dwmcore, rva, target);
+    tracef("init base=%p rva=0x%lX target=%p", (void *)dwmcore, rva, target);
 
     st = MH_Initialize();
     if (st != MH_OK) {
-        logf("ERROR MH_Initialize=%d", (int)st);
+        tracef("ERROR MH_Initialize=%d", (int)st);
         return 0;
     }
 
     st = MH_CreateHook(target, (LPVOID)&DwmHookThunk, &g_trampoline);
     if (st != MH_OK) {
-        logf("ERROR MH_CreateHook=%d", (int)st);
+        tracef("ERROR MH_CreateHook=%d", (int)st);
         return 0;
     }
 
     st = MH_EnableHook(target);
     if (st != MH_OK) {
-        logf("ERROR MH_EnableHook=%d", (int)st);
+        tracef("ERROR MH_EnableHook=%d", (int)st);
         return 0;
     }
 
-    logf("hooked target=%p trampoline=%p", target, g_trampoline);
+    tracef("hooked target=%p trampoline=%p", target, g_trampoline);
 
     Sleep(RUN_MS);
 
     st = MH_DisableHook(target);
-    logf("disabled=%d hits=%ld", (int)st, (long)InterlockedCompareExchange(&g_hits, 0, 0));
+    tracef("disabled=%d hits=%ld", (int)st, (long)InterlockedCompareExchange(&g_hits, 0, 0));
 
     if (g_first_qpc) {
         LARGE_INTEGER now, freq;
         QueryPerformanceCounter(&now);
         QueryPerformanceFrequency(&freq);
         if (freq.QuadPart > 0) {
-            logf("window_ms=%lld", (long long)((now.QuadPart - g_first_qpc) * 1000 / freq.QuadPart));
+            tracef("window_ms=%lld", (long long)((now.QuadPart - g_first_qpc) * 1000 / freq.QuadPart));
         }
     }
 
