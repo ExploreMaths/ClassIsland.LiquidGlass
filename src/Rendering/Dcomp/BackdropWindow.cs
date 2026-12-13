@@ -289,6 +289,9 @@ internal sealed class BackdropWindow : IDisposable
     private int _statDirty;
     private int _statDraw;
     private int _statPresent;
+    // 指针移动产生的「无像素变化」帧：正常应全部跳过，若该计数与鼠标事件频率同阶，
+    // 说明跳帧逻辑未生效，玻璃仍在按鼠标事件频率重新提交。
+    private int _pointerOnlySkips;
     private readonly Stopwatch _statClock = Stopwatch.StartNew();
     private volatile int _presentedVersion;
 
@@ -866,32 +869,47 @@ internal sealed class BackdropWindow : IDisposable
                 // 同时给绘制与提交留下大半个周期。未锚定（不支持该 API）时保留 8ms 阻塞抓帧。
                 var acquireTimeout = clockAnchored ? 6 : 8;
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
-                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out _, acquireTimeout) && tex != null)
+                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out var frameInfo, acquireTimeout) && tex != null)
                 {
-                    _acquires++;
-                    try
+                    // 指针在桌面任意位置移动都会让桌面复制给出新帧，但画面像素并未变化
+                    // （AccumulatedFrames 为 0，只有指针位置更新）。这类帧若照常重画并提交，
+                    // 玻璃就会以鼠标事件频率反复重新呈现，合成器始终拿不到稳定缓冲，
+                    // 岛屿区域表现为「鼠标一动就闪」。像素没有变化时只保留已上屏的画面，
+                    // 仅在几何或参数变化（dirty）时才用该帧重画一次。
+                    var pointerOnly = frameInfo.AccumulatedFrames == 0;
+                    if (pointerOnly && !dirty && _frameCount > 0)
                     {
-                        BindScreenTexture(tex);
-                        if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
-                        {
-                            DumpRawScreen(tex);
-                            _rawDumped++;
-                        }
-                        Draw(rect, bands, p);
-                        // 亮度必须在纹理有效期内测量（见 SampleLuminance 注释）。
-                        var lumNow = Environment.TickCount64;
-                        if (_settingsAdaptive && lumNow - _lastLumAt >= LumIntervalMs)
-                        {
-                            _lastLumAt = lumNow;
-                            SampleLuminance(rect, bands, p);
-                        }
-                        if (_record) TryRecordBackground(tex);
-                        gotFrame = true;
-                    }
-                    finally
-                    {
+                        _pointerOnlySkips++;
                         _capture.Release();
                         tex.Dispose();
+                    }
+                    else
+                    {
+                        _acquires++;
+                        try
+                        {
+                            BindScreenTexture(tex);
+                            if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
+                            {
+                                DumpRawScreen(tex);
+                                _rawDumped++;
+                            }
+                            Draw(rect, bands, p);
+                            // 亮度必须在纹理有效期内测量（见 SampleLuminance 注释）。
+                            var lumNow = Environment.TickCount64;
+                            if (_settingsAdaptive && lumNow - _lastLumAt >= LumIntervalMs)
+                            {
+                                _lastLumAt = lumNow;
+                                SampleLuminance(rect, bands, p);
+                            }
+                            if (_record) TryRecordBackground(tex);
+                            gotFrame = true;
+                        }
+                        finally
+                        {
+                            _capture.Release();
+                            tex.Dispose();
+                        }
                     }
                 }
 
@@ -994,15 +1012,17 @@ internal sealed class BackdropWindow : IDisposable
                 if (_statClock.Elapsed.TotalSeconds >= 2)
                 {
                     _statClock.Restart();
-                    if (_statDirty > 0)
+                    if (_statDirty > 0 || _pointerOnlySkips > 0)
                     {
                         Diagnostics.Log($"[DRAW] 2s内 脏={_statDirty} 重画={_statDraw} 上屏={_statPresent} " +
-                                        $"抓帧={_acquires} 带={bands.Length} 屏={(_screenSrv == null ? "无" : "有")}");
+                                        $"抓帧={_acquires} 指针帧跳过={_pointerOnlySkips} 带={bands.Length} " +
+                                        $"屏={(_screenSrv == null ? "无" : "有")}");
                     }
 
                     _statDirty = 0;
                     _statDraw = 0;
                     _statPresent = 0;
+                    _pointerOnlySkips = 0;
                 }
 
                 var hPre = probe ? HandleCount() : 0;

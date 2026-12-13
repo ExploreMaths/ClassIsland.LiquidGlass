@@ -587,8 +587,13 @@ public sealed class LiquidGlassSurface : Control
                 // 并不存在可见岛屿。透明度可能定义在边框上，也可能定义在外层容器或行元素上，
                 // 因此按祖先链累乘后的实际不透明度判断；仅检查边框自身会将不可见的行计入，
                 // 多行合并后玻璃将被扩大或整体下移。全透明的行不产生岛屿。
+                // 仅「完全透明」才判为没有岛屿，不再使用 0.02 之类的中间阈值。
+                // 宿主在鼠标悬停时会把整行 Opacity 设为 0.05（IsLineFaded），该值再与窗口级
+                // 不透明度相乘后可能低于任何中间阈值，一旦跨过阈值整行就会从岛屿集合中消失，
+                // 并集宽度随之阶跃，弹簧被迫收缩或回弹，表现为「鼠标一动玻璃就变形、忽隐忽现」。
+                // 淡出属于观感，不应参与几何判定：透明度继续按 alpha 传给着色器即可。
                 var visualOpacity = RowOpacity(border);
-                if (visualOpacity < 0.02)
+                if (visualOpacity <= 0.0)
                 {
                     continue;
                 }
@@ -647,8 +652,9 @@ public sealed class LiquidGlassSurface : Control
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
         }
 
-        // 合并整岛时仅考虑实际会绘制的行；Opacity=0 的行不含岛屿，不可并入，否则会扩大玻璃。
-        var visible = list.FindAll(r => r.Opacity >= 0.02);
+        // 合并整岛时仅剔除完全不透明的行（Opacity=0）：其余行的淡出只影响 alpha，
+        // 不得影响并集几何，否则悬停淡出会让岛屿集合增删、玻璃宽度跳变。
+        var visible = list.FindAll(r => r.Opacity > 0.0);
         if (visible.Count == 0)
         {
             return new List<GlassRect>();
