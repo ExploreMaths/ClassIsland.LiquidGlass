@@ -970,8 +970,7 @@ jobs:
 
           $root = (Get-Location).Path
           $sources = @(
-            (Join-Path $root 'tools\dwm-spike\dwm_hook.c'),
-            (Join-Path $root 'tools\dwm-spike\dwm_hook.asm')
+            (Join-Path $root 'tools\dwm-spike\dwm_hook.c')
           )
           $sources += @(Get-ChildItem (Join-Path $root 'out\minhook\src') -Filter *.c -File | ForEach-Object { $_.FullName })
           $sources += @(Get-ChildItem (Join-Path $root 'out\minhook\src\hde') -Filter *.c -File | ForEach-Object { $_.FullName })
@@ -981,7 +980,8 @@ jobs:
             '@echo off'
             ('call "{0}" >nul || exit 1' -f $vcvars)
             ('cd /d "{0}\out"' -f $root)
-            ('cl /nologo /LD /O2 /MT /W3 /DMH_STATIC /I "{0}\out\minhook\include" /I "{0}\out\minhook\src" {1} /link /DLL' -f $root, ($sources -join ' '))
+            ('ml64 /nologo /c /Fo "dwm_hook_thunk.obj" "{0}\tools\dwm-spike\dwm_hook.asm" || exit 1' -f $root)
+            ('cl /nologo /LD /O2 /MT /W3 /DMH_STATIC /I "{0}\out\minhook\include" /I "{0}\out\minhook\src" /I "{0}\out\minhook\src\hde" {1} "dwm_hook_thunk.obj" /link /DLL' -f $root, ($sources -join ' '))
           )
           Set-Content -LiteralPath build-hook.bat -Value $batLines -Encoding ascii
           cmd /c build-hook.bat

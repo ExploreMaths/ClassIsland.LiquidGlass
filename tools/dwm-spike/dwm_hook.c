@@ -96,7 +96,6 @@ static DWORD WINAPI hook_thread(LPVOID param)
     unsigned long rva = 0;
     void *target;
     MH_STATUS st;
-    ULONGLONG start;
 
     (void)param;
 
