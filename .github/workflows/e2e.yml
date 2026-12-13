@@ -65,11 +65,6 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
-      flickmode:
-        description: '运动背景模式：color=12 色高速循环，bw=黑白 2s 交替（验文字反色同帧）'
-        type: choice
-        options: ['color', 'bw']
-        default: 'color'
       glassshot:
         description: '取景档：只让玻璃自己能进截图，宿主照常排除（截图里玻璃+一层文字，不自抓）'
         type: choice
@@ -501,10 +496,9 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/flicker.ps1").Path)
-            if ('${{ github.event.inputs.flickmode }}' -eq 'bw') {
-              $flickArgs += @('-Mode', 'bw', '-IntervalMs', '2000')
-            }
+            # 固定黑白 2s 交替：这是验证「文字反色与背景同帧」唯一需要的模式。
+            $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
+              (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', 'bw', '-IntervalMs', '2000')
             $flickProc = Start-Process pwsh -ArgumentList $flickArgs -PassThru -WindowStyle Hidden
             Write-Host "运动背景进程 pid=$($flickProc.Id)"
           } else {
