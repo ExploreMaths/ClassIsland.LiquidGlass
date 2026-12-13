@@ -959,11 +959,15 @@ internal sealed class BackdropWindow : IDisposable
                                         $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms " +
                                         $"GPU 平均 {(_gpuCount == 0 ? 0 : _gpuSum / _gpuCount):F2}ms 最大 {_gpuMax:F2}ms " +
                                         $"坏样本={_gpuInvalid} 帧数={_latCount}");
-                        if (DwmProbe.TryReadStats(_hwnd, out var dwmInfo))
+                        if (DwmProbe.TryReadStats(_hwnd, out var dwmInfo, out var dwmError))
                         {
                             Diagnostics.Log($"[DWM] 刷新率={dwmInfo.rateRefresh} 刷新周期={dwmInfo.qpcRefreshPeriod / 10000.0:F2}ms " +
                                             $"已显示={dwmInfo.cFramesDisplayed} 丢弃={dwmInfo.cFramesDropped} 错过={dwmInfo.cFramesMissed} " +
                                             $"滞后={dwmInfo.cFramesLate}");
+                        }
+                        else if (_dwmStatsFailLogged++ == 0)
+                        {
+                            Diagnostics.Log("[DWM] 读不到合成统计：" + dwmError);
                         }
 
                         _phSum = 0;
@@ -1839,6 +1843,7 @@ internal sealed class BackdropWindow : IDisposable
     private double _gpuMax;
     private int _gpuCount;
     private int _gpuInvalid;
+    private int _dwmStatsFailLogged;
     private double _latMax;
     private int _latCount;
     private int _presentCount;

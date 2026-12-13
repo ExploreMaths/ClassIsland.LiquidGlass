@@ -91,17 +91,25 @@ internal static class DwmProbe
     /// 读取 DWM 对该窗口的合成统计。cFramesMissed / cFramesDropped 是 DWM 自己计数，
     /// 比自己用时间戳推断「有没有跨拍」更直接。
     /// </summary>
-    public static bool TryReadStats(IntPtr hwnd, out DwmTimingInfo info)
+    public static bool TryReadStats(IntPtr hwnd, out DwmTimingInfo info, out string error)
     {
         info = default;
+        error = string.Empty;
         info.cbSize = (uint)Marshal.SizeOf<DwmTimingInfo>();
         try
         {
             var hr = DwmGetCompositionTimingInfo(hwnd, ref info);
-            return hr == 0;
+            if (hr != 0)
+            {
+                error = "HRESULT 0x" + hr.ToString("X8");
+                return false;
+            }
+
+            return true;
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex.GetType().Name + " " + ex.Message;
             return false;
         }
     }
@@ -152,7 +160,7 @@ internal static class DwmProbe
         public ulong cBuffersEmpty;
     }
 
-    [DllImport("user32.dll", SetLastError = true)]
+    [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
 
     [DllImport("kernel32.dll", SetLastError = true)]
