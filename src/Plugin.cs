@@ -60,6 +60,9 @@ public class Plugin : PluginBase
         // 仅供 CI：把设置页整页离屏渲染成 PNG，方便对照设置项挑图标。
         SettingsShotProbe.StartIfRequested();
 
+        // 仅供 CI：关闭弹簧后把主界面宽度瞬间收窄再恢复，录屏对照宿主默认行为。
+        SpringDemo.StartIfRequested(Settings);
+
         // 主界面行设置里的「是否显示玻璃」覆盖项，独立于插件设置另存。
         LineGlassStore.Initialize(PluginConfigFolder);
 

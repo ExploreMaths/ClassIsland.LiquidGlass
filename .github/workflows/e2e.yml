@@ -70,6 +70,11 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
+      springdemo:
+        description: '关闭弹簧后把主界面宽度阶跃收窄再恢复（配 recsec 录屏对照）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       recsec:
         description: '连续录屏秒数（截图循环，配合 hold 冻结玻璃+解除排除，才拍得到遮罩）'
         type: string
@@ -531,6 +536,7 @@ jobs:
             Start-Sleep -Milliseconds 600
           }
 
+          if ('${{ github.event.inputs.springdemo }}' -eq 'on') { $env:LG_SPRING_DEMO = '1' }
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
