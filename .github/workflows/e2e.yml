@@ -878,6 +878,7 @@ jobs:
             ('call "{0}" >nul || exit 1' -f $vcvars)
             ('cd /d "{0}\out"' -f $root)
             ('cl /nologo /LD /O2 /MT /W3 "{0}\tools\dwm-spike\dwm_payload.c"' -f $root)
+            ('cl /nologo /LD /O2 /MT /W3 "{0}\tools\dwm-spike\dwm_hookprobe.c"' -f $root)
           )
           Set-Content -LiteralPath build-payload.bat -Value $batLines -Encoding ascii
           cmd /c build-payload.bat
@@ -900,6 +901,58 @@ jobs:
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate
           if ($LASTEXITCODE -ne 0) { throw "注入探针失败，退出码 $LASTEXITCODE" }
           Copy-Item -LiteralPath (Join-Path $env:TEMP 'dwm-spike.log') -Destination out -ErrorAction SilentlyContinue
+
+      - name: 生成挂钩目标配置（RVA 取自符号报告）
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $report = Get-Content out\dwm-symbols.txt -Encoding UTF8
+          $wanted = @('CComposition::PreRender', 'CComposition::PostRender', 'CComposition::ProcessComposition')
+          $lines = @()
+          foreach ($name in $wanted) {
+            $pattern = '^\s*' + [regex]::Escape($name) + '\s+RVA=0x([0-9A-Fa-f]+)'
+            $hit = $report | Where-Object { $_ -match $pattern } | Select-Object -First 1
+            if (-not $hit) { throw "符号报告里找不到 $name" }
+            if ($hit -match $pattern) {
+              $lines += ('{0}=0x{1}' -f $name, $Matches[1])
+              Write-Host ('  {0} = 0x{1}' -f $name, $Matches[1])
+            }
+          }
+          $cfg = 'C:\Windows\Temp\dwm-hook-probe.txt'
+          Set-Content -LiteralPath $cfg -Value $lines -Encoding ascii
+          Write-Host ("配置已写入 {0}，共 {1} 条" -f $cfg, $lines.Count)
+
+      - name: 注入对齐校验载荷并核对
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Remove-Item 'C:\Windows\Temp\dwm-hook-probe.log' -ErrorAction SilentlyContinue
+          $dll = Join-Path (Get-Location).Path 'out\dwm_hookprobe.dll'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate
+          if ($LASTEXITCODE -ne 0) { throw "对齐校验载荷注入失败，退出码 $LASTEXITCODE" }
+
+          Start-Sleep -Milliseconds 500
+          $log = 'C:\Windows\Temp\dwm-hook-probe.log'
+          if (-not (Test-Path $log)) { throw '没有生成对齐校验日志' }
+          Get-Content -LiteralPath $log -Encoding UTF8 | Write-Host
+          Copy-Item -LiteralPath $log -Destination out -Force
+
+          $text = Get-Content -LiteralPath $log -Encoding UTF8
+          $probed = @($text | Where-Object { $_ -match '^name=' })
+          $matched = @($text | Where-Object { $_ -match 'match=yes' })
+          Write-Host ("探测 {0} 条，字节完全一致 {1} 条" -f $probed.Count, $matched.Count)
+
+          foreach ($probe in $probed) {
+            if ($probe -notmatch 'match=(\w+)') { throw "无法解析对齐结果：$probe" }
+            if ($Matches[1] -ne 'yes') { throw "内存与磁盘映像不一致（符号与映像不匹配，禁止挂钩）：$probe" }
+            if ($probe -notmatch 'prot=0x([0-9A-Fa-f]+)') { throw "无法解析内存保护属性：$probe" }
+            $prot = [Convert]::ToInt32($Matches[1], 16)
+            if (($prot -band 0xF0) -eq 0) { throw ("目标地址不在可执行页（prot=0x{0:X}）：{1}" -f $prot, $probe) }
+          }
+
+          if ($probed.Count -lt 3) { throw ("探测条目不足，只有 {0} 条" -f $probed.Count) }
+          Write-Host 'PASS: 符号 RVA 与运行中映像逐字节一致，且全部落在可执行页'
+
 
       - name: 汇总探针结果
         if: always()
@@ -929,3 +982,4 @@ jobs:
             out/dwm_payload.dll
             out/dwm-spike-payload.log
             out/dwm-symbols.txt
+            out/dwm-hook-probe.log
