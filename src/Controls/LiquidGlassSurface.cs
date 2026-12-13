@@ -777,6 +777,16 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Damping = Math.Clamp(_settings.WobbleDamping, 0.05, 1.5);
 
         var panel = Union(rects);
+
+        // 弹簧关闭时完全走宿主默认行为：玻璃几何直接等于布局矩形，不做任何形变、
+        // 滞后或液面波，等同 ClassIsland 自身「宽度直接改变」的效果。
+        if (!_settings.WobbleEnabled)
+        {
+            _wobble.Reset(panel.Width, panel.Height);
+            _panel = panel;
+            return rects;
+        }
+
         if (DemoWobble)
         {
             // 仅供录制与压测：将面板目标宽度阶跃拉动，复现「行内多出或少了一个组件」。
