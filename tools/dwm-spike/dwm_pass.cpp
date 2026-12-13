@@ -46,8 +46,11 @@ static D3D11_TEXTURE2D_DESC g_rtDesc = {};
 static int g_bandX = 0;
 static int g_bandY = 0;
 
+// 跳板由汇编定义，符号不带 C++ 修饰，必须按 C 链接名声明。
+extern "C" {
 void* g_trampoline = nullptr;
 void DwmPassThunk(void);
+}
 
 static void logf(const char* fmt, ...)
 {
