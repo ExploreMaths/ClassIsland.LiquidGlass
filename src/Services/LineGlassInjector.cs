@@ -22,6 +22,8 @@ public static class LineGlassInjector
     private static Window? _window;
     private static ItemsControl? _items;
     private static DispatcherTimer? _timer;
+    private static bool _injected;
+    private static int _ticks;
 
     public static void Attach(Window window, ItemsControl? items)
     {
@@ -47,11 +49,18 @@ public static class LineGlassInjector
             return;
         }
 
+        if (_injected)
+        {
+            _timer?.Stop();
+            return;
+        }
+
         try
         {
-            // 抽屉只在编辑模式下存在，其他时候不必遍历可视树。
-            // 编辑模式是伪类而非样式类，Avalonia 在 Classes 里带冒号保存。
-            if (!window.Classes.Contains(":edit-mode"))
+            // 抽屉只在编辑模式下存在：编辑模式时每次扫描，其他时候降为每 4 秒一次。
+            // 这里只用它省开销，不作为注入的必要条件——编辑模式是伪类，
+            // 名字一旦上游改动，仍会由低频扫描兜底并入。
+            if (!window.Classes.Contains(":edit-mode") && ++_ticks % 10 != 0)
             {
                 return;
             }
@@ -74,6 +83,7 @@ public static class LineGlassInjector
                 }
 
                 panel.Children.Insert(InsertIndex(panel), new LineGlassExpander(_items));
+                _injected = true;
                 Diagnostics.Log("[LineGlass] 已向主界面行设置注入「液态玻璃」开关");
             }
         }
