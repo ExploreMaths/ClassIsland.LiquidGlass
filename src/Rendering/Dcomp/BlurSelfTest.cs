@@ -221,6 +221,11 @@ internal static class BlurSelfTest
                     context.Unmap(staging, 0);
                 }
 
+                var sampleCenter = pixels[128 * TargetSize + 128];
+                var sampleLeft = pixels[128 * TargetSize + 40];
+                var sampleRight = pixels[128 * TargetSize + 216];
+                var sampleTop = pixels[64 * TargetSize + 128];
+
                 var profileX = Profile(pixels, true);
                 var profileY = Profile(pixels, false);
 
@@ -254,6 +259,10 @@ internal static class BlurSelfTest
                     .Append("\"downMax\":").Append(downMax).Append(',')
                     .Append("\"hMin\":").Append(hMin).Append(',')
                     .Append("\"hMax\":").Append(hMax).Append(',')
+                    .Append("\"pxCenter\":").Append(sampleCenter).Append(',')
+                    .Append("\"pxLeft\":").Append(sampleLeft).Append(',')
+                    .Append("\"pxRight\":").Append(sampleRight).Append(',')
+                    .Append("\"pxTop\":").Append(sampleTop).Append(',')
                     .Append("\"monotone\":").Append(monotoneX && monotoneY ? "true" : "false").Append(',')
                     .Append("\"pass\":").Append(ok ? "true" : "false")
                     .Append('}');
