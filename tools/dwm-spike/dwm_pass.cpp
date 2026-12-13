@@ -63,6 +63,16 @@ static int g_bandY = 0;
 extern "C" {
 void* g_trampoline = nullptr;
 void DwmPassThunk(void);
+
+// 上下文捕获跳板与各自保存的原实现地址（方案与汇编中的 g_ctxOrigNN 对应）。
+void DwmCtxThunk12(void);
+void DwmCtxThunk13(void);
+void DwmCtxThunk33(void);
+void DwmCtxThunk34(void);
+void* g_ctxOrig12 = nullptr;
+void* g_ctxOrig13 = nullptr;
+void* g_ctxOrig33 = nullptr;
+void* g_ctxOrig34 = nullptr;
 }
 
 static void logf(const char* fmt, ...)
@@ -265,6 +275,46 @@ static void* find_object(HMODULE wantMod, uintptr_t wantRva, const char* label)
     return nullptr;
 }
 
+/// 由上下文跳板在 dwm 每次调用绘制类方法时进入：rcx 就是真实的 ID3D11DeviceContext。
+/// 这里只做首次记录，不做任何跨线程操作。
+extern "C" void DwmCtxTick(void* self, int slot)
+{
+    if (!self || g_ctx) return;
+    g_ctx = (ID3D11DeviceContext*)self;
+    InterlockedExchange(&g_ready, 1);
+    logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu）",
+         self, slot, (unsigned long)GetCurrentThreadId());
+}
+
+/// 把设备上下文虚表里的若干槽位改指向捕获跳板：虚表是只读页，先临时放开写权限。
+static void patch_context_slots(ID3D11DeviceContext* ctx)
+{
+    if (!ctx) return;
+    void** vt = *(void***)ctx;
+
+    struct { int slot; void* thunk; void** orig; } items[] = {
+        { 12, (void*)&DwmCtxThunk12, &g_ctxOrig12 },
+        { 13, (void*)&DwmCtxThunk13, &g_ctxOrig13 },
+        { 33, (void*)&DwmCtxThunk33, &g_ctxOrig33 },
+        { 34, (void*)&DwmCtxThunk34, &g_ctxOrig34 },
+    };
+
+    for (auto& it : items)
+    {
+        DWORD oldProtect = 0;
+        if (!VirtualProtect(&vt[it.slot], sizeof(void*), PAGE_READWRITE, &oldProtect))
+        {
+            logf("槽位 %d 放开写权限失败", it.slot);
+            continue;
+        }
+
+        *it.orig = vt[it.slot];
+        vt[it.slot] = it.thunk;
+        VirtualProtect(&vt[it.slot], sizeof(void*), oldProtect, &oldProtect);
+        logf("槽位 %d 已挂捕获跳板（原实现 %p）", it.slot, *it.orig);
+    }
+}
+
 /// 只能在 dwm 的合成线程上调用：立即上下文不是线程安全的，
 /// 从工作线程访问会与 dwm 自身的绘制并发，可能直接崩掉桌面。
 static bool prepare()
@@ -425,18 +475,12 @@ extern "C" void DwmPassTick(void* self)
     {
         if (!prepare())
         {
-            // 该上下文没有绑定渲染目标：换成下一个候选设备继续试。
+            // 当前上下文没有绑定渲染目标：多半是捕获到的不是合成所用的那一个，
+            // 清空后等跳板再从后续调用里捕获。
             if (g_dev) { g_dev->Release(); g_dev = nullptr; }
-            g_ctxIndex++;
-            if (g_ctxIndex < g_ctxCount)
-            {
-                g_ctx = g_ctxs[g_ctxIndex];
-                logf("切换到候选上下文 %d", g_ctxIndex);
-                return;
-            }
-
+            g_ctx = nullptr;
             InterlockedExchange(&g_ready, 0);
-            logf("所有候选上下文都没有渲染目标，停止");
+            logf("捕获到的上下文没有渲染目标，等待下一次捕获");
             return;
         }
     }
@@ -476,56 +520,17 @@ static DWORD WINAPI worker(LPVOID)
 
     logf("self=%p", g_self);
 
-    make_reference();
-    if (g_refDevVtCount == 0)
+    // 上下文由槽位跳板从 dwm 自己的绘制调用里捕获，这里只负责等待与统计。
+    for (int i = 0; i < 600 && !g_ctx; i++)
     {
-        logf("参考设备虚表不可用，停止");
+        Sleep(10);
+    }
+
+    if (!g_ctx)
+    {
+        logf("30 秒内没有捕获到上下文，停止");
         return 0;
     }
-
-    // 逐个取立即上下文；上下文只在渲染线程上使用，这里只负责拿到对象。
-    for (int v = 0; v < g_refDevVtCount; v++)
-    {
-        void* objs[16] = {};
-        const int n = collect_objects(g_refDevVts[v], objs, 16);
-        logf("虚表 %d 命中候选设备 %d 个", v, n);
-
-        for (int i = 0; i < n && g_ctxCount < 16; i++)
-        {
-            ID3D11Device* dev = (ID3D11Device*)objs[i];
-            ID3D11DeviceContext* ctx = nullptr;
-            // ID3D11Device::GetImmediateContext 是取值方法，返回 void，只能按是否拿到对象判断。
-            // 调用前已用 looks_like_device 校验，这里再加一层异常保护，避免把工作线程带走。
-            __try
-            {
-                dev->GetImmediateContext(&ctx);
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER)
-            {
-                ctx = nullptr;
-            }
-            if (ctx)
-            {
-                g_ctxs[g_ctxCount++] = ctx;
-            }
-            else
-            {
-                logf("候选设备 %d 取不到立即上下文", i);
-            }
-        }
-    }
-
-    logf("取得上下文 %d 个", g_ctxCount);
-    if (g_ctxCount <= 0)
-    {
-        logf("没有任何可用上下文，停止");
-        return 0;
-    }
-
-    g_ctxIndex = 0;
-    g_ctx = g_ctxs[0];
-
-    InterlockedExchange(&g_ready, 1);
 
     for (int i = 0; i < 80 && !g_stop; i++)
     {
@@ -576,6 +581,30 @@ static DWORD WINAPI boot(LPVOID)
 
     void* target = (void*)((unsigned char*)dwmcore + rva);
     logf("target=%p rva=0x%lX", target, rva);
+
+    // 先在本进程内建一台自己的设备，取其立即上下文的虚表：该虚表与 dwm 设备共用，
+    // 改写它上面的绘制槽位就能在 dwm 调用时拿到底层上下文指针。
+    {
+        ID3D11Device* probeDev = nullptr;
+        ID3D11DeviceContext* probeCtx = nullptr;
+        D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
+        HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                       D3D11_SDK_VERSION, &probeDev, &fl, &probeCtx);
+        if (FAILED(hr) || !probeCtx)
+        {
+            if (probeCtx) { probeCtx->Release(); probeCtx = nullptr; }
+            if (probeDev) { probeDev->Release(); probeDev = nullptr; }
+            hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                                   D3D11_SDK_VERSION, &probeDev, &fl, &probeCtx);
+        }
+
+        logf("探针上下文 hr=0x%08lX ctx=%p", (unsigned long)hr, (void*)probeCtx);
+        if (probeCtx)
+        {
+            patch_context_slots(probeCtx);
+            // 设备与上下文保留不释放：虚表改写要一直有效。
+        }
+    }
 
     if (MH_Initialize() != MH_OK) { logf("MH_Initialize 失败"); return 0; }
     if (MH_CreateHook(target, (LPVOID)&DwmPassThunk, &g_trampoline) != MH_OK)

@@ -1,7 +1,15 @@
 ; PreRender 跳板：保存全部易失寄存器与 XMM，把 this 传给计数/绘制函数，再跳回 trampoline。
 ; 该跳板不改变栈上参数，返回前恢复现场，因此与目标函数的签名无关。
+;
+; 另有四个上下文捕获跳板：DWM 每帧都会调用 ID3D11DeviceContext 的绘制类方法，
+; 在进入这些方法时从 rcx 直接读走真实的上下文指针，避免在堆里猜设备对象。
 EXTERN DwmPassTick:PROC
+EXTERN DwmCtxTick:PROC
 EXTERN g_trampoline:QWORD
+EXTERN g_ctxOrig12:QWORD
+EXTERN g_ctxOrig13:QWORD
+EXTERN g_ctxOrig33:QWORD
+EXTERN g_ctxOrig34:QWORD
 
 .code
 DwmPassThunk PROC
@@ -37,4 +45,47 @@ DwmPassThunk PROC
     pop     r11
     jmp     qword ptr [g_trampoline]
 DwmPassThunk ENDP
+
+; 公共段：保存易失寄存器，rcx 保持为 this，edx 传槽位号，调用 C 侧记录后恢复现场。
+DwmCtxSaveAndCall MACRO slotId
+    push    rax
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    sub     rsp, 30h
+    mov     edx, slotId
+    call    DwmCtxTick
+    add     rsp, 30h
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    pop     rax
+ENDM
+
+DwmCtxThunk12 PROC
+    DwmCtxSaveAndCall 12
+    jmp     qword ptr [g_ctxOrig12]
+DwmCtxThunk12 ENDP
+
+DwmCtxThunk13 PROC
+    DwmCtxSaveAndCall 13
+    jmp     qword ptr [g_ctxOrig13]
+DwmCtxThunk13 ENDP
+
+DwmCtxThunk33 PROC
+    DwmCtxSaveAndCall 33
+    jmp     qword ptr [g_ctxOrig33]
+DwmCtxThunk33 ENDP
+
+DwmCtxThunk34 PROC
+    DwmCtxSaveAndCall 34
+    jmp     qword ptr [g_ctxOrig34]
+DwmCtxThunk34 ENDP
+
 END
