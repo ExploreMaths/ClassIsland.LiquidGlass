@@ -1169,8 +1169,8 @@ public sealed class LiquidGlassSurface : Control
 
         // 仅取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：当前为白字时，需明显变亮才转为黑字；当前为黑字时，需明显变暗才转为白字。
-        const float ToWhite = 0.38f;
-        const float ToBlack = 0.62f;
+        const float ToWhite = 0.42f;
+        const float ToBlack = 0.60f;
 
         // 首次判定直接按暗阈值二分，避免启动瞬间先显示白字再转为黑字。
         var wasWhite = _appliedGray >= 0 ? _appliedGray >= 0.5 : lum <= ToWhite;
