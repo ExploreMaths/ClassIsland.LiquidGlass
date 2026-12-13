@@ -734,6 +734,25 @@ jobs:
           Write-Host ("重建 {0} 次，丢弃黑帧 {1} 次" -f $rebuild.Count, $skip.Count)
           Write-Host "PASS: 重建后的黑帧已被丢弃"
 
+      - name: Check compositor pacing
+        if: always()
+        shell: pwsh
+        run: |
+          # 节拍锚定必须真的生效：日志里要有拍点相位统计，且相位最大值不得逼近一个刷新周期，
+          # 否则说明每帧都在拍点边缘提交，随时会跨拍、整帧推迟。
+          $logs = @(Get-ChildItem out -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
+          if ($logs.Count -eq 0) { Write-Host "没有诊断日志，跳过节拍检查"; exit 0 }
+          $lat = Select-String -Path $logs.FullName -Pattern '\[LG-LAT\]'
+          if (-not $lat) { Write-Host "没有 [LG-LAT] 统计（帧数不足 120），跳过"; exit 0 }
+          $lat | Select-Object -Last 6 | ForEach-Object { Write-Host $_.Line }
+          $phases = @($lat | ForEach-Object {
+              if ($_.Line -match '拍后相位 平均 ([0-9.]+)ms 最大 ([0-9.]+)ms') { [double]$Matches[2] }
+            })
+          if ($phases.Count -eq 0) { throw "节拍锚定未生效：日志里没有拍后相位统计" }
+          $worst = ($phases | Measure-Object -Maximum).Maximum
+          Write-Host ("拍后相位最大 {0:F2}ms（{1} 组样本）" -f $worst, $phases.Count)
+          if ($worst -ge 16.7) { throw "拍后相位达到 $worst ms，已跨过一个刷新周期，提交会整帧推迟" }
+
       - name: Summarize latency (motion backdrop)
         if: always()
         shell: pwsh

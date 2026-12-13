@@ -605,8 +605,39 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("dcomp.dll", ExactSpelling = true)]
     private static extern uint DCompositionWaitForCompositorClock(uint count, IntPtr handles, uint timeoutInMs);
 
-    private static void WaitCompositorClock(uint timeoutMs) =>
-        DCompositionWaitForCompositorClock(1u, IntPtr.Zero, timeoutMs);
+    /// <summary>
+    /// 等到下一次合成器节拍。返回 false 表示本机不支持或调用失败，调用方须退回睡眠配速。
+    /// 该 API 属于「不注入 DWM 就能拿到合成时钟」的唯一公开入口。
+    /// </summary>
+    private bool AnchorToComposition(uint timeoutMs)
+    {
+        if (!_clockAlign || !_clockAlignOk)
+        {
+            return false;
+        }
+
+        try
+        {
+            DCompositionWaitForCompositorClock(1u, IntPtr.Zero, timeoutMs);
+            return true;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            _clockAlignOk = false;
+            Diagnostics.Log("[DComp] 本机缺少 DCompositionWaitForCompositorClock，退回睡眠配速");
+            return false;
+        }
+        catch (DllNotFoundException)
+        {
+            _clockAlignOk = false;
+            Diagnostics.Log("[DComp] 找不到 dcomp.dll，退回睡眠配速");
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     private static readonly bool ProbeSplit =
         Environment.GetEnvironmentVariable("LG_PROBE_SPLIT") == "1";
@@ -815,15 +846,27 @@ internal sealed class BackdropWindow : IDisposable
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
 
+                // 节拍锚定：先等合成拍，再抓帧、绘制、提交。
+                // 这样每一轮的工作都从拍点开始，提交必然落在本拍之后的同一个区间内；
+                // 若让帧循环盲跑，抓帧可能落在区间末尾，绘制一慢就跨过下一拍，整帧被推迟一个周期。
+                var tickAt = _latClock.Elapsed.TotalMilliseconds;
+                var clockAnchored = AnchorToComposition(16);
+                if (clockAnchored)
+                {
+                    tickAt = _latClock.Elapsed.TotalMilliseconds;
+                }
+
                 var iterStart = _latClock.Elapsed.TotalMilliseconds;
                 var probe = ProbeSplit;
                 var hStart = probe ? HandleCount() : 0;
                 var gotFrame = false;
                 var presented = false;
-                // 采用「阻塞抓帧」替代「0 超时抓帧 + 2ms 睡眠」：桌面一有变化立即返回，
-                // 不会额外增加一轮轮询间隔；超时仅用于让出 CPU，不参与延迟计算。
+                // 锚定成功时只留 6ms 余量：桌面复制的帧在合成拍点之后才发布，
+                // 用 0 超时会整拍取不到帧、把刷新率砍半；6ms 足够覆盖发布延迟，
+                // 同时给绘制与提交留下大半个周期。未锚定（不支持该 API）时保留 8ms 阻塞抓帧。
+                var acquireTimeout = clockAnchored ? 6 : 8;
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
-                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out _, 8) && tex != null)
+                if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out _, acquireTimeout) && tex != null)
                 {
                     _acquires++;
                     try
@@ -882,7 +925,7 @@ internal sealed class BackdropWindow : IDisposable
                     ForceZOrder();
                     if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
                     DumpBackBuffer(rect);
-                    if (_clockAlign) WaitCompositorClock(8);
+                    // 提交一律用 0 同步间隔：等待垂直同步会把这一帧推到下一个周期。
                     _swapChain!.Present(0, PresentFlags.None);
                     _statPresent++;
                     _frameCount++;
@@ -897,10 +940,22 @@ internal sealed class BackdropWindow : IDisposable
                     var lat = _latClock.Elapsed.TotalMilliseconds - tAcquire;
                     _latSum += lat;
                     if (lat > _latMax) _latMax = lat;
+                    // 相位：从合成拍点到提交的间隔。它贴近一个刷新周期就意味着这一帧正卡在拍点边缘，
+                    // 下一帧稍有抖动就会跨拍、整帧推迟。比平均延迟更能反映卡顿风险。
+                    if (clockAnchored)
+                    {
+                        var phase = _latClock.Elapsed.TotalMilliseconds - tickAt;
+                        _phSum += phase;
+                        if (phase > _phMax) _phMax = phase;
+                    }
+
                     _presentCount++;
                     if (++_latCount >= 120)
                     {
-                        Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms 帧数={_latCount}");
+                        Diagnostics.Log($"[LG-LAT] 抓帧→提交 平均 {_latSum / _latCount:F2}ms 最大 {_latMax:F2}ms " +
+                                        $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms 帧数={_latCount}");
+                        _phSum = 0;
+                        _phMax = 0;
                         _latSum = 0; _latMax = 0; _latCount = 0;
                     }
                 }
@@ -931,7 +986,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 桌面静止时 AcquireNextFrame 会立即返回，句柄始终处于 signaled 状态，
                 // 结果为空转百万次/秒并占满 CPU（实测 600 轮耗时 0.5ms）。
                 // 未上屏的一轮至少按 8ms 执行；已上屏的保留 4ms（约 250fps 上限）。
-                if (!presented)
+                if (!presented && !clockAnchored)
                 {
                     var spentMs = _latClock.Elapsed.TotalMilliseconds - iterStart;
                     var minMs = gotFrame ? 4.0 : 8.0;
@@ -1750,8 +1805,13 @@ internal sealed class BackdropWindow : IDisposable
     private readonly Stopwatch _latClock = Stopwatch.StartNew();
     // 可选：将 Present 对齐至合成器节拍。默认关闭——DD 抓帧本身已跟随合成节拍，
     // 额外等待节拍可能使帧延后一个周期，故仅在 LG_DCOMP_CLOCK=1 时启用，供 A/B 对比。
-    private readonly bool _clockAlign = Environment.GetEnvironmentVariable("LG_DCOMP_CLOCK") == "1";
+    // 默认开启节拍锚定：它取代盲目的 Sleep 配速，决定提交能否落在捕捉到的那一拍之后。
+    // 如需对照实验，设 LG_DCOMP_CLOCK=0 关闭。
+    private bool _clockAlign = Environment.GetEnvironmentVariable("LG_DCOMP_CLOCK") != "0";
+    private bool _clockAlignOk = true;
     private double _latSum;
+    private double _phSum;
+    private double _phMax;
     private double _latMax;
     private int _latCount;
     private int _presentCount;
