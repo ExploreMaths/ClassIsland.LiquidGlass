@@ -12,7 +12,7 @@ namespace SymDump
     /// </summary>
     internal static class Program
     {
-        private delegate bool EnumSymbolsCallback(string name, ulong address, uint size, IntPtr context);
+        private delegate bool EnumSymbolsCallback(IntPtr symbolInfo, uint symbolSize, IntPtr context);
 
         [DllImport("dbghelp.dll", SetLastError = true)]
         private static extern bool SymInitialize(IntPtr process, string? searchPath, bool invade);
@@ -87,12 +87,26 @@ namespace SymDump
                 Console.WriteLine($"===== 通配符 {mask} =====");
 
                 var hits = new List<string>();
-                bool ok = SymEnumSymbols(process, moduleBase, mask, (name, address, size, _) =>
+                int firstByte = -1;
+                bool ok = SymEnumSymbols(process, moduleBase, mask, (info, _, _) =>
                 {
-                    if (address != 0 && !string.IsNullOrEmpty(name))
+                    // 回调的第一个参数实际是 SYMBOL_INFO 指针（首字段 SizeOfStruct = 88），
+                    // 不是符号名字符串；按结构体偏移读取地址与名称。
+                    if (firstByte < 0 && info != IntPtr.Zero)
                     {
-                        hits.Add($"{name}  RVA=0x{address - moduleBase:X}");
+                        firstByte = Marshal.ReadInt32(info, 0);
                     }
+
+                    if (info == IntPtr.Zero) return true;
+
+                    long address = Marshal.ReadInt64(info, 56);
+                    int nameLen = Marshal.ReadInt32(info, 76);
+                    if (address == 0 || nameLen <= 0) return true;
+
+                    string name = Marshal.PtrToStringUni(info + 84, nameLen) ?? string.Empty;
+                    if (name.Length == 0) return true;
+
+                    hits.Add($"{name}  RVA=0x{address - (long)moduleBase:X}");
                     return true;
                 }, IntPtr.Zero);
 
@@ -102,7 +116,7 @@ namespace SymDump
                     continue;
                 }
 
-                Console.WriteLine($"  命中 {hits.Count} 条");
+                Console.WriteLine($"  命中 {hits.Count} 条（回调首字段={firstByte}，应为 88）");
                 total += hits.Count;
                 for (int i = 0; i < hits.Count && i < maxPerMask; i++)
                 {
