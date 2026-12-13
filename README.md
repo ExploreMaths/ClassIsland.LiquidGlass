@@ -81,7 +81,7 @@ Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使
 
 ## 安装
 
-1. 从 Release 下载 `ClassIsland.LiquidGlass-2.1.17.cipx`
+1. 从 Release 下载 `ClassIsland.LiquidGlass-2.1.18.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」导入
 3. 插件加载后自动接管主界面背景，无需启用主题包
 
@@ -201,7 +201,7 @@ Adaptive Full 将材质一并交由亮度决定，与上游 Adaptive luminance g
 
 sigma 到 40px 时每 16px 才取一次样，高反差边缘会出现梳状条纹，观感接近散光。
 
-与上游的一处差异：送入映射的亮度封顶为 0.85。
+与上游的差异：送入映射的亮度封顶为 0.85；模糊不随亮度变化，固定取 Surface 预设的半径。
 
 主界面是一条约 110 像素高的窄带，背后压一个纯白窗口就足以让平均亮度到 1；
 

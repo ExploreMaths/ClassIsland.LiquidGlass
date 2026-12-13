@@ -67,9 +67,9 @@ public static class GlassPresets
         AdaptiveBackground: false);
 
 
-    /// <summary>严格对齐上游 AdaptiveLuminanceGlassContent：
-    /// 亮度→brightness / contrast / blur 动态映射（公式见 LiquidGlassSurface.StepAdaptiveBackground，
-    /// 与上游逐字符一致），lens(24dp, 24dp, depthEffect: true)，无色散；文字颜色随亮度。
+    /// <summary>严格对齐上游 AdaptiveLuminanceGlassContent 的透镜与文字反色，
+    /// 亮度只驱动 brightness / contrast（公式见 LiquidGlassSurface.StepAdaptiveBackground），
+    /// 模糊固定与 Surface 预设一致，lens(24dp, 24dp, depthEffect: true)，无色散。
     /// （上游 amount 取短边一半，40 DIP 课表行约等于 20~24 DIP，这里取 24。）</summary>
     public static readonly GlassPresetValues AdaptiveFullValues = new(
         RefractionHeight: 24,

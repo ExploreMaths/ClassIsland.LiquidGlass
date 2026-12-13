@@ -1650,8 +1650,9 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>
     /// 全自适应：亮度先映射为上游的 <c>l = sign(x)·x²</c> 曲线（x = 2·luminance − 1），
-    /// 再分别计算 brightness / contrast / blur：背景越亮，表面越白、模糊越强（blur 8→16dp、contrast 1→0）；
-    /// 背景越暗，表面越暗、画面越清晰（brightness 0.1→−0.2、blur 8→2dp）。saturation 固定为 1.5。
+    /// 再分别计算 brightness / contrast：背景越亮，表面越白（brightness 0.1→0.5、contrast 1→0）；
+    /// 背景越暗，表面越暗（brightness 0.1→−0.2）。saturation 固定为 1.5。
+    /// 模糊不参与该映射，固定取 Surface 预设的半径。
     /// 仅在量化结果确实变化时置脏并重新烘焙，避免每帧无谓消耗 GPU。
     /// </summary>
     private void StepAdaptiveBackground(double dt)
@@ -1674,7 +1675,10 @@ public sealed class LiquidGlassSurface : Control
 
         var targetBrightness = l > 0f ? Lerp(0.1f, 0.5f, l) : Lerp(0.1f, -0.2f, -l);
         var targetContrast = l > 0f ? Lerp(1f, 0f, l) : 1f;
-        var targetBlur = l > 0f ? Lerp(8f, 16f, l) : Lerp(8f, 2f, -l);
+        // 模糊与 Surface 预设保持一致：上游那段示例会把模糊从 8dp 拉到 16dp，
+        // 落到 150% 缩放的窄条上相当于 sigma 约 38px，画面糊成一片散光，与 Surface 完全不像。
+        // 这里固定取 Surface 的半径，亮度只影响颜色映射。
+        var targetBlur = GlassPresets.SurfaceValues.BlurRadius;
         const double targetSaturation = 1.5;
 
         if (!_dynInitialized)
