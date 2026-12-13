@@ -752,6 +752,13 @@ jobs:
               [double]$m.Groups[3].Value
           }
 
+          # 启动瞬间的前两次判定来自初值（0.5）与首个真实采样之间的落差，
+          # 与抖动无关，统计时需要剔除。
+          if ($times.Count -gt 0) {
+            $start = $times[0]
+            $times = @($times | Where-Object { $_ -ge $start + 3.0 })
+          }
+
           if ($times.Count -lt 2) {
             Write-Host ("文字反色样本 {0} 条，不足以判断抖动，跳过" -f $times.Count)
             exit 0
