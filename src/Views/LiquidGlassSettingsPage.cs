@@ -178,11 +178,23 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         // ── 渲染路径 ────────────────────────────────────────────
 
+        // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
+        var injectRow = Row("注入合成器载荷",
+            "把插件 dwm 子目录里的载荷注入 dwm.exe。点击后会请求一次 UAC 授权，" +
+            "注入过程与失败原因写入 %TEMP%\\dwm-spike.log。",
+            "\uE105", InjectPayloadButton());
+        injectRow.IsVisible = _settings.DwmComposite;
+        panel.Children.Add(injectRow);
+
         panel.Children.Add(ToggleRow("由 dwm 合成器绘制（实验）",
             "开启后不再由插件自己合成玻璃，改为把行矩形与材质参数交给注入 dwm.exe 的载荷，" +
             "在窗口合成阶段直接画进画面。需要先以管理员权限注入载荷；载荷未运行时玻璃会整块消失。",
             "\uEC34",
-            v => _settings.DwmComposite = v, _settings.DwmComposite));
+            v =>
+            {
+                _settings.DwmComposite = v;
+                injectRow.IsVisible = v;
+            }, _settings.DwmComposite));
 
         // 载荷心跳：开关打开却看不到玻璃时，这一行能区分「载荷没跑」与「载荷在跑但画错了」。
         var dwmStatus = new TextBlock { FontSize = 12 };
@@ -286,6 +298,47 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             RestoreDefaultsButton()));
 
         return expander;
+    }
+
+    /// <summary>注入载荷的按钮。</summary>
+    private static Button InjectPayloadButton()
+    {
+        var button = new Button
+        {
+            Content = "注入",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        button.Click += (_, _) => InjectPayload();
+        return button;
+    }
+
+    /// <summary>
+    /// 把 dwm 子目录里的载荷注入 dwm.exe。注入脚本自带提权逻辑，这里用 runas 直接以管理员启动，
+    /// 避免脚本再重启一次；用户取消 UAC 时静默返回，原因见 %TEMP%\dwm-spike.log。
+    /// </summary>
+    private static void InjectPayload()
+    {
+        var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
+        if (string.IsNullOrEmpty(dir)) return;
+
+        var dll = Path.Combine(dir, "dwm", "dwm_pass.dll");
+        var script = Path.Combine(dir, "dwm", "dwm-spike.ps1");
+        if (!File.Exists(dll) || !File.Exists(script)) return;
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Target \"{dll}\"",
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+        }
+        catch (Exception)
+        {
+            // 取消 UAC 或找不到 PowerShell 时无需处理，日志里有更具体的原因。
+        }
     }
 
     /// <summary>弹簧示例按钮：点击后收窄主界面再展开，观察回弹。</summary>

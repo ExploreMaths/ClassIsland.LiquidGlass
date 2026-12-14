@@ -23,6 +23,7 @@
 #include <cmath>
 #include <vector>
 #include <algorithm>
+#include <wchar.h>
 
 #include "MinHook.h"
 
@@ -930,6 +931,36 @@ static char* read_text_file(const wchar_t* path)
     return buf;
 }
 
+// 载荷随插件一起分发给用户，HLSL 与 DLL 同目录；CI 里仍从 %TEMP% 读取。
+static HMODULE g_self = nullptr;
+
+static const wchar_t* hlsl_path()
+{
+    static wchar_t buf[520] = {};
+    if (buf[0]) return buf;
+
+    if (g_self)
+    {
+        wchar_t mod[MAX_PATH] = {};
+        DWORD n = GetModuleFileNameW(g_self, mod, MAX_PATH);
+        if (n > 0 && n < MAX_PATH)
+        {
+            wchar_t* slash = wcsrchr(mod, L'\\');
+            if (slash)
+            {
+                *(slash + 1) = 0;
+                wcscpy_s(buf, 520, mod);
+                wcscat_s(buf, 520, L"glass.hlsl");
+                if (GetFileAttributesW(buf) != INVALID_FILE_ATTRIBUTES) return buf;
+                buf[0] = 0;
+            }
+        }
+    }
+
+    wcscpy_s(buf, 520, L"" GLASS_HLSL_PATH);
+    return buf;
+}
+
 /// 边让一个具名渲染目标，并记录它对应的视图，便于各趟之间乒乓切换。
 struct GlassTarget
 {
@@ -1052,7 +1083,7 @@ static bool apply_glass_gpu()
     const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
     const DXGI_FORMAT fmt = DXGI_FORMAT_B8G8R8A8_UNORM;
 
-    char* src = read_text_file(L"" GLASS_HLSL_PATH);
+    char* src = read_text_file(hlsl_path());
     if (!src)
     {
         logf("玻璃 GPU：读不到 %s", GLASS_HLSL_PATH);
@@ -1512,7 +1543,7 @@ static bool glass_pipe_ensure()
 
     if (!g_pipe.vs)
     {
-        char* src = read_text_file(L"" GLASS_HLSL_PATH);
+        char* src = read_text_file(hlsl_path());
         if (!src)
         {
             logf("玻璃管线：读不到 %s", GLASS_HLSL_PATH);
@@ -2112,6 +2143,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
+        g_self = inst;
         DisableThreadLibraryCalls(inst);
         HANDLE t = CreateThread(nullptr, 0, boot, nullptr, 0, nullptr);
         if (t) CloseHandle(t);

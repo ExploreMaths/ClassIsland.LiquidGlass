@@ -1024,6 +1024,54 @@ jobs:
   # 即使桌面窗口管理器在探针执行期间重启，也只影响本作业。
   # 探针不挂钩任何函数、不改变 DWM 的渲染行为，执行完立即卸载载荷。
   # ------------------------------------------------------------------
+  # 只编译、不注入：产出可直接分发给用户的载荷三件套（dll + HLSL + 注入脚本）。
+  dwm-payload:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 编译合成器载荷
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          if (-not (Test-Path $vswhere)) { throw '找不到 vswhere' }
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw '找不到 MSVC 工具集' }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+
+          $root = (Get-Location).Path
+          if (-not (Test-Path out\minhook)) {
+            git clone --depth 1 https://github.com/TsudaKageyu/minhook.git out\minhook
+          }
+          $sources = @( (Join-Path $root 'tools\dwm-spike\dwm_pass.cpp') )
+          $sources += @(Get-ChildItem (Join-Path $root 'out\minhook\src') -Filter *.c -File | ForEach-Object { $_.FullName })
+          $sources += @(Get-ChildItem (Join-Path $root 'out\minhook\src\hde') -Filter *.c -File | ForEach-Object { $_.FullName })
+
+          $batLines = @(
+            '@echo off'
+            ('call "{0}" >nul || exit 1' -f $vcvars)
+            ('cd /d "{0}\out" || exit 1' -f $root)
+            ('ml64 /nologo /c /Fo "dwm_pass_thunk.obj" "{0}\tools\dwm-spike\dwm_pass_thunk.asm" || exit 1' -f $root)
+            ('cl /nologo /LD /O2 /MT /EHsc /std:c++17 /DMH_STATIC /I "{0}\out\minhook\include" /I "{0}\out\minhook\src" /I "{0}\out\minhook\src\hde" {1} "dwm_pass_thunk.obj" /link /DLL d3d11.lib dxgi.lib' -f $root, ($sources -join ' '))
+          )
+          Set-Content -LiteralPath build-payload-only.bat -Value $batLines -Encoding ascii
+          cmd /c build-payload-only.bat
+          if ($LASTEXITCODE -ne 0) { throw "载荷编译失败，退出码 $LASTEXITCODE" }
+          if (-not (Test-Path out\dwm_pass.dll)) { throw '没有生成 out\dwm_pass.dll' }
+
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item -LiteralPath 'out\dwm_pass.dll' -Destination dist -Force
+          Copy-Item -LiteralPath 'tools\dwm-spike\glass.hlsl' -Destination dist -Force
+          Copy-Item -LiteralPath 'tools\dwm-spike\dwm-spike.ps1' -Destination dist -Force
+          Get-ChildItem dist | ForEach-Object { Write-Host ("产物：{0}（{1} 字节）" -f $_.Name, $_.Length) }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dwm-payload
+          path: dist
+          if-no-files-found: error
+
   dwm-inject:
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
