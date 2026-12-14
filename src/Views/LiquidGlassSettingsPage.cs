@@ -438,13 +438,16 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             Width = 140,
             ItemsSource = days.Select(d => d.ToString("yyyy-MM-dd")).ToList(),
-            SelectedIndex = Math.Min(days.Count, 3) - 1
+            // 默认只传今天：最新一天。
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Center
         };
         var toBox = new ComboBox
         {
             Width = 140,
             ItemsSource = days.Select(d => d.ToString("yyyy-MM-dd")).ToList(),
-            SelectedIndex = 0
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Center
         };
 
         var hint = new TextBlock
@@ -452,14 +455,17 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             Text = "",
             FontSize = 13,
             TextWrapping = TextWrapping.Wrap,
-            Foreground = Brushes.Gray
+            Foreground = Brushes.Gray,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center
         };
 
         var rangePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 8,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
         };
         rangePanel.Children.Add(new TextBlock { Text = "从", VerticalAlignment = VerticalAlignment.Center });
         rangePanel.Children.Add(fromBox);
@@ -470,12 +476,18 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var hostCheck = new CheckBox
         {
             Content = "同时上传 ClassIsland 日志",
-            IsChecked = false
+            IsChecked = false,
+            HorizontalAlignment = HorizontalAlignment.Center
         };
         panel.Children.Add(hostCheck);
         panel.Children.Add(hint);
 
-        var upload = new Button { Content = "上传" };
+        var upload = new Button
+        {
+            Content = "上传",
+            MinWidth = 120,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
         panel.Children.Add(upload);
 
         // 范围最多三天：起点或终点一变就校正，并把日期顺序反过来时自动交换。
@@ -566,14 +578,17 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             {
                 Text = "日志已上传",
                 FontSize = 16,
-                FontWeight = FontWeight.SemiBold
+                FontWeight = FontWeight.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center
             });
             panel.Children.Add(new SelectableTextBlock
             {
                 Text = result.Url,
                 FontSize = 22,
                 FontWeight = FontWeight.Bold,
-                TextWrapping = TextWrapping.Wrap
+                TextWrapping = TextWrapping.Wrap,
+                TextAlignment = TextAlignment.Center,
+                HorizontalAlignment = HorizontalAlignment.Center
             });
 
             var done = new Button
