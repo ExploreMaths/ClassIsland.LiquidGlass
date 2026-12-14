@@ -617,6 +617,18 @@ jobs:
             }
             $fps = 8
             if ('${{ github.event.inputs.recfps }}' -match '^[0-9]+$') { $fps = [Math]::Max(1, [int]'${{ github.event.inputs.recfps }}') }
+            # 弹簧示例：等玻璃真的画出第一帧再开始录，否则录到的是「窗口在、玻璃还没合成」的空带。
+            if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
+              $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+              for ($w = 0; $w -lt 120; $w++) {
+                $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 500
+              }
+              Start-Sleep -Milliseconds 1500
+              Write-Host "springpreview: 玻璃已合成，开始录"
+            }
             New-Item -ItemType Directory -Force out/rec2 | Out-Null
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height

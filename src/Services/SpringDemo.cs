@@ -59,18 +59,25 @@ internal static class SpringDemo
             return;
         }
 
+        // 玻璃控件要等主界面建好才存在：CI 里标志文件可能比它早，先等它挂上。
+        var surface = LiquidGlassSurface.Current;
+        for (var i = 0; i < 150 && surface is null; i++)
+        {
+            await Task.Delay(200);
+            surface = LiquidGlassSurface.Current;
+        }
+
+        if (surface is null)
+        {
+            Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
+            return;
+        }
+
         // 录屏先跑一拍再触发，保证最窄那一帧落在录制窗口内。
         await Task.Delay(1500);
 
         Dispatcher.UIThread.Post(() =>
         {
-            var surface = LiquidGlassSurface.Current;
-            if (surface is null)
-            {
-                Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
-                return;
-            }
-
             Diagnostics.Log("[SpringDemo] 录屏触发弹簧示例");
             surface.TriggerSpringPreview();
         });
