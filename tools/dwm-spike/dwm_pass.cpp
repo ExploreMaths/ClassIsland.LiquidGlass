@@ -932,17 +932,17 @@ static char* read_text_file(const wchar_t* path)
 }
 
 // 载荷随插件一起分发给用户，HLSL 与 DLL 同目录；CI 里仍从 %TEMP% 读取。
-static HMODULE g_self = nullptr;
+static HMODULE g_self_module = nullptr;
 
 static const wchar_t* hlsl_path()
 {
     static wchar_t buf[520] = {};
     if (buf[0]) return buf;
 
-    if (g_self)
+    if (g_self_module)
     {
         wchar_t mod[MAX_PATH] = {};
-        DWORD n = GetModuleFileNameW(g_self, mod, MAX_PATH);
+        DWORD n = GetModuleFileNameW(g_self_module, mod, MAX_PATH);
         if (n > 0 && n < MAX_PATH)
         {
             wchar_t* slash = wcsrchr(mod, L'\\');
@@ -2143,7 +2143,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID)
 {
     if (reason == DLL_PROCESS_ATTACH)
     {
-        g_self = inst;
+        g_self_module = inst;
         DisableThreadLibraryCalls(inst);
         HANDLE t = CreateThread(nullptr, 0, boot, nullptr, 0, nullptr);
         if (t) CloseHandle(t);
