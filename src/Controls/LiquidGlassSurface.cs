@@ -62,8 +62,11 @@ public sealed class LiquidGlassSurface : Control
     private ItemsControl? _itemsControl;
     private DispatcherTimer? _timer;
 
-    /// <summary>上一次读到载荷心跳（且心跳值有变化）的时刻，用于按时间判掉线。</summary>
+    /// <summary>上一次读到载荷心跳（且心跳值有变化）的时刻，仅用于诊断留痕。</summary>
     private DateTime _dwmLastTickAt;
+
+    /// <summary>是否曾经读到过载荷心跳。读到过即视为载荷已常驻，不再因静置心跳停滞而回退。</summary>
+    private bool _dwmSeenOnce;
 
     /// <summary>是否成功提交过窗口屏幕矩形；用于在取不到矩形时只记一次原因。</summary>
     private bool _dwmWinRectOk;
@@ -1973,6 +1976,11 @@ public sealed class LiquidGlassSurface : Control
 
         var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
         var now = DateTime.UtcNow;
+        if (tick != 0)
+        {
+            _dwmSeenOnce = true;
+        }
+
         if (tick != 0 && tick != _dwmLastTick)
         {
             _dwmLastTick = tick;
@@ -1990,9 +1998,11 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 心跳值存在却没变化：dwm 只在画面有变化时才进入 PreRender，静置十几秒不刷新属正常，
-        // 按拍数判掉线会把"安静"误判成"掉线"，因此改为按时间判。
-        if (tick != 0 && (now - _dwmLastTickAt).TotalSeconds < 20)
+        // 载荷只在 dwm 真正出帧时心跳：桌面静置时它可以几十秒不刷新，这是正常状态而非掉线，
+        // 早期按拍数判定会把"安静"误判成"掉线"并闪回自绘玻璃。
+        // 因此「曾经读到过心跳」即视为载荷已常驻，此后不再因心跳停滞而回退；
+        // 只有从未读到过心跳（注入失败/载荷没加载）才回退到插件自绘。
+        if (_dwmSeenOnce)
         {
             return;
         }
