@@ -1294,7 +1294,8 @@ static bool apply_glass_gpu()
     cbComp.OY = (float)ry;
     cbComp.TX = (float)W;
     cbComp.TY = (float)H;
-    cbComp.FullRes = 0.f;
+    // 背景纹理就是整屏内容（半分辨率），合成时按屏幕坐标取样，与 DComp 背景趟后的语义一致。
+    cbComp.FullRes = 1.f;
     cbComp.ApplyColor = 0.f;
     cbComp.BandCount = 1.f;
     cbComp.Band0[0] = 0.f;
