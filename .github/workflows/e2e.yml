@@ -1076,8 +1076,20 @@ jobs:
           $wpBmp.Save($wpPath, [System.Drawing.Imaging.ImageFormat]::Png)
           $wpBmp.Dispose()
           Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class LgWall { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int u, int w, string p, int f); }'
+          # 只调 SPI 不够：本次实测里桌面要到几秒后才真正重绘，而参照图是在重绘前拍的，
+          # 于是 DComp 参照里还是旧那张字形壁纸，两边背景对不上、差值虚高。
+          # 注册表 + UpdatePerUserSystemParameters + 二次 SPI，再等一段确认重绘完成。
+          Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name Wallpaper -Value $wpPath
+          Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
+          Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
+          foreach ($attempt in 1..3)
+          {
+            [LgWall]::SystemParametersInfo(20, 0, $wpPath, 3) | Out-Null
+            & rundll32.exe user32.dll,UpdatePerUserSystemParameters 2, 1
+            Start-Sleep -Seconds 4
+          }
           if ([LgWall]::SystemParametersInfo(20, 0, $wpPath, 3) -eq 0) { throw '设置比对用壁纸失败' }
-          Start-Sleep -Seconds 2
+          Start-Sleep -Seconds 6
 
           Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
           Start-Sleep -Seconds 3
