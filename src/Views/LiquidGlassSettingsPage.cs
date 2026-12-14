@@ -172,14 +172,13 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
         panel.Children.Add(Row("诊断日志",
-            "记录窗口排除的校验结果、抓取失败原因与背景变化量。实时桌面显示异常时，请附上该文件以便定位。",
+            "记录窗口排除、抓取失败与背景变化。显示异常时请附上此文件。",
             "\uE74F",
             LogButton()));
 
         panel.Children.Add(Row("把日志传到云端",
-            "最近三份日志打包后上传，得到一个短链接（形如 gofile.io/d/XXXXXXXX）。" +
-            "在学校抄下这串码、或用手机拍下二维码，回家在任何设备打开就能下载——两个网络之间不需要任何关系。" +
-            "注意：文件对拿到链接的人可见，日志里含窗口标题等环境信息。",
+            "日志按天分成多个文件，此处取最近三天打包上传，返回短链接；凭链接可在任意设备下载。" +
+            "上传后文件对持有链接者可见。",
             "\uE898",
             ShareLogButton()));
 
@@ -429,7 +428,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var panel = new StackPanel { Spacing = 12, Margin = new Thickness(20) };
         var status = new TextBlock
         {
-            Text = "正在打包并上传…",
+            Text = "正在上传…",
             FontSize = 14,
             TextWrapping = TextWrapping.Wrap
         };
@@ -478,7 +477,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
 
         Diagnostics.Log("日志已上传：" + result.Url);
-        status.Text = "已上传。这串码只有八位，抄下来或拍照带回家就行：";
+        status.Text = "已上传。短码共八位，抄下或拍照即可：";
         panel.Children.Add(new SelectableTextBlock
         {
             Text = result.Url,
