@@ -62,6 +62,9 @@ public sealed class LiquidGlassSurface : Control
     private ItemsControl? _itemsControl;
     private DispatcherTimer? _timer;
 
+    /// <summary>上一次读到载荷心跳（且心跳值有变化）的时刻，用于按时间判掉线。</summary>
+    private DateTime _dwmLastTickAt;
+
     /// <summary>是否成功提交过窗口屏幕矩形；用于在取不到矩形时只记一次原因。</summary>
     private bool _dwmWinRectOk;
 
@@ -1898,6 +1901,7 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _dwmLastTick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
+            _dwmLastTickAt = DateTime.UtcNow;
             _dwmMissCount = 0;
             _dwmWatchFrame = 0;
             return;
@@ -1968,9 +1972,11 @@ public sealed class LiquidGlassSurface : Control
         _dwmWatchFrame = 0;
 
         var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
+        var now = DateTime.UtcNow;
         if (tick != 0 && tick != _dwmLastTick)
         {
             _dwmLastTick = tick;
+            _dwmLastTickAt = now;
             _dwmMissCount = 0;
 
             // 心跳恢复：载荷重新上线，收回自绘，避免两层玻璃叠在一起。
@@ -1981,6 +1987,13 @@ public sealed class LiquidGlassSurface : Control
                 Diagnostics.Log("[DWM] 载荷心跳恢复，收回插件自绘玻璃");
             }
 
+            return;
+        }
+
+        // 心跳值存在却没变化：dwm 只在画面有变化时才进入 PreRender，静置十几秒不刷新属正常，
+        // 按拍数判掉线会把"安静"误判成"掉线"，因此改为按时间判。
+        if (tick != 0 && (now - _dwmLastTickAt).TotalSeconds < 20)
+        {
             return;
         }
 
