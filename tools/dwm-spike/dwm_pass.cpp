@@ -2078,12 +2078,37 @@ extern "C" void DwmPassTick(void* self)
 
     const LONG frame = InterlockedIncrement(&g_framesDrawn);
 
-    // 首帧的测试色带（640×96 品红块）曾用来证明「确实改到了 dwm 的合成画面」，
-    // 但它是探针遗留：写入后没有人清除，会在玻璃下方留下一块纯品红。
-    // 现在改由玻璃管线自己的首帧绘制与导出作为证据，这里不再写任何测试内容。
+    // 首帧仍写入测试色带并回读，作为「确实改到了 dwm 的合成画面」的硬证据。
+    // 但取证完必须立刻把该区域还原：色带留在帧上会在玻璃下方显示成一块纯品红，
+    // 那是探针遗留的观感缺陷，产品化后不能留着。
     if (frame == 1)
     {
-        logf("首帧：跳过测试色带，直接由玻璃管线绘制");
+        // 必须在写色带之前备份，否则备份里也带上了色带，还原就成为空操作。
+        bool bandBacked = false;
+        if (glass_pipe_ensure() && g_pipe.source.tex)
+        {
+            bandBacked = SUCCEEDED(g_ctx->CopyResource(g_pipe.source.tex, g_rtTex));
+        }
+
+        D3D11_BOX src = {};
+        src.left = 0;
+        src.top = 0;
+        src.front = 0;
+        src.right = 640;
+        src.bottom = 96;
+        src.back = 1;
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &src);
+        g_ctx->Flush();
+        verify_readback();
+        logf("首帧写入完成");
+
+        if (bandBacked)
+        {
+            g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0,
+                                         g_pipe.source.tex, 0, &src);
+            g_ctx->Flush();
+            logf("首帧取证区域已还原");
+        }
     }
 
     // 早期做探针时有 240 帧上限（只验证"能画"），产品化后必须常驻：
