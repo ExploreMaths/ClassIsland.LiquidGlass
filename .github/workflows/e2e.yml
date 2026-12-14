@@ -1066,6 +1066,8 @@ jobs:
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           $env:LG_RENDER = 'dcomp'
           $env:LG_DCOMP_NO_EXCLUDE = '1'
+          # 打开几何明细：合成器路径下行数为零时，需要区分"行源不可见"与"行被开关注销"。
+          $env:LG_DUMP_GEOM = '1'
           Start-Process $exe
 
           # 宿主要先加载插件、建出主界面、生成玻璃行之后才会接管合成器路径；

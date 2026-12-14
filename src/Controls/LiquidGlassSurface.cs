@@ -589,6 +589,14 @@ public sealed class LiquidGlassSurface : Control
         var radius = ReadAppSetting<double>("RadiusX", 8);
 
         var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1";
+        if (dumpGeom)
+        {
+            // 行数为 0 有两种来源：行源控件本身没找到/不可见，或容器全被开关注销。
+            // 先打一行总账，再逐容器明细，避免只看到"行数=0"却不知道该往哪查。
+            Diagnostics.Log($"[GEOM] 行源控件={_itemsControl != null} 可见={items.IsEffectivelyVisible} " +
+                            $"容器={items.GetRealizedContainers().Count()} 缩放={_windowPixelScale:F2}");
+        }
+
         foreach (var container in items.GetRealizedContainers())
         {
             if (!container.IsEffectivelyVisible || container.Bounds.Width < 1 || container.Bounds.Height < 1)
