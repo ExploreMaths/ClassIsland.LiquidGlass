@@ -1195,12 +1195,10 @@ public sealed class LiquidGlassSurface : Control
 
     private bool _freezeLifted = true;
 
-    // 文字反色的稳定性判据：仅在连续命中同一档位、且持续够久之后才真正切换。
-    private double _lumCandidateLevel = -1;
-    private int _lumCandidateTicks;
-    private DateTime _lumCandidateSince;
-
-    /// <summary>将亮度平滑为灰度前景色并写回宿主设置（约 1 秒到位，与上游 tween(1000) 接近）。</summary>
+    /// <summary>
+    /// 按本帧采样的背景亮度切换文字前景色：画面变了就同帧换色，不做时间窗平滑。
+    /// 亮度平滑值只用于 Adaptive Full 的材质参数（模糊、饱和度），不参与文字取色。
+    /// </summary>
     private void StepAdaptiveForeground(double dt)
     {
         if (!_settings.ActiveAdaptiveForeground || ForegroundFrozen)
@@ -1215,7 +1213,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         // 平滑值仅用于材质（Adaptive Full 的 brightness/contrast/blur）；文字取色使用本帧原始采样，
-        // 否则将出现「画面当帧已切换、文字仍需滑动 0.3s 才到位」，即文字滞后画面一帧。
+        // 且不再经时间窗确认，采样当拍即写入前景色。
         var before = _luminanceCurrent;
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
@@ -1248,61 +1246,14 @@ public sealed class LiquidGlassSurface : Control
             // 已经是对的档位：撤销没落地的挂起
             _pendingGray = -1;
             _pendingAckVersion = 0;
-            _lumCandidateLevel = -1;
-            _lumCandidateTicks = 0;
             return;
         }
 
-        // 弹簧与悬停动画期间采样区域每帧都在变（岛屿在伸长、收窄），亮度值随之在明暗之间
-        // 反复穿越阈值，逐帧切换就是反馈里「鼠标一动主界面就一直闪」。
-        // 动画期间只允许「明显反转」（背景几乎全黑或几乎全白）直接生效，其余一律等动画停下再判。
-        var animating = !_wobble.IsIdle;
-        var decisive = level >= 0.5 ? lum <= 0.30f : lum >= 0.72f;
-
-        if (animating && !decisive)
-        {
-            _lumCandidateLevel = -1;
-            _lumCandidateTicks = 0;
-            return;
-        }
-
-        // 非决定性变化需要连续命中：边缘附近的单点抖动不再能改字色。
-        if (!decisive)
-        {
-            if (Math.Abs(_lumCandidateLevel - level) > 0.001)
-            {
-                _lumCandidateLevel = level;
-                _lumCandidateTicks = 0;
-                _lumCandidateSince = DateTime.UtcNow;
-                return;
-            }
-
-            _lumCandidateTicks++;
-            if (_lumCandidateTicks < 2 || (DateTime.UtcNow - _lumCandidateSince).TotalMilliseconds < 110)
-            {
-                return;
-            }
-        }
-        else
-        {
-            _lumCandidateLevel = -1;
-            _lumCandidateTicks = 0;
-        }
-
-        // 仅当材质会随亮度变化（Adaptive Full）时才需等待新玻璃帧上屏；
-        // 材质固定的档位（默认 Adaptive / Transparent 等）无画面变化，直接落地。
-        if (_backdrop == null || !_settings.ActiveAdaptiveBackground)
-        {
-            ApplyForegroundLevel(level);
-            return;
-        }
-
-        if (Math.Abs(_pendingGray - level) > 0.001)
-        {
-            _pendingGray = level;
-            _pendingAckVersion = 0;     // ForwardToBackdrop 提交后填入真实版本号
-            _pendingSince = DateTime.UtcNow;
-        }
+        // 画面变了就同帧换色：不再要求「连续两拍命中」或「持续 110ms」，
+        // 也不等携带新参数的玻璃帧上屏——那一等就是文字比画面慢一帧的另一半原因。
+        // 防抖只靠上面那对带迟滞的阈值（白→黑 0.60、黑→白 0.42），
+        // 边缘抖动不会来回翻色，但真正的明暗反转当拍就到。
+        ApplyForegroundLevel(level);
     }
 
     /// <summary>将文字切换至指定档位（写入宿主前景色并记录档位，由 SyncTextForeground 重刷）。</summary>
