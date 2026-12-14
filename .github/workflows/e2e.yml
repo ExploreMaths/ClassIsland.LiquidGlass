@@ -218,8 +218,12 @@ jobs:
 
       - name: Build plugin package
         shell: pwsh
+        env:
+          # 4 GB runner 上并行 MSBuild 子节点会被 OOM 杀掉，日志里是 MSB4166。
+          # 改为单节点、不复用节点、不驻留编译器服务，代价是慢十几秒，换来必过。
+          MSBUILDDISABLENODEREUSE: 1
         run: |
-          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:BuildInParallel=false
           $src = "src/bin/x64/Release/net8.0"
           $dst = "out/cipx"
           # 仓库里可能残留上一次打包的 out/cipx，先清干净再复制；
@@ -228,9 +232,11 @@ jobs:
           New-Item -ItemType Directory -Force $dst | Out-Null
           # Vortice.*.dll 必须一起进 cipx：插件引用了 Direct3D11/DXGI/DirectComposition，
           # 少了任何一个，JIT 到 DComp 路径时才会抛 FileNotFoundException。
-          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
+          # manifest 的 readme 指向 page.md；QRCoder 供上传日志时生成二维码。
+          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/page.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
           Copy-Item "$src/Vortice.*.dll" $dst -Force
           Copy-Item "$src/SharpGen.Runtime*.dll" $dst -Force
+          Copy-Item "$src/QRCoder.dll" $dst -Force
           Copy-Item "$src/Licenses" $dst -Recurse -Force
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
@@ -1006,7 +1012,7 @@ jobs:
           # 华文中宋的机器，在多个位宽下重排说明页，复现就打印块号与异常栈。
           # 直接引用宿主 ClassIsland.Core：同款 Markdown 引擎 + 同款 RichTextStyles，
           # 标题的固定高度、正文字号都与真机一致。
-          dotnet build tools/readme-check -c Release -v q -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
+          dotnet build tools/readme-check -c Release -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
           if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
           dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/src/README.md
           if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
