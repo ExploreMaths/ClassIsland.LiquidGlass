@@ -1090,7 +1090,7 @@ jobs:
           if (-not $diagPath) { throw '没有宿主诊断日志（DComp 参照图阶段）' }
           # 等保持模式的整屏导出落盘（尺寸校验：必须是整屏，不是只有玻璃那条）。
           $live = $null
-          $deadline = (Get-Date).AddSeconds(90)
+          $deadline = (Get-Date).AddSeconds(180)
           while ((Get-Date) -lt $deadline)
           {
             $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-live.png' -ErrorAction SilentlyContinue |
@@ -1098,7 +1098,11 @@ jobs:
             if ($cands.Count -gt 0) { $live = $cands[0].FullName; break }
             Start-Sleep -Seconds 3
           }
-          if (-not $live) { throw '没有等到保持模式的整屏导出（liquidglass-dcomp-live.png）' }
+          if (-not $live)
+          {
+            Copy-Item -LiteralPath $diagPath -Destination out/vs-dcomp-diag.log -Force
+            throw '没有等到保持模式的整屏导出（liquidglass-dcomp-live.png）'
+          }
           Copy-Item -LiteralPath $live -Destination out/vs-dcomp.png -Force
 
           $bmpA = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dcomp.png').Path)

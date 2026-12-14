@@ -1619,6 +1619,8 @@ struct GlassPipe
     ID3D11Buffer* cb = nullptr;
     ID3D11SamplerState* smp = nullptr;
     ID3D11RasterizerState* rs = nullptr;
+    // 预乘 Alpha 源覆盖混合：玻璃的 RGBA 已是预乘形式，直接叠在桌面像素之上。
+    ID3D11BlendState* bsPremul = nullptr;
     ID3D11RenderTargetView* frameRtv = nullptr;
     GlassTarget source, down, mid, bg, zero;
 };
@@ -1692,6 +1694,17 @@ static bool glass_pipe_ensure()
         rd.ScissorEnable = TRUE;
         rd.DepthClipEnable = TRUE;
         if (FAILED(g_dev->CreateRasterizerState(&rd, &g_pipe.rs))) return false;
+
+        D3D11_BLEND_DESC bd = {};
+        bd.RenderTarget[0].BlendEnable = TRUE;
+        bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
+        bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
+        bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+        if (FAILED(g_dev->CreateBlendState(&bd, &g_pipe.bsPremul))) return false;
     }
 
     D3D11_TEXTURE2D_DESC sd = g_rtDesc;
@@ -1982,8 +1995,13 @@ static bool glass_pipe_frame()
         ID3D11ShaderResourceView* srvs[3] = {g_pipe.bg.srv, g_pipe.zero.srv, g_pipe.zero.srv};
         g_ctx->PSSetShaderResources(0, 3, srvs);
         g_ctx->PSSetShader(g_pipe.psComp, nullptr, 0);
+        // 关键：玻璃必须以预乘 Alpha 覆盖到已有桌面像素上。若关掉混合直接写，
+        // 条带边缘（覆盖率≈0）会把桌面覆盖成黑，同时半透明区域被压暗。
+        const float bf[4] = {1.f, 1.f, 1.f, 1.f};
+        g_ctx->OMSetBlendState(g_pipe.bsPremul, bf, 0xFFFFFFFF);
         bindCommon();
     }
+    g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 
     // 被更高层窗口遮住的部分必须保持原样：从备份纹理把这些矩形整块贴回。
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
