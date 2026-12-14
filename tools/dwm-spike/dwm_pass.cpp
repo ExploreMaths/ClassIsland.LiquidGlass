@@ -2078,20 +2078,12 @@ extern "C" void DwmPassTick(void* self)
 
     const LONG frame = InterlockedIncrement(&g_framesDrawn);
 
-    // 首帧仍写入测试色带并回读，作为「确实改到了 dwm 的合成画面」的硬证据。
+    // 首帧的测试色带（640×96 品红块）曾用来证明「确实改到了 dwm 的合成画面」，
+    // 但它是探针遗留：写入后没有人清除，会在玻璃下方留下一块纯品红。
+    // 现在改由玻璃管线自己的首帧绘制与导出作为证据，这里不再写任何测试内容。
     if (frame == 1)
     {
-        D3D11_BOX src = {};
-        src.left = 0;
-        src.top = 0;
-        src.front = 0;
-        src.right = 640;
-        src.bottom = 96;
-        src.back = 1;
-        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &src);
-        g_ctx->Flush();
-        verify_readback();
-        logf("首帧写入完成");
+        logf("首帧：跳过测试色带，直接由玻璃管线绘制");
     }
 
     // 早期做探针时有 240 帧上限（只验证"能画"），产品化后必须常驻：
