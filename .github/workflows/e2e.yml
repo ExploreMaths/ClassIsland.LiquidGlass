@@ -1065,7 +1065,11 @@ jobs:
           if ($text -notmatch 'readback bgra=FF00FFFF') {
             throw '回读像素不是测试色带颜色，写入未落到合成画面'
           }
-          Write-Host 'PASS: 已在 dwm 当前帧的渲染目标中写入测试色带，并回读确认'
+          if ($text -notmatch '玻璃演示：已写回合成目标') {
+            throw '没有在合成目标上完成玻璃绘制'
+          }
+          Copy-Item -LiteralPath 'C:\Windows\Temp\dwm-glass.bmp' -Destination out -Force -ErrorAction SilentlyContinue
+          Write-Host 'PASS: 已在 dwm 当前帧的渲染目标中写入测试色带，并回读确认；并在同帧画出一块玻璃'
 
       - name: 汇总探针结果
         if: always()
@@ -1098,3 +1102,4 @@ jobs:
             out/dwm-hook-probe.log
             out/dwm-hook-hit.log
             out/dwm-pass.log
+            out/dwm-glass.bmp

@@ -17,6 +17,10 @@
 #include <cstdio>
 #include <cstdarg>
 #include <cstdint>
+#include <cfloat>
+#include <cmath>
+#include <vector>
+#include <algorithm>
 
 #include "MinHook.h"
 
@@ -504,6 +508,322 @@ static void verify_readback()
     stage->Release();
 }
 
+
+// ---------------------------------------------------------------------------
+// 玻璃演示：在 dwm 已合成完当前帧的渲染目标上，就地取出一块圆角区域做
+// 半分辨率稠密模糊，并按圆角边缘法线做向内折射，再写回同一张纹理。
+// 这一步用来验证「合成器内部能不能得到与 DComp 同源的玻璃画面」。
+// ---------------------------------------------------------------------------
+
+static void glass_half(const unsigned char* src, int sw, int sh, int sstride, unsigned char* dst)
+{
+    const int dw = sw / 2, dh = sh / 2;
+    for (int y = 0; y < dh; y++)
+    {
+        for (int x = 0; x < dw; x++)
+        {
+            const int x0 = x * 2, y0 = y * 2;
+            const int x1 = (x0 + 1 < sw) ? x0 + 1 : x0;
+            const int y1 = (y0 + 1 < sh) ? y0 + 1 : y0;
+            const unsigned char* p00 = src + (size_t)y0 * sstride + (size_t)x0 * 4;
+            const unsigned char* p10 = src + (size_t)y0 * sstride + (size_t)x1 * 4;
+            const unsigned char* p01 = src + (size_t)y1 * sstride + (size_t)x0 * 4;
+            const unsigned char* p11 = src + (size_t)y1 * sstride + (size_t)x1 * 4;
+            unsigned char* o = dst + ((size_t)y * dw + x) * 4;
+            for (int c = 0; c < 4; c++)
+            {
+                o[c] = (unsigned char)((p00[c] + p10[c] + p01[c] + p11[c] + 2) >> 2);
+            }
+        }
+    }
+}
+
+static void glass_box_h(unsigned char* img, int w, int h, int r)
+{
+    std::vector<unsigned char> line((size_t)w * 4);
+    for (int y = 0; y < h; y++)
+    {
+        unsigned char* row = img + (size_t)y * (size_t)w * 4;
+        unsigned int sum[4] = {0, 0, 0, 0};
+        const unsigned int n = (unsigned int)(2 * r + 1);
+        for (int i = -r; i <= r; i++)
+        {
+            const int xx = (i < 0) ? 0 : (i >= w ? w - 1 : i);
+            for (int c = 0; c < 4; c++) sum[c] += row[(size_t)xx * 4 + c];
+        }
+        for (int x = 0; x < w; x++)
+        {
+            for (int c = 0; c < 4; c++) line[(size_t)x * 4 + c] = (unsigned char)(sum[c] / n);
+            const int xo = (x - r < 0) ? 0 : x - r;
+            const int xi = (x + r + 1 >= w) ? w - 1 : x + r + 1;
+            for (int c = 0; c < 4; c++)
+            {
+                sum[c] += (unsigned int)row[(size_t)xi * 4 + c] - (unsigned int)row[(size_t)xo * 4 + c];
+            }
+        }
+        memcpy(row, line.data(), (size_t)w * 4);
+    }
+}
+
+static void glass_box_v(unsigned char* img, int w, int h, int r)
+{
+    std::vector<unsigned char> line((size_t)h * 4);
+    const unsigned int n = (unsigned int)(2 * r + 1);
+    for (int x = 0; x < w; x++)
+    {
+        unsigned int sum[4] = {0, 0, 0, 0};
+        for (int i = -r; i <= r; i++)
+        {
+            const int yy = (i < 0) ? 0 : (i >= h ? h - 1 : i);
+            const unsigned char* px = img + ((size_t)yy * (size_t)w + (size_t)x) * 4;
+            for (int c = 0; c < 4; c++) sum[c] += px[c];
+        }
+        for (int y = 0; y < h; y++)
+        {
+            for (int c = 0; c < 4; c++) line[(size_t)y * 4 + c] = (unsigned char)(sum[c] / n);
+            const int yo = (y < r) ? 0 : y - r;
+            const int yi = (y + r + 1 >= h) ? h - 1 : y + r + 1;
+            const unsigned char* pi = img + ((size_t)yi * (size_t)w + (size_t)x) * 4;
+            const unsigned char* po = img + ((size_t)yo * (size_t)w + (size_t)x) * 4;
+            for (int c = 0; c < 4; c++) sum[c] += (unsigned int)pi[c] - (unsigned int)po[c];
+        }
+        for (int y = 0; y < h; y++)
+        {
+            unsigned char* dst = img + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            for (int c = 0; c < 4; c++) dst[c] = line[(size_t)y * 4 + c];
+        }
+    }
+}
+
+static void glass_bilinear(const unsigned char* src, int sw, int sh, float fx, float fy, unsigned char* out)
+{
+    fx = std::max(0.f, std::min((float)sw - 1.f, fx));
+    fy = std::max(0.f, std::min((float)sh - 1.f, fy));
+    const int x0 = (int)fx, y0 = (int)fy;
+    const int x1 = (x0 + 1 < sw) ? x0 + 1 : x0;
+    const int y1 = (y0 + 1 < sh) ? y0 + 1 : y0;
+    const float tx = fx - (float)x0, ty = fy - (float)y0;
+    const unsigned char* p00 = src + ((size_t)y0 * (size_t)sw + (size_t)x0) * 4;
+    const unsigned char* p10 = src + ((size_t)y0 * (size_t)sw + (size_t)x1) * 4;
+    const unsigned char* p01 = src + ((size_t)y1 * (size_t)sw + (size_t)x0) * 4;
+    const unsigned char* p11 = src + ((size_t)y1 * (size_t)sw + (size_t)x1) * 4;
+    for (int c = 0; c < 4; c++)
+    {
+        const float a = p00[c] + (p10[c] - p00[c]) * tx;
+        const float b = p01[c] + (p11[c] - p01[c]) * tx;
+        out[c] = (unsigned char)(a + (b - a) * ty + 0.5f);
+    }
+}
+
+static bool write_bmp32(const char* path, const unsigned char* px, int w, int h, int stride)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "wb") != 0 || !f) return false;
+
+    unsigned char head[54] = {};
+    const unsigned int dataBytes = (unsigned int)w * (unsigned int)h * 4u;
+    head[0] = 'B'; head[1] = 'M';
+    memcpy(head + 2, &dataBytes, 4);  // 文件大小（此处为数据大小占位，下面补正）
+    const unsigned int fileSize = 54 + dataBytes;
+    memcpy(head + 2, &fileSize, 4);
+    const unsigned int offset = 54;
+    memcpy(head + 10, &offset, 4);
+    const unsigned int infoSize = 40;
+    memcpy(head + 14, &infoSize, 4);
+    memcpy(head + 18, &w, 4);
+    const int negH = -h;  // 负高度表示自上而下
+    memcpy(head + 22, &negH, 4);
+    const unsigned short planes = 1, bpp = 32;
+    memcpy(head + 26, &planes, 2);
+    memcpy(head + 28, &bpp, 2);
+    fwrite(head, 1, 54, f);
+    for (int y = 0; y < h; y++) fwrite(px + (size_t)y * (size_t)stride, 1, (size_t)w * 4, f);
+    fclose(f);
+    return true;
+}
+
+/// 在合成帧上就地绘制一块圆角玻璃：半分辨率稠密模糊 + 圆角边缘向内折射。
+static bool apply_glass_demo()
+{
+    if (!g_ctx || !g_rtTex || !g_dev) return false;
+
+    const UINT w = g_rtDesc.Width, h = g_rtDesc.Height;
+    if (g_rtDesc.Format != DXGI_FORMAT_B8G8R8A8_UNORM && g_rtDesc.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
+    {
+        logf("玻璃演示跳过：目标格式 %u", (unsigned)g_rtDesc.Format);
+        return false;
+    }
+
+    D3D11_TEXTURE2D_DESC sd = g_rtDesc;
+    sd.Usage = D3D11_USAGE_STAGING;
+    sd.BindFlags = 0;
+    sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MipLevels = 1;
+    sd.ArraySize = 1;
+    sd.SampleDesc.Count = 1;
+    sd.SampleDesc.Quality = 0;
+
+    ID3D11Texture2D* stage = nullptr;
+    HRESULT hr = g_dev->CreateTexture2D(&sd, nullptr, &stage);
+    if (FAILED(hr) || !stage)
+    {
+        logf("玻璃演示：读回缓冲创建失败 hr=0x%08lX", (unsigned long)hr);
+        return false;
+    }
+
+    g_ctx->CopyResource(stage, g_rtTex);
+    g_ctx->Flush();
+
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    hr = g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
+    if (FAILED(hr))
+    {
+        logf("玻璃演示：读回映射失败 hr=0x%08lX", (unsigned long)hr);
+        stage->Release();
+        return false;
+    }
+
+    const int sw = (int)m.RowPitch / 4;
+    unsigned char* frame = (unsigned char*)HeapAlloc(GetProcessHeap(), 0, (size_t)m.RowPitch * h);
+    if (!frame)
+    {
+        g_ctx->Unmap(stage, 0);
+        stage->Release();
+        return false;
+    }
+    memcpy(frame, m.pData, (size_t)m.RowPitch * h);
+    g_ctx->Unmap(stage, 0);
+    stage->Release();
+
+    // 玻璃区域：与色带错开，居中偏下。
+    const int rx = (int)w / 8;
+    const int ry = (int)h / 2;
+    const int rw = (int)w / 2;
+    const int rh = (int)h / 4;
+    const float radius = 24.f;
+
+    const int hw = (int)w / 2, hh = (int)h / 2;
+    unsigned char* half = (unsigned char*)HeapAlloc(GetProcessHeap(), 0, (size_t)hw * hh * 4);
+    if (!half)
+    {
+        HeapFree(GetProcessHeap(), 0, frame);
+        return false;
+    }
+    glass_half(frame, (int)w, (int)h, (int)m.RowPitch, half);
+
+    // 半分辨率上半径 6 的盒式平均跑两遍，等效 sigma≈6.5 全分辨率像素的稠密模糊。
+    for (int pass = 0; pass < 2; pass++)
+    {
+        glass_box_h(half, hw, hh, 6);
+        glass_box_v(half, hw, hh, 6);
+    }
+
+    const float band = 46.f;   // 折射带宽度（全分辨率像素）
+    const float bend = 18.f;   // 最大折射位移（全分辨率像素）
+
+    for (int y = ry; y < ry + rh; y++)
+    {
+        for (int x = rx; x < rx + rw; x++)
+        {
+            const float cx = (float)rx + (float)rw * 0.5f;
+            const float cy = (float)ry + (float)rh * 0.5f;
+            const float hx = (float)rw * 0.5f - radius;
+            const float hy = (float)rh * 0.5f - radius;
+            const float qx = fabsf((float)x + 0.5f - cx) - hx;
+            const float qy = fabsf((float)y + 0.5f - cy) - hy;
+            const float mx = (qx > 0.f) ? qx : 0.f;
+            const float my = (qy > 0.f) ? qy : 0.f;
+            const float d = sqrtf(mx * mx + my * my) + std::min(std::max(qx, qy), 0.f) - radius;
+            if (d > 0.f) continue;
+
+            const float edge = -d;
+            float ox = 0.f, oy = 0.f;
+            if (edge < band)
+            {
+                float nx = 0.f, ny = 0.f;
+                if (mx > 0.f && my > 0.f)
+                {
+                    const float len = sqrtf(mx * mx + my * my);
+                    nx = mx / len;
+                    ny = my / len;
+                }
+                else if (qx > qy) nx = 1.f;
+                else ny = 1.f;
+
+                const float t = 1.f - edge / band;
+                const float k = bend * t * t;
+                // 法线朝外，向内折射即沿反方向取样。
+                ox = -nx * k;
+                oy = -ny * k;
+            }
+
+            unsigned char px[4] = {};
+            glass_bilinear(half, hw, hh, ((float)x + ox) * 0.5f, ((float)y + oy) * 0.5f, px);
+
+            // 边缘轻微提亮，模拟玻璃厚度带来的高光。
+            if (edge < band)
+            {
+                const float t = 1.f - edge / band;
+                const float lift = 0.18f * t * t;
+                for (int c = 0; c < 3; c++) px[c] = (unsigned char)std::min(255.f, (float)px[c] + lift * 255.f);
+            }
+
+            unsigned char* dst = frame + (size_t)y * (size_t)m.RowPitch + (size_t)x * 4;
+            dst[0] = px[0];
+            dst[1] = px[1];
+            dst[2] = px[2];
+            dst[3] = 255;
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC ud = g_rtDesc;
+    ud.Usage = D3D11_USAGE_DYNAMIC;
+    ud.BindFlags = 0;
+    ud.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ud.MipLevels = 1;
+    ud.ArraySize = 1;
+    ud.SampleDesc.Count = 1;
+    ud.SampleDesc.Quality = 0;
+
+    ID3D11Texture2D* upload = nullptr;
+    hr = g_dev->CreateTexture2D(&ud, nullptr, &upload);
+    if (FAILED(hr) || !upload)
+    {
+        logf("玻璃演示：上传缓冲创建失败 hr=0x%08lX", (unsigned long)hr);
+        HeapFree(GetProcessHeap(), 0, half);
+        HeapFree(GetProcessHeap(), 0, frame);
+        return false;
+    }
+
+    D3D11_MAPPED_SUBRESOURCE mu = {};
+    hr = g_ctx->Map(upload, 0, D3D11_MAP_WRITE_DISCARD, 0, &mu);
+    if (FAILED(hr))
+    {
+        logf("玻璃演示：上传映射失败 hr=0x%08lX", (unsigned long)hr);
+        upload->Release();
+        HeapFree(GetProcessHeap(), 0, half);
+        HeapFree(GetProcessHeap(), 0, frame);
+        return false;
+    }
+    for (UINT y = 0; y < h; y++)
+    {
+        memcpy((unsigned char*)mu.pData + (size_t)y * mu.RowPitch, frame + (size_t)y * (size_t)m.RowPitch, (size_t)w * 4);
+    }
+    g_ctx->Unmap(upload, 0);
+
+    const bool bmp = write_bmp32("C:\\Windows\\Temp\\dwm-glass.bmp", frame, (int)w, (int)h, (int)m.RowPitch);
+    logf("玻璃演示：已导出画面 bmp=%d 区域=%d,%d,%d,%d", (int)bmp, rx, ry, rw, rh);
+
+    g_ctx->CopySubresourceRegion(g_rtTex, 0, 0, 0, 0, upload, 0, nullptr);
+    g_ctx->Flush();
+    upload->Release();
+
+    HeapFree(GetProcessHeap(), 0, half);
+    HeapFree(GetProcessHeap(), 0, frame);
+    logf("玻璃演示：已写回合成目标");
+    return true;
+}
+
 /// 由跳板每次 PreRender 调用进入。必须保持轻量。
 extern "C" void DwmPassTick(void* self)
 {
@@ -551,6 +871,9 @@ extern "C" void DwmPassTick(void* self)
         g_ctx->Flush();
         verify_readback();
         logf("首帧写入完成");
+
+        // 首帧回读确认之后，在同一张合成纹理上把玻璃就地画出来。
+        apply_glass_demo();
     }
 
     if (frame == 180)
