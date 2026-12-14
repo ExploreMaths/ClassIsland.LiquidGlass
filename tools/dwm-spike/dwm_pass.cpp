@@ -297,21 +297,15 @@ extern "C" void DwmCtxTick(void* self, int slot)
 }
 
 /// 把设备上下文虚表里的若干槽位改指向捕获跳板：虚表是只读页，先临时放开写权限。
-static void* g_patchedVts[8] = {};
-static int g_patchedCount = 0;
-
-static void patch_context_slots(ID3D11DeviceContext* ctx)
+/// 直接挂钩「绘制类方法」的实现地址，而不是改写虚表：
+/// 同一适配器的所有上下文共享同一批实现函数，因此 dwm 自己的上下文调用时
+/// 也会走到跳板，rcx 就是它真实的 ID3D11DeviceContext。
+static void hook_context_slots(ID3D11DeviceContext* ctx)
 {
     if (!ctx) return;
     void** vt = *(void***)ctx;
-    // 同一虚表只改写一次：dwm 可能用 Context1..4，各自虚表不同，底槽位语义相同。
-    for (int i = 0; i < g_patchedCount; i++)
-    {
-        if (g_patchedVts[i] == (void*)vt) return;
-    }
-    if (g_patchedCount < 8) g_patchedVts[g_patchedCount++] = (void*)vt;
 
-    struct { int slot; void* thunk; void** orig; } items[] = {
+    struct { int slot; void* thunk; void** tramp; } items[] = {
         { 12, (void*)&DwmCtxThunk12, &g_ctxOrig12 },
         { 13, (void*)&DwmCtxThunk13, &g_ctxOrig13 },
         { 33, (void*)&DwmCtxThunk33, &g_ctxOrig33 },
@@ -320,17 +314,22 @@ static void patch_context_slots(ID3D11DeviceContext* ctx)
 
     for (auto& it : items)
     {
-        DWORD oldProtect = 0;
-        if (!VirtualProtect(&vt[it.slot], sizeof(void*), PAGE_READWRITE, &oldProtect))
+        void* fn = vt[it.slot];
+        if (!fn)
         {
-            logf("槽位 %d 放开写权限失败", it.slot);
+            logf("槽位 %d 没有实现地址", it.slot);
             continue;
         }
 
-        *it.orig = vt[it.slot];
-        vt[it.slot] = it.thunk;
-        VirtualProtect(&vt[it.slot], sizeof(void*), oldProtect, &oldProtect);
-        logf("槽位 %d 已挂捕获跳板（原实现 %p）", it.slot, *it.orig);
+        MH_STATUS st = MH_CreateHook(fn, it.thunk, it.tramp);
+        if (st != MH_OK)
+        {
+            logf("槽位 %d 挂接失败 st=%d", it.slot, (int)st);
+            continue;
+        }
+
+        st = MH_EnableHook(fn);
+        logf("槽位 %d 已挂接 %p（跳板 %p，启用 %d）", it.slot, fn, *it.tramp, (int)st);
     }
 }
 
@@ -620,29 +619,28 @@ static DWORD WINAPI boot(LPVOID)
         logf("探针上下文 hr=0x%08lX ctx=%p", (unsigned long)hr, (void*)probeCtx);
         if (probeCtx)
         {
-            // dwm 用的通常是 Context1..4，扩展接口虚表与基础接口不同，
-            // 必须把每一层都改写，否则绘制调用不会经过捕获跳板。
-            patch_context_slots(probeCtx);
+            // 挂钩实现函数：任何共享同一实现的上下文（含 dwm 的）都会经过跳板。
+            hook_context_slots(probeCtx);
 
-            ID3D11DeviceContext1* c1 = nullptr;
+            ID3D11DeviceContext1* c1 = nullptr;  // 仅用于确认运行时可用的接口层
             ID3D11DeviceContext2* c2 = nullptr;
             ID3D11DeviceContext3* c3 = nullptr;
             ID3D11DeviceContext4* c4 = nullptr;
             if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) && c1)
             {
-                patch_context_slots((ID3D11DeviceContext*)c1);
+                hook_context_slots((ID3D11DeviceContext*)c1);
             }
             if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext2), (void**)&c2)) && c2)
             {
-                patch_context_slots((ID3D11DeviceContext*)c2);
+                hook_context_slots((ID3D11DeviceContext*)c2);
             }
             if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext3), (void**)&c3)) && c3)
             {
-                patch_context_slots((ID3D11DeviceContext*)c3);
+                hook_context_slots((ID3D11DeviceContext*)c3);
             }
             if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&c4)) && c4)
             {
-                patch_context_slots((ID3D11DeviceContext*)c4);
+                hook_context_slots((ID3D11DeviceContext*)c4);
             }
 
             logf("已改写虚表 %d 张", g_patchedCount);
