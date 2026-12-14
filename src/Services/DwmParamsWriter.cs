@@ -13,6 +13,7 @@ namespace ClassIsland.LiquidGlass.Services;
 internal sealed class DwmParamsWriter : IDisposable
 {
     private const string MappingName = @"Local\ClassIsland.LiquidGlass.DwmParams";
+    private const string MappingNameGlobal = @"Global\ClassIsland.LiquidGlass.DwmParams";
     private const string MappingNameReader = @"Local\ClassIsland.LiquidGlass.DwmReader";
     private const int BandCapacity = 8;
     private const int OccluderCapacity = 16;
@@ -63,7 +64,14 @@ internal sealed class DwmParamsWriter : IDisposable
         try
         {
             var size = (uint)Marshal.SizeOf<ParamsBlock>();
-            _mapping = CreateFileMappingW(IntPtr.Zero, IntPtr.Zero, PageReadwrite, 0, size, MappingName);
+            // 载荷在 dwm.exe 内，未必与宿主处在同一会话命名空间；先建全局对象，
+            // 权限不够（普通用户没有 SeCreateGlobalPrivilege）时退回本会话对象。
+            _mapping = CreateFileMappingW(IntPtr.Zero, IntPtr.Zero, PageReadwrite, 0, size, MappingNameGlobal);
+            if (_mapping == IntPtr.Zero)
+            {
+                Diagnostics.Log("[DWM] 全局参数块创建失败 err=" + Marshal.GetLastWin32Error() + "，退回会话内");
+                _mapping = CreateFileMappingW(IntPtr.Zero, IntPtr.Zero, PageReadwrite, 0, size, MappingName);
+            }
             if (_mapping == IntPtr.Zero)
             {
                 Diagnostics.Log("[DWM] 参数块创建失败 err=" + Marshal.GetLastWin32Error());

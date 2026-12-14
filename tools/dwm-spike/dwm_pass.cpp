@@ -1457,7 +1457,10 @@ static bool glass_read_params()
     if (!mapping)
     {
         static bool loggedOpenFail = false;
-        mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, GLASS_PARAMS_NAME);
+        // dwm 与宿主不一定在同一次会话命名空间里（CI 上 dv=m 由服务会话托管），
+        // 先看全局命名空间，再看本会话的，两边各自能用其一即可。
+        mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, L"Global\\ClassIsland.LiquidGlass.DwmParams");
+        if (!mapping) mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, GLASS_PARAMS_NAME);
         if (!mapping)
         {
             // 只报一次：宿主还没创建时每帧都会走到这里，刷屏没有意义。
