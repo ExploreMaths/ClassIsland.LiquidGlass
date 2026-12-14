@@ -56,6 +56,42 @@ public sealed class LiquidGlassSurface : Control
     private bool geometryLoggedDemo;
 
     private DateTime _demoStart;
+
+    /// <summary>弹簧示例的起始时刻；为 <see cref="DateTime.MinValue"/> 表示未在演示。</summary>
+    private DateTime _springPreviewStart = DateTime.MinValue;
+
+    /// <summary>
+    /// 触发一次「收窄后回弹」的弹簧示例。宿主窗口宽度由宿主自己接管，插件写进去会被立刻夺回，
+    /// 因此示例只在玻璃几何上做形变：视觉上就是岛屿被压缩再弹回，与真实换行时一致。
+    /// </summary>
+    public void TriggerSpringPreview()
+    {
+        _springPreviewStart = DateTime.UtcNow;
+    }
+
+    /// <summary>示例进行中的宽度系数：先快速收窄到约 55%，再按阻尼振荡弹回 1.0。</summary>
+    private double SpringPreviewFactor(DateTime now)
+    {
+        if (_springPreviewStart == DateTime.MinValue)
+        {
+            return 1.0;
+        }
+
+        var t = (now - _springPreviewStart).TotalSeconds;
+        const double duration = 1.8;
+        if (t >= duration)
+        {
+            _springPreviewStart = DateTime.MinValue;
+            return 1.0;
+        }
+
+        var shrink = t < 0.25 ? t / 0.25 : 1.0;
+        var elapsed = Math.Max(0.0, t - 0.25);
+        var decay = Math.Exp(-4.0 * elapsed);
+        var osc = Math.Cos(2.0 * Math.PI * 2.2 * elapsed);
+        var k = 1.0 - 0.45 * shrink * (0.55 + 0.45 * decay * osc);
+        return Math.Clamp(k, 0.5, 1.05);
+    }
     private readonly GlassStyle _style = new();
 
 
@@ -437,6 +473,23 @@ public sealed class LiquidGlassSurface : Control
 
         // 弹簧与预设无关：五个预设共用同一实现，仅在长度（X）方向跟随。
         rects = StepSpring(rects, now, dt);
+
+        var previewFactor = SpringPreviewFactor(now);
+        if (previewFactor < 0.9995)
+        {
+            var previewPanel = Union(rects);
+            var centerX = previewPanel.X + previewPanel.Width / 2;
+            var previewed = new List<GlassRect>(rects.Count);
+            foreach (var r in rects)
+            {
+                var w = Math.Max(40, r.Width * previewFactor);
+                var cx = centerX + (r.X + r.Width / 2 - centerX) * previewFactor;
+                previewed.Add(new GlassRect(cx - w / 2, r.Y, w, r.Height,
+                    Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity));
+            }
+
+            rects = previewed;
+        }
 
         if (DemoShrink)
         {

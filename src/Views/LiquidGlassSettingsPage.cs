@@ -11,6 +11,7 @@ using Avalonia.Threading;
 using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Controls;
+using ClassIsland.LiquidGlass.Controls;
 using ClassIsland.LiquidGlass.Models;
 using FluentAvalonia.UI.Controls;
 
@@ -400,54 +401,21 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>
-    /// 把宿主主窗口宽度收窄到最窄再展开回原值。玻璃宽度逐帧跟随窗口，
-    /// 因此窗口宽度的变化会直接驱动弹簧形变，无需额外触发渲染侧动画。
+    /// 触发一次弹簧示例。宿主窗口宽度由宿主自己接管，插件写进去会被立刻夺回（实测点了没有任何反应），
+    /// 因此示例不再改窗口，而是交给玻璃控件在几何层做「收窄后回弹」，与真实换行时的形变同源。
     /// </summary>
-    private async Task RunSpringPreviewAsync()
+    private Task RunSpringPreviewAsync()
     {
-        // 主窗口优先取宿主 AppBase 上的实例；桌面生命周期里的 MainWindow 不一定被赋值。
-        Window? window = ClassIsland.Core.AppBase.Current?.MainWindow;
-        if (window is null && Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime lifetime)
+        var surface = LiquidGlassSurface.Current;
+        if (surface is null)
         {
-            window = lifetime.MainWindow;
+            Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
+            return Task.CompletedTask;
         }
 
-        if (window is null)
-        {
-            return;
-        }
-
-        var original = double.IsNaN(window.Width) ? window.ClientSize.Width : window.Width;
-        if (original <= 0)
-        {
-            return;
-        }
-
-        // 最窄取当前宽度的 35%，且不小于 200：过窄会让行内容换行，反而不是「收窄」。
-        var shortest = Math.Max(200, Math.Round(original * 0.35));
-
-        try
-        {
-            await AnimateWidthAsync(window, original, shortest, 10, 10);
-            await Task.Delay(80);
-            await AnimateWidthAsync(window, shortest, original, 14, 12);
-        }
-        finally
-        {
-            window.Width = original;
-        }
-    }
-
-    /// <summary>按缓出曲线把窗口宽度从 <paramref name="from"/> 夹到 <paramref name="to"/>。</summary>
-    private static async Task AnimateWidthAsync(Window window, double from, double to, int steps, int stepMs)
-    {
-        for (var i = 1; i <= steps; i++)
-        {
-            var t = (double)i / steps;
-            var eased = 1 - (1 - t) * (1 - t);
-            window.Width = from + (to - from) * eased;
-            await Task.Delay(stepMs);
-        }
+        Diagnostics.Log("[SpringDemo] 设置页触发示例");
+        surface.TriggerSpringPreview();
+        return Task.CompletedTask;
     }
 
     private Button RestoreDefaultsButton()

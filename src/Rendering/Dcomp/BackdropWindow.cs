@@ -863,7 +863,29 @@ internal sealed class BackdropWindow : IDisposable
                 // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
                 SyncTopmost();
+
+                // 每拍先做一次廉价复核：只要玻璃自身或宿主失去了排除，就立刻判定「不可出图」。
+                // 2.1.x 里这里 500ms 才复核一次，而宿主换布局/文字自适应重建窗口时会瞬间丢掉排除，
+                // 于是那几百毫秒内抓到的画面里带着上一帧的玻璃，表现为「玻璃捕获到自己」。
+                if (_exclusionReady && !IsExcluded(_hwnd))
+                {
+                    _exclusionReady = false;
+                }
+
+                if (_exclusionReady && _below != IntPtr.Zero && !IsExcluded(_below))
+                {
+                    _exclusionReady = false;
+                }
+
                 _exclusionReady |= EnsureCaptureExclusion();
+
+                if (!_exclusionReady)
+                {
+                    // 不可出图时把交换链清空并提交，避免上一帧的玻璃停在屏上被当成「玻璃卡住」。
+                    PresentTransparent();
+                    Thread.Sleep(4);
+                    continue;
+                }
 
                 // 捕获排除生效前抓到的第一帧里仍带着玻璃自身（DWM 尚未重新合成），
                 // 直接采样会把玻璃自己的边缘折射进玻璃，表现为启动瞬间的自折射。
@@ -1998,11 +2020,13 @@ internal sealed class BackdropWindow : IDisposable
             return true;
         }
 
-        if (++_excludeFailures >= 3 && !_excludeReported)
+        _excludeFailures++;
+        // 不能因为几次排除失败就永久停掉整条路径：那会让玻璃冻结在最后一帧，
+        // 用户看到的是「玻璃还在、但长度和背景都不动了」。改为持续重试，
+        // 期间不出图（见帧循环里的清空提交），排除恢复后自动继续。
+        if (_excludeFailures % 120 == 0)
         {
-            _excludeReported = true;
-            Diagnostics.Log("[DComp] 捕获排除未生效（宿主或子窗口仍可被捕获），停用 DComp 路径以免自抓重影");
-            _stop = true;
+            Diagnostics.Log($"[DComp] 捕获排除连续失败 {_excludeFailures} 次，期间不出图并重试");
         }
 
         return false;
@@ -2283,6 +2307,18 @@ internal sealed class BackdropWindow : IDisposable
 
         float BandR(int i) => i < bands.Length ? (float)Math.Max(1, bands[i].CornerRadius) : 0;
         float BandO(int i) => i < bands.Length ? (float)Math.Clamp(bands[i].Opacity, 0, 1) : 1;
+    }
+
+    /// <summary>清空交换链并提交，用于「当前不可出图」时把上一帧的玻璃擦掉。</summary>
+    private void PresentTransparent()
+    {
+        if (_swapChain == null || _backBufferRtv == null)
+        {
+            return;
+        }
+
+        _context.ClearRenderTargetView(_backBufferRtv, new Color4(0f, 0f, 0f, 0f));
+        _swapChain.Present(0, PresentFlags.None);
     }
 
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
