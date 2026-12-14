@@ -20,12 +20,6 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _maxRenderScaleAuto = true;
     private double _refractionHeight = 12;
     private double _refractionAmount = 24;
-    /// <summary>
-    /// 实验开关：玻璃改由 dwm 合成器内部的载荷绘制，宿主自身不再创建 DirectComposition 视觉。
-    /// 仅在已注入合成器载荷时有效；关闭时走原有 DComp 路径。
-    /// </summary>
-    private bool _dwmComposite = false;
-    private bool _autoInjectPayload = false;
 
     private bool _depthEffect = false;
     private bool _chromaticAberration = false;
@@ -114,20 +108,6 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _refractionAmount;
         set => Set(ref _refractionAmount, value);
-    }
-
-    /// <summary>是否把玻璃交给 dwm 合成器内部绘制（实验）。</summary>
-    public bool DwmComposite
-    {
-        get => _dwmComposite;
-        set => Set(ref _dwmComposite, value);
-    }
-
-    /// <summary>是否注册计划任务，在登录时自动注入合成器载荷。</summary>
-    public bool AutoInjectPayload
-    {
-        get => _autoInjectPayload;
-        set => Set(ref _autoInjectPayload, value);
     }
 
     public bool DepthEffect

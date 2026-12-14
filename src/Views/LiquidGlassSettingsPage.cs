@@ -29,7 +29,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     private readonly GlassSettings _settings;
 
     /// <summary>上一次读到的心跳值：只比较「有没有变化」，避免把陈旧的计数当成在线。</summary>
-    private uint _lastReaderTick;
 
     private static readonly string[] PresetKeys =
     {
@@ -179,72 +178,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         // ── 渲染路径 ────────────────────────────────────────────
 
-        // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
-        var injectRow = Row("注入合成器载荷",
-            "把插件 dwm 子目录里的载荷注入 dwm.exe。点击后会请求一次 UAC 授权，" +
-            "注入过程与失败原因写入 %TEMP%\\dwm-spike.log。",
-            "\uE105", InjectPayloadButton());
-        injectRow.IsVisible = _settings.DwmComposite;
-        panel.Children.Add(injectRow);
-
-        // 登录自动注入：一次授权换长期免手动，覆盖重启与注销。
-        var autoInjectRow = Row("随登录自动注入",
-            "注册一个登录时以最高权限运行的计划任务，由它再次注入载荷。适合经常重启或注销的场景；" +
-            "dwm 自行崩溃重启不会触发，那种情况仍需点一次「注入」。",
-            "\uE161", Toggle(enable =>
-            {
-                _settings.AutoInjectPayload = enable;
-                SetAutoInject(enable);
-            }, _settings.AutoInjectPayload));
-        autoInjectRow.IsVisible = _settings.DwmComposite;
-        panel.Children.Add(autoInjectRow);
-
-        panel.Children.Add(ToggleRow("由 dwm 合成器绘制（实验）",
-            "开启后不再由插件自己合成玻璃，改为把行矩形与材质参数交给注入 dwm.exe 的载荷，" +
-            "在窗口合成阶段直接画进画面。需要先注入载荷；载荷连续三秒没有心跳时自动回退到插件自绘。",
-            "\uEC34",
-            v =>
-            {
-                _settings.DwmComposite = v;
-                injectRow.IsVisible = v;
-                autoInjectRow.IsVisible = v;
-            }, _settings.DwmComposite));
-
-        // 载荷心跳：开关打开却看不到玻璃时，这一行能区分「载荷没跑」与「载荷在跑但画错了」。
-        var dwmStatus = new TextBlock { FontSize = 12 };
-        var dwmStatusRow = Row("合成器载荷状态", "载荷每帧递增一次帧计数；连续两次取到不同的非零值即视为在线。",
-            "\uE7F4", dwmStatus);
-        panel.Children.Add(dwmStatusRow);
-
-        DispatcherTimer? statusTimer = null;
-        statusTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
-            (_, _) => RefreshDwmStatus());
-        void RefreshDwmStatus()
-        {
-            if (!_settings.DwmComposite)
-            {
-                dwmStatusRow.IsVisible = false;
-                statusTimer?.Stop();
-                return;
-            }
-
-            dwmStatusRow.IsVisible = true;
-            statusTimer?.Start();
-            var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
-            var online = tick != 0 && tick != _lastReaderTick;
-            _lastReaderTick = tick;
-            dwmStatus.Text = online ? "在线" : "离线（载荷未注入或已退出）";
-            dwmStatus.Foreground = online ? Brushes.ForestGreen : Brushes.IndianRed;
-        }
-
         Content = new ScrollViewer
         {
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             Content = panel
         };
-
-        RefreshDwmStatus();
 
         SyncPresetUi();
     }
@@ -312,80 +251,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             RestoreDefaultsButton()));
 
         return expander;
-    }
-
-    /// <summary>
-    /// 注册或移除登录自动注入的计划任务。脚本自带提权逻辑，这里直接用 runas 启动，
-    /// 避免脚本再重启一次；用户取消 UAC 时保持原状，具体原因见 %TEMP%\dwm-auto-inject.log。
-    /// </summary>
-    private static void SetAutoInject(bool enable)
-    {
-        var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
-        if (string.IsNullOrEmpty(dir)) return;
-
-        var script = Path.Combine(dir, "dwm", "auto-inject.ps1");
-        var dll = Path.Combine(dir, "dwm", "dwm_pass.dll");
-        if (!File.Exists(script)) return;
-
-        var arguments = enable
-            ? $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Dll \"{dll}\""
-            : $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Remove";
-
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = arguments,
-                UseShellExecute = true,
-                Verb = "runas"
-            });
-        }
-        catch (Exception)
-        {
-            // 取消 UAC 或找不到 PowerShell 时静默返回。
-        }
-    }
-
-    /// <summary>注入载荷的按钮。</summary>
-    private static Button InjectPayloadButton()
-    {
-        var button = new Button
-        {
-            Content = "注入",
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        button.Click += (_, _) => InjectPayload();
-        return button;
-    }
-
-    /// <summary>
-    /// 把 dwm 子目录里的载荷注入 dwm.exe。注入脚本自带提权逻辑，这里用 runas 直接以管理员启动，
-    /// 避免脚本再重启一次；用户取消 UAC 时静默返回，原因见 %TEMP%\dwm-spike.log。
-    /// </summary>
-    private static void InjectPayload()
-    {
-        var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
-        if (string.IsNullOrEmpty(dir)) return;
-
-        var dll = Path.Combine(dir, "dwm", "dwm_pass.dll");
-        var script = Path.Combine(dir, "dwm", "dwm-spike.ps1");
-        if (!File.Exists(dll) || !File.Exists(script)) return;
-
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Target \"{dll}\"",
-                UseShellExecute = true,
-                Verb = "runas"
-            });
-        }
-        catch (Exception)
-        {
-            // 取消 UAC 或找不到 PowerShell 时无需处理，日志里有更具体的原因。
-        }
     }
 
     /// <summary>弹簧示例按钮：点击后收窄主界面再展开，观察回弹。</summary>
