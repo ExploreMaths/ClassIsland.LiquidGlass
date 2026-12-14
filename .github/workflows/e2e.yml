@@ -1104,8 +1104,10 @@ jobs:
           $bmpA = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dcomp.png').Path)
           $sw = $bmpA.Width; $sh = $bmpA.Height
           $bmpA.Dispose()
-          if ($sw -lt 1000 -or $sh -lt 600) { throw ("保持模式导出不是整屏：{0}×{1}" -f $sw, $sh) }
-          Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}（含玻璃）" -f $sw, $sh)
+          # 该导出按设计只保留顶部 400 行（整屏编码过慢），横向才是整屏宽；
+          # 两条玻璃带都在 y<200 内，够比对用。
+          if ($sw -lt 1000 -or $sh -lt 150) { throw ("保持模式导出尺寸异常：{0}×{1}" -f $sw, $sh) }
+          Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}（含玻璃，原点为屏幕左上角）" -f $sw, $sh)
 
       - name: Check dwm payload path
         shell: pwsh
@@ -1223,9 +1225,15 @@ jobs:
 
           $a = [System.Drawing.Bitmap]::FromFile((Resolve-Path $shotA).Path)
           $b = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dwm.bmp').Path)
-          if ($a.Width -ne $b.Width -or $a.Height -ne $b.Height)
+          if ($a.Width -ne $b.Width)
           {
-            throw ("两图尺寸不一致：{0}×{1} 对 {2}×{3}" -f $a.Width, $a.Height, $b.Width, $b.Height)
+            throw ("两图宽度不一致：{0} 对 {1}" -f $a.Width, $b.Width)
+          }
+          # 参照图只保留顶部若干行，两者像素坐标同为屏幕坐标，取交集高度即可。
+          $minH = [Math]::Min($a.Height, $b.Height)
+          foreach ($band in $bands)
+          {
+            if (($band[1] + $band[3]) -gt $minH) { throw ("条带 {0} 超出可比高度 {1}" -f $band[1], $minH) }
           }
 
           # 逐像素直接相减会被岛屿文字污染：两张图的时钟秒数必然不同，笔画位置也差一两像素。
@@ -1260,7 +1268,7 @@ jobs:
           }
 
           $outSum = 0.0; $outCells = 0
-          for ($y = 0; $y -lt $a.Height; $y += 32)
+          for ($y = 0; $y -lt $minH; $y += 32)
           {
             for ($x = 0; $x -lt $a.Width; $x += 32)
             {
