@@ -152,9 +152,11 @@ internal sealed class DwmParamsWriter : IDisposable
             ScreenY = 0,
             ScreenW = 0,
             ScreenH = 0,
-            RefractionHeight = (float)Math.Max(1, style.ActiveRefractionHeight),
-            RefractionAmount = (float)style.ActiveRefractionAmount,
-            BlurRadius = (float)style.ActiveBlurRadius,
+            // 折射高度、折射量、模糊半径与描边一样都是逻辑像素，必须和条带几何使用同一个缩放系数，
+            // 否则高 DPI 下玻璃的折射与模糊会比 DComp 路径弱一档（1.6 倍缩放时恰好差 60%）。
+            RefractionHeight = (float)(Math.Max(1, style.ActiveRefractionHeight) * scale),
+            RefractionAmount = (float)(style.ActiveRefractionAmount * scale),
+            BlurRadius = (float)(style.ActiveBlurRadius * scale),
             Saturation = (float)style.ActiveSaturation,
             Brightness = 0,
             Contrast = 1,
