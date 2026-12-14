@@ -56,9 +56,9 @@ on:
         type: string
         default: '600'
       wallmode:
-        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
+        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗（runner 上壁纸不生效时用）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark', 'grad']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -388,6 +388,15 @@ jobs:
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
+          # grad：runner 的桌面壁纸不生效（SystemParametersInfo 在无 explorer 的会话里没用），
+          # 桌面永远是纯白，玻璃在白底上等于看不见。放一个整屏最底层窗口当背景，DD 与截屏都能抓到。
+          if ('${{ github.event.inputs.wallmode }}' -eq 'grad') {
+            $bgArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/bgwall.ps1").Path)
+            $bgProc = Start-Process pwsh -ArgumentList $bgArgs -PassThru -WindowStyle Hidden
+            Write-Host "渐变底窗 pid=$($bgProc.Id)"
+            Start-Sleep -Milliseconds 1200
+          }
+
       - name: Apply preset override
         if: github.event.inputs.preset != '' && github.event.inputs.preset != 'adaptiveall'
         shell: pwsh
@@ -611,6 +620,20 @@ jobs:
               Set-Date -Date $target | Out-Null
               Write-Host "已把时钟拨到 $((Get-Date).ToString('HH:mm:ss'))，从这里开始录"
             }
+            # 截图保持（holdlive）会让玻璃重新可被截屏、同时把背景纹理冻结（不自抓）。
+            # 必须等它真的解除排除之后再开录，否则录到的是「玻璃不进截图」的白带。
+            if ('${{ github.event.inputs.holdlive }}' -eq 'on') {
+              $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+              $held = $false
+              for ($w = 0; $w -lt 200; $w++) {
+                $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern '保持合成' -Quiet -ErrorAction SilentlyContinue)) { $held = $true; break }
+                Start-Sleep -Milliseconds 500
+              }
+              Write-Host "holdlive: $(if ($held) { '已解除排除并冻结背景，开始录' } else { '超时未进入保持（继续）' })"
+              Start-Sleep -Milliseconds 800
+            }
             if ('${{ github.event.inputs.recwait }}' -match '^[0-9]+$') {
               $wait = [int]'${{ github.event.inputs.recwait }}'
               if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
@@ -643,7 +666,7 @@ jobs:
             for ($i = 0; $i -lt $n; $i++) {
               $g2.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
               # 只存岛带（ISO 取景），否则 640 张整屏 JPEG 有 600MB，产物下载不动
-              $crop = $bmp.Clone((New-Object System.Drawing.Rectangle 200, 0, 1520, 150), $bmp.PixelFormat)
+              $crop = $bmp.Clone((New-Object System.Drawing.Rectangle 0, 0, $b.Width, [Math]::Min(240, $b.Height)), $bmp.PixelFormat)
               $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
               $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
               $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 88
