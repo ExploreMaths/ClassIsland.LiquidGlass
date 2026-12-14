@@ -1030,6 +1030,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 校验注入脚本语法
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Get-ChildItem -LiteralPath tools\dwm-spike -Filter *.ps1 -File | ForEach-Object {
+            # 只做语法解析，不执行；脚本里含提权与注册计划任务，跑起来会破坏运行器状态。
+            $null = [scriptblock]::Create((Get-Content -LiteralPath $_.FullName -Raw))
+            Write-Host ("语法通过：{0}" -f $_.Name)
+          }
+
       - name: 编译合成器载荷
         shell: pwsh
         run: |
@@ -1064,6 +1074,7 @@ jobs:
           Copy-Item -LiteralPath 'out\dwm_pass.dll' -Destination dist -Force
           Copy-Item -LiteralPath 'tools\dwm-spike\glass.hlsl' -Destination dist -Force
           Copy-Item -LiteralPath 'tools\dwm-spike\dwm-spike.ps1' -Destination dist -Force
+          Copy-Item -LiteralPath 'tools\dwm-spike\auto-inject.ps1' -Destination dist -Force
           Get-ChildItem dist | ForEach-Object { Write-Host ("产物：{0}（{1} 字节）" -f $_.Name, $_.Length) }
 
       - uses: actions/upload-artifact@v4

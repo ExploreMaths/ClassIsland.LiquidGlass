@@ -186,6 +186,18 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         injectRow.IsVisible = _settings.DwmComposite;
         panel.Children.Add(injectRow);
 
+        // 登录自动注入：一次授权换长期免手动，覆盖重启与注销。
+        var autoInjectRow = Row("随登录自动注入",
+            "注册一个登录时以最高权限运行的计划任务，由它再次注入载荷。适合经常重启或注销的场景；" +
+            "dwm 自行崩溃重启不会触发，那种情况仍需点一次「注入」。",
+            "\uE161", Toggle(enable =>
+            {
+                _settings.AutoInjectPayload = enable;
+                SetAutoInject(enable);
+            }, _settings.AutoInjectPayload));
+        autoInjectRow.IsVisible = _settings.DwmComposite;
+        panel.Children.Add(autoInjectRow);
+
         panel.Children.Add(ToggleRow("由 dwm 合成器绘制（实验）",
             "开启后不再由插件自己合成玻璃，改为把行矩形与材质参数交给注入 dwm.exe 的载荷，" +
             "在窗口合成阶段直接画进画面。需要先注入载荷；载荷连续三秒没有心跳时自动回退到插件自绘。",
@@ -194,6 +206,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             {
                 _settings.DwmComposite = v;
                 injectRow.IsVisible = v;
+                autoInjectRow.IsVisible = v;
             }, _settings.DwmComposite));
 
         // 载荷心跳：开关打开却看不到玻璃时，这一行能区分「载荷没跑」与「载荷在跑但画错了」。
@@ -298,6 +311,39 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             RestoreDefaultsButton()));
 
         return expander;
+    }
+
+    /// <summary>
+    /// 注册或移除登录自动注入的计划任务。脚本自带提权逻辑，这里直接用 runas 启动，
+    /// 避免脚本再重启一次；用户取消 UAC 时保持原状，具体原因见 %TEMP%\dwm-auto-inject.log。
+    /// </summary>
+    private static void SetAutoInject(bool enable)
+    {
+        var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
+        if (string.IsNullOrEmpty(dir)) return;
+
+        var script = Path.Combine(dir, "dwm", "auto-inject.ps1");
+        var dll = Path.Combine(dir, "dwm", "dwm_pass.dll");
+        if (!File.Exists(script)) return;
+
+        var arguments = enable
+            ? $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Dll \"{dll}\""
+            : $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Remove";
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "powershell.exe",
+                Arguments = arguments,
+                UseShellExecute = true,
+                Verb = "runas"
+            });
+        }
+        catch (Exception)
+        {
+            // 取消 UAC 或找不到 PowerShell 时静默返回。
+        }
     }
 
     /// <summary>注入载荷的按钮。</summary>
