@@ -378,6 +378,15 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _statTicks++;
+        // 每 120 拍打一次巡检状态：合成器路径下若宿主侧没有任何参数写出，
+        // 只能靠这三行日志区分"定时器没跑""被编辑模式挡回""行数为零"。
+        if (_statTicks % 120 == 0)
+        {
+            var lineCount = _rects.Count;
+            Diagnostics.Log($"[TICK] 第 {_statTicks} 次巡检 行数={lineCount} 编辑模式={IsInEditMode()} " +
+                            $"回退窗口={(_backdrop != null)} 参数写出器={(_dwmWriter != null)}");
+        }
+
         var now = DateTime.UtcNow;
         var dt = Math.Min(0.05, (now - _lastTick).TotalSeconds);
         _lastTick = now;
