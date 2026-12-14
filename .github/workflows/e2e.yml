@@ -32,9 +32,9 @@ on:
         type: string
         default: ''
       wobble:
-        description: '演示晃动：on=每 2.4s 拉一次行宽（压交换链）；spring=关闭弹簧后阶跃收窄再恢复（配 recsec 录屏）'
+        description: '演示晃动：on=每 2.4s 拉一次行宽（压交换链）；spring=关闭弹簧后阶跃收窄再恢复；preview=录屏期间触发一次弹簧示例（配 recsec）'
         type: choice
-        options: ['off', 'on', 'spring']
+        options: ['off', 'on', 'spring', 'preview']
         default: 'off'
       shrink:
         description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
@@ -120,11 +120,6 @@ on:
         description: '录制滑窗视频（1=开）：玻璃帧来自交换链、背景帧来自 DD，离线合成'
         type: string
         default: '0'
-      springpreview:
-        description: '录屏期间触发一次弹簧示例（on=开）：连拍帧里能看到瞬时变短再回弹'
-        type: choice
-        options: ['off', 'on']
-        default: 'off'
   push:
     tags:
       - 'v*'
@@ -485,7 +480,7 @@ jobs:
             $env:LG_MEM_LOG_EVERY = '600'
           }
           if ('${{ github.event.inputs.wobble }}' -eq 'spring') { $env:LG_SPRING_DEMO = '1' }
-          if ('${{ github.event.inputs.springpreview }}' -eq 'on') {
+          if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
           }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
@@ -629,7 +624,7 @@ jobs:
             $n = $sec * $fps
             Write-Host "rec2: $sec s @ $fps fps = $n 帧"
             # 弹簧示例：录屏已经开始后再放标志文件，插件等 1.5s 触发，动作必然落在帧序列里。
-            if ('${{ github.event.inputs.springpreview }}' -eq 'on') {
+            if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
               New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'spring-preview.flag') | Out-Null
               Write-Host "springpreview: 已放标志文件，1.5s 后触发示例"
             }
