@@ -1067,21 +1067,40 @@ jobs:
           $env:LG_RENDER = 'dcomp'
           $env:LG_DCOMP_NO_EXCLUDE = '1'
           Start-Process $exe
-          # 启动到主界面出来、玻璃行生成、参数开始每帧写入需要时间，12 秒在慢机器上不够。
-          Start-Sleep -Seconds 28
 
-          # 宿主可能跑在 portable 模式下把日志写进 ci\data，别死盯 %LOCALAPPDATA%。
-          $diagCandidates = @(Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
-            Sort-Object LastWriteTime -Descending)
-          foreach ($c in $diagCandidates) {
+          # 宿主要先加载插件、建出主界面、生成玻璃行之后才会接管合成器路径；
+          # CI 机器实测从启动到接管超过 80 秒，固定等待不可靠，这里改成轮询。
+          $diagPath = $null
+          $deadline = (Get-Date).AddSeconds(180)
+          while ((Get-Date) -lt $deadline)
+          {
+            Start-Sleep -Seconds 5
+            $diagCandidates = @(Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending)
+            if ($diagCandidates.Count -eq 0) { continue }
+            $diagPath = $diagCandidates[0].FullName
+            $probe = Get-Content $diagPath -Raw -Encoding UTF8
+            if ($probe -match '\[DWM\] 参数文件已建立') { break }
+          }
+          if (-not $diagPath) { throw '没有宿主诊断日志' }
+          foreach ($c in (Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending))
+          {
             Write-Host ("候选诊断日志：{0}（{1}，{2} 字节）" -f $c.FullName, $c.LastWriteTime.ToString('HH:mm:ss'), $c.Length)
           }
-          $diag = $diagCandidates | Select-Object -First 1
-          if (-not $diag) { throw '没有宿主诊断日志' }
-          Copy-Item -LiteralPath $diag.FullName -Destination out/dwm-host-diag.log -Force
-          $text = Get-Content $diag.FullName -Raw -Encoding UTF8
+          $text = Get-Content $diagPath -Raw -Encoding UTF8
+          Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 宿主侧接管') { throw '宿主没有切到合成器路径' }
           if ($text -notmatch '\[DWM\] 参数文件已建立') { throw '宿主没有建立参数文件' }
+
+          # 首帧参数要等主界面第一次 tick 才写出来，继续轮询。
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Get-Date) -lt $deadline)
+          {
+            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            if ($text -match '\[DWM\] 首帧参数') { break }
+            Start-Sleep -Seconds 5
+          }
+          Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 首帧参数') { throw '宿主没有提交过任何一帧参数' }
 
           $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
@@ -1089,9 +1108,17 @@ jobs:
           # -Keep：不卸载。默认行为是探针式的（注入、验证、FreeLibrary），那样玻璃根本不会出现。
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate -Keep
           if ($LASTEXITCODE -ne 0) { throw ("载荷注入失败，退出码 {0}" -f $LASTEXITCODE) }
-          Start-Sleep -Seconds 15
 
+          # 载荷每帧重试读参数文件，接上需要几帧时间，同样改成轮询。
           $pass = 'C:\Windows\Temp\dwm-pass.log'
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline)
+          {
+            Start-Sleep -Seconds 5
+            if (-not (Test-Path $pass)) { continue }
+            $ptext = Get-Content $pass -Raw -Encoding UTF8
+            if (($ptext -match '已接上宿主的参数文件') -and ($ptext -match '首帧写入完成')) { break }
+          }
           if (-not (Test-Path $pass)) { throw '没有载荷日志' }
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
           $ptext = Get-Content $pass -Raw -Encoding UTF8
