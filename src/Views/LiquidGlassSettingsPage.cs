@@ -482,11 +482,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(hostCheck);
         panel.Children.Add(hint);
 
+        // 与完成态「确定」同款：通栏、文字居中。
         var upload = new Button
         {
             Content = "上传",
-            MinWidth = 120,
-            HorizontalAlignment = HorizontalAlignment.Center
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center
         };
         panel.Children.Add(upload);
 
@@ -584,7 +585,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             panel.Children.Add(new SelectableTextBlock
             {
                 Text = result.Url,
-                FontSize = 22,
+                // 等宽字体，短码里的 O/0、l/1 一眼可分。
+                FontFamily = new FontFamily("Consolas, Cascadia Mono, Menlo, DejaVu Sans Mono, monospace"),
+                // 18px：短链接（26 字符）在 360 宽弹窗里正好一行，不折行。
+                FontSize = 18,
                 FontWeight = FontWeight.Bold,
                 TextWrapping = TextWrapping.Wrap,
                 TextAlignment = TextAlignment.Center,
