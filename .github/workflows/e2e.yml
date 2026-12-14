@@ -166,15 +166,6 @@ jobs:
 
       # 跑在 1024×768 的虚拟屏上时，岛（1156 设备像素宽）会被裁掉一截，截图不好看。
       # 先把分辨率拉高；有 Set-DisplayResolution 就用，没有再走 ChangeDisplaySettings。
-      - name: 校验 README 能在宿主同款引擎里排版（Windows 字体下）
-        shell: pwsh
-        run: |
-          # 只覆盖说明页：宿主打开插件说明时崩在 ColorTextBlock 的文本拆分上，
-          # 这里用同一个 Markdown 引擎、同一位宽、同一台机器（华文中宋已装）重排一遍，
-          # 一旦复现就能拿到具体段落与异常栈。
-          dotnet run --project tools/readme-check -- src/README.md
-          if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
-
       - name: Set display 1920x1080
         shell: pwsh
         run: |
@@ -1005,6 +996,18 @@ jobs:
           $lines | Select-String -Pattern '\[LG-STAT\]' | Select-Object -Last 6 | ForEach-Object { Write-Host $_.Line }
           Write-Host "===== 渲染比例 / 烘焙尺寸 ====="
           $lines | Select-String -Pattern '渲染比例|GPU烘焙计时' | Select-Object -Last 4 | ForEach-Object { Write-Host $_.Line }
+
+      - name: 校验 README 能在宿主同款引擎里排版（Windows 字体下）
+        if: always()
+        shell: pwsh
+        run: |
+          # 放在最后：这是一个独立的 .NET 工程，先跑会和宿主的并行构建抢内存
+          # （实测触发过 MSB4166 子节点崩溃）。用宿主同一个 Markdown 引擎、同一台装了
+          # 华文中宋的机器，在多个位宽下重排说明页，复现就打印块号与异常栈。
+          dotnet build tools/readme-check -c Release -v q
+          if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
+          dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/src/README.md
+          if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
 
       - name: Upload artifacts (staged in out/)
         if: always()
