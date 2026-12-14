@@ -1550,8 +1550,24 @@ internal sealed class BackdropWindow : IDisposable
         _context.PSSetShaderResource(0, _screenSrv);
         _context.Draw(3, 0);
 
+        // 只把 5×5 结果拷进 staging 就返回，读回放到下一次调用再取。
+        // 直接 Map 会等 GPU 完成整条队列，而亮度采样频率提高到 70ms 之后，这个同步点
+        // 恰好压在合成拍附近，把提交整体推后（实测平均拍后相位从 14ms 涨到 22ms）。
         _context.CopyResource(_lumStaging!, _lumTex);
-        var mapped = _context.Map(_lumStaging!, 0, MapMode.Read);
+        _lumPending = true;
+        return -1;
+    }
+
+    private bool _lumPending;
+
+    /// <summary>非阻塞地取出上一次采样结果；未就绪返回 -1。GPU 还没算完时不得阻塞等待。</summary>
+    private unsafe double DrainLuminance()
+    {
+        if (!_lumPending || _lumStaging == null) return -1;
+
+        var mapped = _context.Map(_lumStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait);
+        if (mapped.DataPointer == IntPtr.Zero) return -1;
+
         try
         {
             double sum = 0;
@@ -1566,11 +1582,13 @@ internal sealed class BackdropWindow : IDisposable
                     sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 }
             }
+
+            _lumPending = false;
             return sum / 25.0;
         }
         finally
         {
-            _context.Unmap(_lumStaging!, 0);
+            _context.Unmap(_lumStaging, 0);
         }
     }
 
@@ -1624,7 +1642,9 @@ internal sealed class BackdropWindow : IDisposable
                                 $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height}");
             }
 
-            var raw = SampleRegionOnce(sample, p);
+            // 先用上一次已经算完的结果（不阻塞），再提交这一次的采样。
+            var raw = DrainLuminance();
+            SampleRegionOnce(sample, p);
             if (raw < 0) return;
 
             // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
