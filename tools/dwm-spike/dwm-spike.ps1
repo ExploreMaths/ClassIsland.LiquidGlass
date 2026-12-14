@@ -19,6 +19,10 @@
 .PARAMETER NoSelfElevate
     不做自提权重启。用于 CI 等已以管理员运行、无法弹出 UAC 的环境。
 
+.PARAMETER Keep
+    注入后不卸载载荷，让它常驻 dwm.exe 继续绘制。插件与计划任务必须带这个参数，
+    否则载荷刚加载就被 FreeLibrary 卸掉，玻璃不会出现。
+
 .NOTES
     风险：目标进程在远程线程执行期间若异常，桌面窗口管理器会由系统重启，
           表现为短暂黑屏、窗口闪烁，已打开的窗口不会关闭。
@@ -27,7 +31,8 @@
 param(
     [string]$Target = '',
     [switch]$DryRun,
-    [switch]$NoSelfElevate
+    [switch]$NoSelfElevate,
+    [switch]$Keep
 )
 
 $ErrorActionPreference = 'Stop'
@@ -270,6 +275,19 @@ if ($ok) {
 }
 
 # ---------------------------------------------------------------- 5. 卸载并清理
+if ($Keep) {
+    [Spike.Api]::CloseHandle($hThread) | Out-Null
+    [Spike.Api]::VirtualFreeEx($hProcess, $remoteMemory, [UIntPtr]::Zero, [Spike.Api]::MEM_RELEASE) | Out-Null
+    [Spike.Api]::CloseHandle($hProcess) | Out-Null
+    if (-not $ok) {
+        Write-Step '结论：载荷未在 dwm.exe 内成功加载。' 'ERROR'
+        throw '注入未成立'
+    }
+    Write-Step '按 -Keep 保留载荷，不卸载' 'OK'
+    Write-Step '结论：载荷已常驻 dwm.exe，等待宿主参数块' 'OK'
+    exit 0
+}
+
 $freeMemory = [Spike.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, [UIntPtr]([uint32]8),
     ([Spike.Api]::MEM_COMMIT -bor [Spike.Api]::MEM_RESERVE),
     [Spike.Api]::PAGE_READWRITE)

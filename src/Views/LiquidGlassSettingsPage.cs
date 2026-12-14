@@ -376,7 +376,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             Process.Start(new ProcessStartInfo
             {
                 FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Target \"{dll}\"",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Target \"{dll}\" -Keep",
                 UseShellExecute = true,
                 Verb = "runas"
             });

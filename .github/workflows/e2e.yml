@@ -1032,7 +1032,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
           Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate
+          # -Keep：不卸载。默认行为是探针式的（注入、验证、FreeLibrary），那样玻璃根本不会出现。
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate -Keep
           if ($LASTEXITCODE -ne 0) { throw ("载荷注入失败，退出码 {0}" -f $LASTEXITCODE) }
 
           # 让宿主走合成器路径：它不再自绘玻璃，只每帧写参数块。
@@ -1041,7 +1042,9 @@ jobs:
           $json | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $true -Force
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
 
-          Get-Process ClassIsland -ErrorAction SilentlyContinue | Stop-Process -Force
+          # 进程名是 ClassIsland.Desktop，按 ClassIsland 精确匹配停不掉，旧宿主会一直占着配置，
+          # 新实例又被单实例机制挡回去，于是永远读不到新写的 DwmComposite。
+          Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
           Start-Sleep -Seconds 3
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           $env:LG_RENDER = 'dcomp'

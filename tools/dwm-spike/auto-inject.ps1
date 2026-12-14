@@ -76,7 +76,7 @@ if (-not (Test-Path -LiteralPath $injector)) {
     exit 1
 }
 
-$arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Target "{1}" -NoSelfElevate' -f $injector, $Dll
+$arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Target "{1}" -NoSelfElevate -Keep' -f $injector, $Dll
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arguments
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
