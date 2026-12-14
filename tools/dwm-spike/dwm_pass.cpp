@@ -1456,8 +1456,18 @@ static bool glass_read_params()
 
     if (!mapping)
     {
+        static bool loggedOpenFail = false;
         mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, GLASS_PARAMS_NAME);
-        if (!mapping) return false;
+        if (!mapping)
+        {
+            // 只报一次：宿主还没创建时每帧都会走到这里，刷屏没有意义。
+            if (!loggedOpenFail)
+            {
+                loggedOpenFail = true;
+                logf("玻璃管线：打开参数块失败 err=%lu", (unsigned long)GetLastError());
+            }
+            return false;
+        }
         view = (GlassParamsBlock*)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(GlassParamsBlock));
         if (!view) return false;
         logf("玻璃管线：已接上宿主的参数块");
