@@ -71,6 +71,9 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>"候选行全被透明度滤掉"的累计拍数，用于低频诊断。</summary>
     private int _geomEmptyTicks;
 
+    /// <summary>"行源不可用"的累计拍数，用于低频诊断。</summary>
+    private int _geomHiddenTicks;
+
     private List<GlassRect> _rects = new();
     private PanelRect _panel;
 
@@ -599,6 +602,18 @@ public sealed class LiquidGlassSurface : Control
         var items = _itemsControl;
         if (items == null || !items.IsEffectivelyVisible)
         {
+            // 这条早退分支不打明细（明细有帧数上限），但"行数为零"最常见的原因就在此，
+            // 故单独按低频记账，否则日志里只剩"行数=0"而无从判断。
+            if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
+            {
+                _geomHiddenTicks++;
+                if (_geomHiddenTicks % 25 == 0)
+                {
+                    Diagnostics.Log($"[GEOM] 行源不可用：控件={items != null} " +
+                                    $"可见={(items != null && items.IsEffectivelyVisible)}");
+                }
+            }
+
             return list;
         }
 
