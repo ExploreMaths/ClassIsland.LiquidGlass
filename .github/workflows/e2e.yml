@@ -1067,6 +1067,11 @@ jobs:
           $env:LG_RENDER = 'dcomp'
           $env:LG_DCOMP_NO_EXCLUDE = '1'
           $env:LG_DUMP_GEOM = '1'
+          # 截图保持：玻璃窗口自带「排除自身捕获」，普通截屏永远拍不到它。
+          # 该模式会先冻结背景、再解除排除、停止提交（屏幕保留最后一帧玻璃），
+          # 然后用桌面复制抓一张整屏图——这才是「用户实际看到的玻璃」。
+          $env:LG_DCOMP_HOLD = '15'
+          $env:LG_DCOMP_HOLD_LIVE = '1'
           Start-Process $exe
 
           # 等宿主真的把玻璃画上屏：诊断日志出现合成记录，再多留三秒让弹簧静置。
@@ -1083,16 +1088,24 @@ jobs:
             if ($probe -match 'Draw：合成') { break }
           }
           if (-not $diagPath) { throw '没有宿主诊断日志（DComp 参照图阶段）' }
-          Start-Sleep -Seconds 3
+          # 等保持模式的整屏导出落盘（尺寸校验：必须是整屏，不是只有玻璃那条）。
+          $live = $null
+          $deadline = (Get-Date).AddSeconds(90)
+          while ((Get-Date) -lt $deadline)
+          {
+            $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-live.png' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending)
+            if ($cands.Count -gt 0) { $live = $cands[0].FullName; break }
+            Start-Sleep -Seconds 3
+          }
+          if (-not $live) { throw '没有等到保持模式的整屏导出（liquidglass-dcomp-live.png）' }
+          Copy-Item -LiteralPath $live -Destination out/vs-dcomp.png -Force
 
-          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-          $bmpA = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
-          $gA = [System.Drawing.Graphics]::FromImage($bmpA)
-          $gA.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
-          $gA.Dispose()
-          $bmpA.Save('out/vs-dcomp.png', [System.Drawing.Imaging.ImageFormat]::Png)
+          $bmpA = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dcomp.png').Path)
+          $sw = $bmpA.Width; $sh = $bmpA.Height
           $bmpA.Dispose()
-          Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}" -f $screen.Width, $screen.Height)
+          if ($sw -lt 1000 -or $sh -lt 600) { throw ("保持模式导出不是整屏：{0}×{1}" -f $sw, $sh) }
+          Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}（含玻璃）" -f $sw, $sh)
 
       - name: Check dwm payload path
         shell: pwsh
@@ -1215,27 +1228,41 @@ jobs:
             throw ("两图尺寸不一致：{0}×{1} 对 {2}×{3}" -f $a.Width, $a.Height, $b.Width, $b.Height)
           }
 
-          # 带内：逐像素统计；带外：每 8 像素抽样，作为「对齐是否成立」的对照。
-          $inSum = 0; $inCount = 0; $inOver = 0
+          # 逐像素直接相减会被岛屿文字污染：两张图的时钟秒数必然不同，笔画位置也差一两像素。
+          # 因此按 12×12 单元格取 3×3 采样的均值再比，文字这种高频细节被摊平，
+          # 留下的是玻璃真正负责的部分——模糊后的背景色、surface 透明度、边光强度。
+          $cell = 12
+          $inSum = 0.0; $inCells = 0; $inWorst = 0.0
           foreach ($band in $bands)
           {
             $x0 = $band[0]; $y0 = $band[1]; $ww = $band[2]; $hh = $band[3]
-            for ($y = $y0; $y -lt ($y0 + $hh); $y += 2)
+            for ($cy = $y0; $cy + $cell -le ($y0 + $hh); $cy += $cell)
             {
-              for ($x = $x0; $x -lt ($x0 + $ww); $x += 2)
+              for ($cx = $x0; $cx + $cell -le ($x0 + $ww); $cx += $cell)
               {
-                $c1 = $a.GetPixel($x, $y); $c2 = $b.GetPixel($x, $y)
-                $d = [Math]::Abs($c1.R - $c2.R) + [Math]::Abs($c1.G - $c2.G) + [Math]::Abs($c1.B - $c2.B)
-                $inSum += $d / 3.0; $inCount++
-                if ($d / 3.0 -gt 24) { $inOver++ }
+                $ra = 0.0; $ga = 0.0; $ba = 0.0; $rb = 0.0; $gb = 0.0; $bb = 0.0
+                foreach ($oy in 2, ($cell / 2), ($cell - 3))
+                {
+                  foreach ($ox in 2, ($cell / 2), ($cell - 3))
+                  {
+                    $ca = $a.GetPixel($cx + $ox, $cy + $oy)
+                    $cb = $b.GetPixel($cx + $ox, $cy + $oy)
+                    $ra += $ca.R; $ga += $ca.G; $ba += $ca.B
+                    $rb += $cb.R; $gb += $cb.G; $bb += $cb.B
+                  }
+                }
+
+                $d = ([Math]::Abs($ra - $rb) + [Math]::Abs($ga - $gb) + [Math]::Abs($ba - $bb)) / 27.0
+                $inSum += $d; $inCells++
+                if ($d -gt $inWorst) { $inWorst = $d }
               }
             }
           }
 
-          $outSum = 0; $outCount = 0
-          for ($y = 0; $y -lt $a.Height; $y += 8)
+          $outSum = 0.0; $outCells = 0
+          for ($y = 0; $y -lt $a.Height; $y += 32)
           {
-            for ($x = 0; $x -lt $a.Width; $x += 8)
+            for ($x = 0; $x -lt $a.Width; $x += 32)
             {
               $inside = $false
               foreach ($band in $bands)
@@ -1243,20 +1270,21 @@ jobs:
                 if ($x -ge $band[0] -and $x -lt ($band[0] + $band[2]) -and $y -ge $band[1] -and $y -lt ($band[1] + $band[3])) { $inside = $true; break }
               }
               if ($inside) { continue }
-              $c1 = $a.GetPixel($x, $y); $c2 = $b.GetPixel($x, $y)
-              $outSum += ([Math]::Abs($c1.R - $c2.R) + [Math]::Abs($c1.G - $c2.G) + [Math]::Abs($c1.B - $c2.B)) / 3.0; $outCount++
+              $ca = $a.GetPixel($x, $y); $cb = $b.GetPixel($x, $y)
+              $outSum += ([Math]::Abs($ca.R - $cb.R) + [Math]::Abs($ca.G - $cb.G) + [Math]::Abs($ca.B - $cb.B)) / 3.0
+              $outCells++
             }
           }
           $a.Dispose(); $b.Dispose()
 
-          $inMean = if ($inCount -gt 0) { $inSum / $inCount } else { 999 }
-          $outMean = if ($outCount -gt 0) { $outSum / $outCount } else { 999 }
-          $overPct = if ($inCount -gt 0) { 100.0 * $inOver / $inCount } else { 100 }
-          Write-Host ("同址比对：带内 {0} 点 平均差 {1:F2} 超 24 占比 {2:F2}%；带外 {3} 点 平均差 {4:F2}" -f $inCount, $inMean, $overPct, $outCount, $outMean)
-          # 当前参照图取自「排除自身捕获」模式下的整屏截图，玻璃窗口本身不进截图，
-          # 因此带内差异必然很大；先只记录数值，待参照图改为插件自己导出的玻璃帧后再收紧。
-          if ($outMean -gt 10) { Write-Warning ("带外差异 {0:F2} 偏大，两图背景可能不一致" -f $outMean) }
-          Write-Host ("记录：双路差异 带内 {0:F2} 带外 {1:F2}（参照图暂无玻璃，仅留痕）" -f $inMean, $outMean)
+          $inMean = if ($inCells -gt 0) { $inSum / $inCells } else { 999 }
+          $outMean = if ($outCells -gt 0) { $outSum / $outCells } else { 999 }
+          Write-Host ("同址比对：带内 {0} 格 平均差 {1:F2} 最差 {2:F2}；带外 {3} 点 平均差 {4:F2}" -f $inCells, $inMean, $inWorst, $outCells, $outMean)
+
+          # 带外必须几乎一致：这是「两图背景相同、坐标对齐」的前提，否则带内数字没有意义。
+          if ($outMean -gt 6) { throw ("带外差异 {0:F2} 过大：两图背景不同，比对不成立" -f $outMean) }
+          if ($inMean -gt 12) { throw ("带内平均差 {0:F2} 超阈：dwm 路径与 DComp 路径不一致" -f $inMean) }
+          Write-Host ("PASS: 双路同址比对 带内平均差 {0:F2} 带外 {1:F2}" -f $inMean, $outMean)
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
       - name: Upload artifacts (staged in out/)
