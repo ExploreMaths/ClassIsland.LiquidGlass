@@ -777,10 +777,12 @@ static bool apply_glass_demo()
         }
     }
 
+    // 用一张默认用途纹理承载整帧内容：UpdateSubresource 不受 Map 的用法限制，
+    // 拷回合成目标时也只需要一张普通的拷贝源。
     D3D11_TEXTURE2D_DESC ud = g_rtDesc;
-    ud.Usage = D3D11_USAGE_DYNAMIC;
+    ud.Usage = D3D11_USAGE_DEFAULT;
     ud.BindFlags = 0;
-    ud.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ud.CPUAccessFlags = 0;
     ud.MipLevels = 1;
     ud.ArraySize = 1;
     ud.SampleDesc.Count = 1;
@@ -797,21 +799,7 @@ static bool apply_glass_demo()
         return false;
     }
 
-    D3D11_MAPPED_SUBRESOURCE mu = {};
-    hr = g_ctx->Map(upload, 0, D3D11_MAP_WRITE_DISCARD, 0, &mu);
-    if (FAILED(hr))
-    {
-        logf("玻璃演示：上传映射失败 hr=0x%08lX", (unsigned long)hr);
-        upload->Release();
-        HeapFree(GetProcessHeap(), 0, half);
-        HeapFree(GetProcessHeap(), 0, frame);
-        return false;
-    }
-    for (UINT y = 0; y < h; y++)
-    {
-        memcpy((unsigned char*)mu.pData + (size_t)y * mu.RowPitch, frame + (size_t)y * (size_t)m.RowPitch, (size_t)w * 4);
-    }
-    g_ctx->Unmap(upload, 0);
+    g_ctx->UpdateSubresource(upload, 0, nullptr, frame, (UINT)m.RowPitch, 0);
 
     const bool bmp = write_bmp32("C:\\Windows\\Temp\\dwm-glass.bmp", frame, (int)w, (int)h, (int)m.RowPitch);
     logf("玻璃演示：已导出画面 bmp=%d 区域=%d,%d,%d,%d", (int)bmp, rx, ry, rw, rh);
