@@ -89,12 +89,11 @@ public sealed class LiquidGlassSurface : Control
         }
 
         // t = 0 时 k = 0.55（瞬时最窄），随后阻尼振荡回到 1。
-        // 收窄侧取 0.45 的幅度以保证「明显变短」，过冲侧只留 0.08，避免玻璃比岛屿还宽。
+        // 过冲不设上限：弹簧本来就该越过目标再弹回，压住过冲反而像缓动。
         var decay = Math.Exp(-4.5 * t);
         var osc = Math.Cos(2.0 * Math.PI * 2.0 * t);
-        var amplitude = osc >= 0 ? 0.45 : 0.08;
-        var k = 1.0 - amplitude * decay * osc;
-        return Math.Clamp(k, 0.5, 1.06);
+        var k = 1.0 - 0.45 * decay * osc;
+        return Math.Clamp(k, 0.5, 1.45);
     }
     private readonly GlassStyle _style = new();
 
