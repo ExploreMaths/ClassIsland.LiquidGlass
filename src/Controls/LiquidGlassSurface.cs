@@ -60,41 +60,20 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>弹簧示例的起始时刻；为 <see cref="DateTime.MinValue"/> 表示未在演示。</summary>
     private DateTime _springPreviewStart = DateTime.MinValue;
 
+    /// <summary>本次示例是否已经把宽度落到最短（只落一次）。</summary>
+    private bool _springPreviewCollapsed;
+
     /// <summary>
-    /// 触发一次「收窄后回弹」的弹簧示例。宿主窗口宽度由宿主自己接管，插件写进去会被立刻夺回，
-    /// 因此示例只在玻璃几何上做形变：视觉上就是岛屿被压缩再弹回，与真实换行时一致。
+    /// 触发一次弹簧示例。示例不改任何弹簧参数，也不另造缓动：
+    /// 先把当前宽度直接落到最短（重置弹簧的当前值），再让常规弹簧把宽度拉回目标值，
+    /// 因此看到的形变完全来自真实弹簧（刚度、阻尼、强度都按设置页里的值）。
     /// </summary>
     public void TriggerSpringPreview()
     {
         _springPreviewStart = DateTime.UtcNow;
+        _springPreviewCollapsed = false;
     }
 
-    /// <summary>
-    /// 示例进行中的宽度系数：起点就是最窄（55%），之后按阻尼振荡展开回 1.0。
-    /// 不做渐进的收窄过程——上游换行是瞬时变短，再靠弹簧把宽度带回去，收窄本身没有缓动。
-    /// </summary>
-    private double SpringPreviewFactor(DateTime now)
-    {
-        if (_springPreviewStart == DateTime.MinValue)
-        {
-            return 1.0;
-        }
-
-        var t = (now - _springPreviewStart).TotalSeconds;
-        const double duration = 1.4;
-        if (t >= duration)
-        {
-            _springPreviewStart = DateTime.MinValue;
-            return 1.0;
-        }
-
-        // t = 0 时 k = 0.55（瞬时最窄），随后阻尼振荡回到 1。
-        // 过冲不设上限：弹簧本来就该越过目标再弹回，压住过冲反而像缓动。
-        var decay = Math.Exp(-4.5 * t);
-        var osc = Math.Cos(2.0 * Math.PI * 2.0 * t);
-        var k = 1.0 - 0.45 * decay * osc;
-        return Math.Clamp(k, 0.5, 1.45);
-    }
     private readonly GlassStyle _style = new();
 
 
@@ -475,23 +454,6 @@ public sealed class LiquidGlassSurface : Control
         // 弹簧与预设无关：五个预设共用同一实现，仅在长度（X）方向跟随。
         rects = StepSpring(rects, now, dt);
 
-        var previewFactor = SpringPreviewFactor(now);
-        if (previewFactor < 0.9995)
-        {
-            var previewPanel = Union(rects);
-            var centerX = previewPanel.X + previewPanel.Width / 2;
-            var previewed = new List<GlassRect>(rects.Count);
-            foreach (var r in rects)
-            {
-                var w = Math.Max(40, r.Width * previewFactor);
-                var cx = centerX + (r.X + r.Width / 2 - centerX) * previewFactor;
-                previewed.Add(new GlassRect(cx - w / 2, r.Y, w, r.Height,
-                    Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity));
-            }
-
-            rects = previewed;
-        }
-
         if (DemoShrink)
         {
             if (_shrinkStart == default)
@@ -855,6 +817,25 @@ public sealed class LiquidGlassSurface : Control
             var t = (now - _demoStart).TotalSeconds;
             var k = (int)(t / 2.4) % 2 == 0 ? 1.22 : 1.0;
             panel = new PanelRect(panel.X, panel.Y, Math.Max(80, panel.Width * k), panel.Height);
+        }
+
+        // 弹簧示例：只把弹簧的「当前宽度」直接压到最短，目标宽度仍是布局宽度，
+        // 于是接下来的形变就是真实弹簧在拉回去（含它自己的过冲与阻尼），不引入任何额外曲线。
+        if (_springPreviewStart != DateTime.MinValue)
+        {
+            var elapsed = (now - _springPreviewStart).TotalSeconds;
+            if (!_springPreviewCollapsed)
+            {
+                _springPreviewCollapsed = true;
+                var shortWidth = Math.Max(80, panel.Width * 0.55);
+                _wobble.Reset(shortWidth, panel.Height);
+                Diagnostics.Log($"[SpringDemo] 示例开始：{panel.Width:0} → {shortWidth:0}");
+            }
+            else if (elapsed > 2.0)
+            {
+                _springPreviewStart = DateTime.MinValue;
+                _springPreviewCollapsed = false;
+            }
         }
 
         _wobble.SetTarget(panel.Width, panel.Height, dt);
