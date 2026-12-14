@@ -177,17 +177,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             LogButton()));
 
         panel.Children.Add(Row("把日志传到云端",
-            "把最近三份日志打包上传到公网临时文件站，得到一个链接（也可扫码）。" +
-            "链接在任何网络下都能打开：学校那台电脑能上网，家里的手机就能拿到。" +
-            "注意：上传后文件对持有链接的人可见，日志里含窗口标题等环境信息。",
+            "最近三份日志打包后上传，得到一个短链接（形如 gofile.io/d/XXXXXXXX）。" +
+            "在学校抄下这串码、或用手机拍下二维码，回家在任何设备打开就能下载——两个网络之间不需要任何关系。" +
+            "注意：文件对拿到链接的人可见，日志里含窗口标题等环境信息。",
             "\uE898",
             ShareLogButton()));
-
-        panel.Children.Add(Row("GitHub 令牌（可选）",
-            "填了就改用私有 Gist 上传（令牌需 gist 权限），链接最稳定、没有广告跳转。" +
-            "留空则使用公开临时文件站。令牌只保存在本机配置里。",
-            "\uE72E",
-            GithubTokenBox()));
 
         // ── 渲染路径 ────────────────────────────────────────────
 
@@ -427,24 +421,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return button;
     }
 
-    /// <summary>GitHub 令牌输入框，写回设置，立即落盘。</summary>
-    private Control GithubTokenBox()
-    {
-        var box = new TextBox
-        {
-            PasswordChar = '\u25CF',
-            Width = 240,
-            VerticalAlignment = VerticalAlignment.Center,
-            Watermark = "ghp_… 可留空",
-            Text = _settings.GithubToken
-        };
-        box.LostFocus += (_, _) => _settings.GithubToken = box.Text ?? "";
-        return box;
-    }
-
     /// <summary>
-    /// 上传日志：先打开一个占位窗口，上传完成后把链接、二维码与来源通道写进去。
-    /// 全部通道失败时，窗口里给出每个通道的错误，并提供局域网兜底。
+    /// 上传日志：先开一个占位窗口，上传完成后把短链接与二维码写进去。
     /// </summary>
     private async Task ShowLogUploadAsync(Control anchor)
     {
@@ -478,11 +456,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
 
         var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip();
-        var text = ClassIsland.LiquidGlass.Services.LogUploader.BuildText();
-        var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(
-            _settings.GithubToken, zip, text).ConfigureAwait(true);
+        var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip).ConfigureAwait(true);
 
-        // 窗口可能在等待期间被关掉。
         try
         {
             if (!window.IsVisible)
@@ -498,19 +473,17 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         if (!result.Ok || string.IsNullOrEmpty(result.Url))
         {
             Diagnostics.Log("日志上传失败：" + result.Error);
-            status.Text = "上传失败，可能这个网络把临时文件站挡住了。\n" + result.Error;
-            var retry = new Button { Content = "改成局域网直连（手机同网络）" };
-            retry.Click += (_, _) => StartLanShare(panel, zip);
-            panel.Children.Add(retry);
+            status.Text = "上传失败：" + result.Error;
             return;
         }
 
-        Diagnostics.Log($"日志已上传到 {result.Channel}：{result.Url}");
-        status.Text = $"已上传（{result.Channel}）。链接在任何网络下都能打开：";
+        Diagnostics.Log("日志已上传：" + result.Url);
+        status.Text = "已上传。这串码只有八位，抄下来或拍照带回家就行：";
         panel.Children.Add(new SelectableTextBlock
         {
             Text = result.Url,
-            FontSize = 13,
+            FontSize = 16,
+            FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -552,55 +525,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             }
         };
         panel.Children.Add(copy);
-    }
-
-    /// <summary>公网全挂了时的兜底：本机开只读网页，手机同网络扫码下载。</summary>
-    private static void StartLanShare(StackPanel panel, byte[] zip)
-    {
-        ClassIsland.LiquidGlass.Services.LogShare? share = null;
-        try
-        {
-            share = ClassIsland.LiquidGlass.Services.LogShare.Start(zip);
-        }
-        catch (Exception ex)
-        {
-            Diagnostics.Log("启动局域网分享失败：" + ex.Message);
-            panel.Children.Add(new TextBlock { Text = "局域网服务也起不来：" + ex.Message, TextWrapping = TextWrapping.Wrap });
-            return;
-        }
-
-        Diagnostics.Log($"已开启局域网分享：{share.Url}");
-        panel.Children.Add(new TextBlock
-        {
-            Text = "手机与这台电脑连同一个网络后扫码下载：",
-            FontSize = 13,
-            TextWrapping = TextWrapping.Wrap
-        });
-        panel.Children.Add(new SelectableTextBlock { Text = share.Url, FontSize = 13, TextWrapping = TextWrapping.Wrap });
-        try
-        {
-            using var generator = new QRCoder.QRCodeGenerator();
-            using var data = generator.CreateQrCode(share.Url, QRCoder.QRCodeGenerator.ECCLevel.M);
-            var png = new QRCoder.PngByteQRCode(data).GetGraphic(8);
-            using var stream = new MemoryStream(png);
-            panel.Children.Add(new Image
-            {
-                Source = new Avalonia.Media.Imaging.Bitmap(stream),
-                Width = 220,
-                Height = 220,
-                Stretch = Stretch.Uniform
-            });
-        }
-        catch
-        {
-            // 二维码失败时链接仍然可用。
-        }
-
-        // 服务随窗口关闭而停止。
-        if (TopLevel.GetTopLevel(panel) is Window window)
-        {
-            window.Closed += (_, _) => share.Dispose();
-        }
     }
 
     /// <summary>没有对话框可用时的兜底提示。</summary>

@@ -15,7 +15,6 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _enabled = true;
     private string _backdropMode = "auto";
     private string _backdropImagePath = "";
-    private string _githubToken = "";
     private int _captureFrameRate = 60;
     private double _maxRenderScale = 1.5;
     private bool _maxRenderScaleAuto = true;
@@ -59,16 +58,6 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _backdropImagePath;
         set => Set(ref _backdropImagePath, value);
-    }
-
-    /// <summary>
-    /// 可选：GitHub 访问令牌（需要 gist 权限）。填了就用私有 Gist 上传诊断日志，
-    /// 链接在中国大陆最稳；留空则走公开临时文件站。
-    /// </summary>
-    public string GithubToken
-    {
-        get => _githubToken;
-        set => Set(ref _githubToken, value);
     }
 
     /// <summary>仅供旧配置兼容：2.x 只使用桌面复制抓屏，该值不参与渲染。</summary>
