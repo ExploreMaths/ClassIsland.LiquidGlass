@@ -1132,7 +1132,7 @@ jobs:
           Write-Host ("载荷帧记录：{0}" -f $bandLine)
 
           # 心跳掉线会触发回退，那说明载荷没真正跑起来，冒烟即失败。
-          $text = Get-Content $diag.FullName -Raw -Encoding UTF8
+          $text = Get-Content $diagPath -Raw -Encoding UTF8
           if ($text -match '\[DWM\] 载荷心跳停止') { throw '载荷心跳中断，宿主已回退自绘' }
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
