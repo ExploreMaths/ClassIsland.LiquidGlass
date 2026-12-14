@@ -1047,6 +1047,53 @@ jobs:
 
       # 合成器路径的冒烟：注入载荷 -> 宿主切到 DwmComposite -> 重启宿主 -> 校验载荷是被宿主参数驱动的。
       # 放在最后，因为载荷常驻 dwm 后会在帧上画玻璃，前面的截图类判据会被它污染。
+      - name: Capture DComp glass for pixel comparison
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName System.Drawing
+
+          # 逐像素比对要求「同一张静态壁纸、同一处玻璃带」的两次绘制：
+          # 先用 DComp 路径出一张整屏图，随后由合成器载荷出另一张，两张相减。
+          # 这里只负责前一张；后一张在 Check dwm payload path 里产出。
+          $path = 'ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json'
+          $json = Get-Content $path -Raw | ConvertFrom-Json
+          $json | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $false -Force
+          $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
+
+          Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
+          Start-Sleep -Seconds 3
+          $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
+          $env:LG_RENDER = 'dcomp'
+          $env:LG_DCOMP_NO_EXCLUDE = '1'
+          $env:LG_DUMP_GEOM = '1'
+          Start-Process $exe
+
+          # 等宿主真的把玻璃画上屏：诊断日志出现合成记录，再多留三秒让弹簧静置。
+          $diagPath = $null
+          $deadline = (Get-Date).AddSeconds(180)
+          while ((Get-Date) -lt $deadline)
+          {
+            Start-Sleep -Seconds 5
+            $cands = @(Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+              Sort-Object LastWriteTime -Descending)
+            if ($cands.Count -eq 0) { continue }
+            $diagPath = $cands[0].FullName
+            $probe = Get-Content $diagPath -Raw -Encoding UTF8
+            if ($probe -match 'Draw：合成') { break }
+          }
+          if (-not $diagPath) { throw '没有宿主诊断日志（DComp 参照图阶段）' }
+          Start-Sleep -Seconds 3
+
+          $screen = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmpA = New-Object System.Drawing.Bitmap $screen.Width, $screen.Height
+          $gA = [System.Drawing.Graphics]::FromImage($bmpA)
+          $gA.CopyFromScreen($screen.Location, [System.Drawing.Point]::Empty, $screen.Size)
+          $gA.Dispose()
+          $bmpA.Save('out/vs-dcomp.png', [System.Drawing.Imaging.ImageFormat]::Png)
+          $bmpA.Dispose()
+          Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}" -f $screen.Width, $screen.Height)
+
       - name: Check dwm payload path
         shell: pwsh
         run: |
@@ -1141,6 +1188,74 @@ jobs:
           $hb = ($text -split "`n" | Where-Object { $_ -match '\[DWM\] 载荷心跳(停止|恢复)' } | Select-Object -Last 1)
           if ($hb -and $hb -match '停止') { throw '载荷心跳中断，宿主已回退自绘' }
           Write-Host ("最后一条心跳记录：{0}" -f $hb)
+
+          Add-Type -AssemblyName System.Drawing
+          # 双路同址比对：DComp 参照图（上一环节截取）与合成器载荷导出的整帧相减。
+          # 背景是同一张静态壁纸，玻璃带位置由同一套 MeasureRects 得出，理论上应逐像素同源。
+          $shotA = 'out/vs-dcomp.png'
+          $shotB = 'C:\Windows\Temp\dwm-glass.bmp'
+          if (-not (Test-Path $shotA)) { throw '缺少 DComp 参照图，无法做同址比对' }
+          if (-not (Test-Path $shotB)) { throw '载荷没有导出整帧画面，无法做同址比对' }
+          Copy-Item -LiteralPath $shotB -Destination out/vs-dwm.bmp -Force
+
+          $bands = @()
+          foreach ($ln in ($ptext -split "`n"))
+          {
+            if ($ln -match '条带 (\d+) = (\d+),(\d+) (\d+)x(\d+)')
+            {
+              $bands += ,@([int]$matches[2], [int]$matches[3], [int]$matches[4], [int]$matches[5])
+            }
+          }
+          if ($bands.Count -eq 0) { throw '载荷日志里没有条带矩形，无法定位比对区域' }
+
+          $a = [System.Drawing.Bitmap]::FromFile((Resolve-Path $shotA).Path)
+          $b = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dwm.bmp').Path)
+          if ($a.Width -ne $b.Width -or $a.Height -ne $b.Height)
+          {
+            throw ("两图尺寸不一致：{0}×{1} 对 {2}×{3}" -f $a.Width, $a.Height, $b.Width, $b.Height)
+          }
+
+          # 带内：逐像素统计；带外：每 8 像素抽样，作为「对齐是否成立」的对照。
+          $inSum = 0; $inCount = 0; $inOver = 0
+          foreach ($band in $bands)
+          {
+            $x0 = $band[0]; $y0 = $band[1]; $ww = $band[2]; $hh = $band[3]
+            for ($y = $y0; $y -lt ($y0 + $hh); $y += 2)
+            {
+              for ($x = $x0; $x -lt ($x0 + $ww); $x += 2)
+              {
+                $c1 = $a.GetPixel($x, $y); $c2 = $b.GetPixel($x, $y)
+                $d = [Math]::Abs($c1.R - $c2.R) + [Math]::Abs($c1.G - $c2.G) + [Math]::Abs($c1.B - $c2.B)
+                $inSum += $d / 3.0; $inCount++
+                if ($d / 3.0 -gt 24) { $inOver++ }
+              }
+            }
+          }
+
+          $outSum = 0; $outCount = 0
+          for ($y = 0; $y -lt $a.Height; $y += 8)
+          {
+            for ($x = 0; $x -lt $a.Width; $x += 8)
+            {
+              $inside = $false
+              foreach ($band in $bands)
+              {
+                if ($x -ge $band[0] -and $x -lt ($band[0] + $band[2]) -and $y -ge $band[1] -and $y -lt ($band[1] + $band[3])) { $inside = $true; break }
+              }
+              if ($inside) { continue }
+              $c1 = $a.GetPixel($x, $y); $c2 = $b.GetPixel($x, $y)
+              $outSum += ([Math]::Abs($c1.R - $c2.R) + [Math]::Abs($c1.G - $c2.G) + [Math]::Abs($c1.B - $c2.B)) / 3.0; $outCount++
+            }
+          }
+          $a.Dispose(); $b.Dispose()
+
+          $inMean = if ($inCount -gt 0) { $inSum / $inCount } else { 999 }
+          $outMean = if ($outCount -gt 0) { $outSum / $outCount } else { 999 }
+          $overPct = if ($inCount -gt 0) { 100.0 * $inOver / $inCount } else { 100 }
+          Write-Host ("同址比对：带内 {0} 点 平均差 {1:F2} 超 24 占比 {2:F2}%；带外 {3} 点 平均差 {4:F2}" -f $inCount, $inMean, $overPct, $outCount, $outMean)
+          if ($outMean -gt 10) { throw ("带外差异 {0:F2} 过大：两图不是同一背景，比对不成立" -f $outMean) }
+          if ($inMean -gt 14) { throw ("带内平均差 {0:F2} 超阈：dwm 路径与 DComp 路径不一致" -f $inMean) }
+          Write-Host ("PASS: 双路同址逐像素比对 带内平均差 {0:F2}" -f $inMean)
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
       - name: Upload artifacts (staged in out/)
