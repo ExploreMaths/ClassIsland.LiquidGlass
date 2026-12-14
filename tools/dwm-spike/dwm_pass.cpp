@@ -600,8 +600,16 @@ static DWORD WINAPI boot(LPVOID)
     void* target = (void*)((unsigned char*)dwmcore + rva);
     logf("target=%p rva=0x%lX", target, rva);
 
-    // 先在本进程内建一台自己的设备，取其立即上下文的虚表：该虚表与 dwm 设备共用，
-    // 改写它上面的绘制槽位就能在 dwm 调用时拿到底层上下文指针。
+    // MinHook 必须先初始化，之后挂接绘制实现函数才有意义。
+    MH_STATUS mhInit = MH_Initialize();
+    if (mhInit != MH_OK && mhInit != MH_ERROR_ALREADY_INITIALIZED)
+    {
+        logf("MH_Initialize 失败 st=%d", (int)mhInit);
+        return 0;
+    }
+
+    // 先在本进程内建一台自己的设备，取其立即上下文的虚表，读出绘制类方法的实现地址；
+    // 同一适配器的上下文共享这些实现，挂钩后 dwm 调用也会经过跳板。
     {
         ID3D11Device* probeDev = nullptr;
         ID3D11DeviceContext* probeCtx = nullptr;
@@ -647,7 +655,6 @@ static DWORD WINAPI boot(LPVOID)
         }
     }
 
-    if (MH_Initialize() != MH_OK) { logf("MH_Initialize 失败"); return 0; }
     if (MH_CreateHook(target, (LPVOID)&DwmPassThunk, &g_trampoline) != MH_OK)
     {
         logf("MH_CreateHook 失败");
