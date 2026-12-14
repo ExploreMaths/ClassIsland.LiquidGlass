@@ -13,6 +13,7 @@ namespace ClassIsland.LiquidGlass.Services;
 internal sealed class DwmParamsWriter : IDisposable
 {
     private const string MappingName = @"Local\ClassIsland.LiquidGlass.DwmParams";
+    private const string MappingNameReader = @"Local\ClassIsland.LiquidGlass.DwmReader";
     private const int BandCapacity = 8;
     private const int OccluderCapacity = 16;
 
@@ -200,6 +201,41 @@ internal sealed class DwmParamsWriter : IDisposable
         }
     }
 
+    /// <summary>
+    /// 读取载荷的心跳帧计数；返回 0 表示载荷尚未连过（共享内存不存在或还没写）。
+    /// 每帧都会增长，所以「连续两次取到不同的非零值」才是真的在线。
+    /// </summary>
+    public static uint ReadReaderTick()
+    {
+        var map = OpenFileMappingW(FileMapRead, false, MappingNameReader);
+        if (map == IntPtr.Zero)
+        {
+            return 0;
+        }
+
+        try
+        {
+            var view = MapViewOfFile(map, FileMapRead, 0, 0, 4);
+            if (view == IntPtr.Zero)
+            {
+                return 0;
+            }
+
+            try
+            {
+                return (uint)Marshal.ReadInt32(view);
+            }
+            finally
+            {
+                UnmapViewOfFile(view);
+            }
+        }
+        finally
+        {
+            CloseHandle(map);
+        }
+    }
+
     public void Dispose()
     {
         if (_view != IntPtr.Zero)
@@ -233,6 +269,9 @@ internal sealed class DwmParamsWriter : IDisposable
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateFileMappingW(IntPtr hFile, IntPtr attributes, uint protect,
         uint maxHigh, uint maxLow, string name);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern IntPtr OpenFileMappingW(uint access, bool inherit, string name);
 
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern IntPtr MapViewOfFile(IntPtr mapping, uint access, uint offsetHigh, uint offsetLow,

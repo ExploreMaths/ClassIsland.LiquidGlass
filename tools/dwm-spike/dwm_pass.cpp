@@ -1605,6 +1605,27 @@ static void glass_pipe_release()
     g_pipe.ready = false;
 }
 
+
+/// 心跳：载荷每帧给宿主留一个帧计数，宿主据此判断「载荷是否在跑」。
+/// 宿主界面需要这条信息，否则开关打开却看不到玻璃时无从判断原因。
+#define GLASS_READER_NAME L"Local\\ClassIsland.LiquidGlass.DwmReader"
+
+static void glass_reader_tick()
+{
+    static HANDLE map = nullptr;
+    static ULONG* view = nullptr;
+
+    if (!view)
+    {
+        map = CreateFileMappingW(nullptr, nullptr, PAGE_READWRITE, 0, 4, GLASS_READER_NAME);
+        if (!map) return;
+        view = (ULONG*)MapViewOfFile(map, FILE_MAP_WRITE, 0, 0, 4);
+        if (!view) return;
+    }
+
+    InterlockedIncrement(view);
+}
+
 /// 每帧在合成器内部绘制玻璃。参数来自宿主共享内存，缺失时用默认布置。
 static bool glass_pipe_frame()
 {
@@ -1870,6 +1891,8 @@ static bool glass_pipe_frame()
     }
 
     restore_state(g_ctx, &saved);
+
+    glass_reader_tick();
 
     // 每帧只打一条心跳，避免日志把 IO 拖慢。
     static LONG frameLogged = 0;

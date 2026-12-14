@@ -7,6 +7,7 @@ using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Threading;
 using ClassIsland.Core.Abstractions.Controls;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Controls;
@@ -25,6 +26,9 @@ namespace ClassIsland.LiquidGlass.Views;
 public class LiquidGlassSettingsPage : SettingsPageBase
 {
     private readonly GlassSettings _settings;
+
+    /// <summary>上一次读到的心跳值：只比较「有没有变化」，避免把陈旧的计数当成在线。</summary>
+    private uint _lastReaderTick;
 
     private static readonly string[] PresetKeys =
     {
@@ -172,12 +176,49 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "\uE74F",
             LogButton()));
 
+        // ── 渲染路径 ────────────────────────────────────────────
+
+        panel.Children.Add(ToggleRow("由 dwm 合成器绘制（实验）",
+            "开启后不再由插件自己合成玻璃，改为把行矩形与材质参数交给注入 dwm.exe 的载荷，" +
+            "在窗口合成阶段直接画进画面。需要先以管理员权限注入载荷；载荷未运行时玻璃会整块消失。",
+            "\uEC34",
+            v => _settings.DwmComposite = v, _settings.DwmComposite));
+
+        // 载荷心跳：开关打开却看不到玻璃时，这一行能区分「载荷没跑」与「载荷在跑但画错了」。
+        var dwmStatus = new TextBlock { FontSize = 12 };
+        var dwmStatusRow = Row("合成器载荷状态", "载荷每帧递增一次帧计数；连续两次取到不同的非零值即视为在线。",
+            "\uE7F4", dwmStatus);
+        panel.Children.Add(dwmStatusRow);
+
+        DispatcherTimer? statusTimer = null;
+        statusTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
+            (_, _) => RefreshDwmStatus());
+        void RefreshDwmStatus()
+        {
+            if (!_settings.DwmComposite)
+            {
+                dwmStatusRow.IsVisible = false;
+                statusTimer?.Stop();
+                return;
+            }
+
+            dwmStatusRow.IsVisible = true;
+            statusTimer?.Start();
+            var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
+            var online = tick != 0 && tick != _lastReaderTick;
+            _lastReaderTick = tick;
+            dwmStatus.Text = online ? "在线" : "离线（载荷未注入或已退出）";
+            dwmStatus.Foreground = online ? Brushes.ForestGreen : Brushes.IndianRed;
+        }
+
         Content = new ScrollViewer
         {
             VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             Content = panel
         };
+
+        RefreshDwmStatus();
 
         SyncPresetUi();
     }
