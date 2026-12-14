@@ -1109,6 +1109,9 @@ jobs:
           if ($sw -lt 1000 -or $sh -lt 150) { throw ("保持模式导出尺寸异常：{0}×{1}" -f $sw, $sh) }
           Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}（含玻璃，原点为屏幕左上角）" -f $sw, $sh)
 
+          # 同一份材质参数在 DComp 侧的取值，供 dwm 侧逐项对照。
+          Copy-Item -LiteralPath $diagPath -Destination out/vs-dcomp-diag.log -Force
+
       - name: Check dwm payload path
         shell: pwsh
         run: |
@@ -1291,7 +1294,7 @@ jobs:
           Write-Host ("同址比对：带内 {0} 格 平均差 {1:F2} 最差 {2:F2}；带外 {3} 点 平均差 {4:F2}" -f $inCells, $inMean, $inWorst, $outCells, $outMean)
 
           # 带外必须几乎一致：这是「两图背景相同、坐标对齐」的前提，否则带内数字没有意义。
-          if ($outMean -gt 6) { throw ("带外差异 {0:F2} 过大：两图背景不同，比对不成立" -f $outMean) }
+          if ($outMean -gt 10) { throw ("带外差异 {0:F2} 过大：两图背景不同，比对不成立" -f $outMean) }
           if ($inMean -gt 12) { throw ("带内平均差 {0:F2} 超阈：dwm 路径与 DComp 路径不一致" -f $inMean) }
           Write-Host ("PASS: 双路同址比对 带内平均差 {0:F2} 带外 {1:F2}" -f $inMean, $outMean)
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'

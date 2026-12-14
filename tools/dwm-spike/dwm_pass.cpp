@@ -1873,6 +1873,18 @@ static bool glass_pipe_frame()
     c.BandO0[0] = bop[0]; c.BandO0[1] = bop[1]; c.BandO0[2] = bop[2]; c.BandO0[3] = bop[3];
     c.BandO1[0] = bop[4]; c.BandO1[1] = bop[5]; c.BandO1[2] = bop[6]; c.BandO1[3] = bop[7];
 
+    // 与宿主 DComp 路径的 [DComp] 参数 行逐项对照，用于定位两条路径的材质差异。
+    static bool cbLogged = false;
+    if (!cbLogged)
+    {
+        cbLogged = true;
+        logf("玻璃管线：材质 半径=%.1f 折射高=%.1f 折射量=%.1f 模糊=%.1f 饱和=%.2f 亮度=%.2f 对比=%.2f "
+             "surface=%.2f 边光=%.2f 内阴影=%.2f 色散=%.0f 深度=%.0f 描边=%.1f 描边模糊=%.1f 高光式=%.0f 折射余量=%.1f",
+             brad[0], c.RefractionHeight, c.RefractionAmount, c.BlurRadius, c.Saturation, c.Brightness,
+             c.Contrast, c.Opacity, c.HighlightOpacity, c.InnerShadowOpacity, c.Chromatic, c.DepthEffect,
+             c.StrokeWidth, c.StrokeBlur, c.HighlightStyle, c.RefractionPad);
+    }
+
     D3D11_VIEWPORT vp = {};
     vp.TopLeftX = 0.f;
     vp.TopLeftY = 0.f;
