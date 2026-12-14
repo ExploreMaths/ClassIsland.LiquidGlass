@@ -779,6 +779,7 @@ jobs:
           $gpuName = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ';'
           Write-Host ("GPU 单帧均值 {0:F2}ms（适配器：{1}）" -f $gpuMean, $gpuName)
           if (-not $gpuName) { throw "读不到显示适配器" }
+          $dwmInject = @(Select-String -Path $logs.FullName -Pattern '\[DWM\] dwm.exe pid=')
           if ($dwmInject.Count -eq 0) { throw "没有 DWM 注入可行性探测记录" }
           $dwmInject | Select-Object -First 1 | ForEach-Object { Write-Host $_.Line }
           # DwmGetCompositionTimingInfo 在 Win11 上返回失败，属预期；这里只要求探测结果被记录，
