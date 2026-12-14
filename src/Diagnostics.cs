@@ -30,6 +30,16 @@ internal static class Diagnostics
         }
     }
 
+    /// <summary>日志目录；设置页的「传到手机」从这里取文件打包。</summary>
+    public static string? LogDirectory
+    {
+        get
+        {
+            Resolve();
+            return _path == null ? null : Path.GetDirectoryName(_path);
+        }
+    }
+
     public static void Log(string message)
     {
         if (!_enabled)

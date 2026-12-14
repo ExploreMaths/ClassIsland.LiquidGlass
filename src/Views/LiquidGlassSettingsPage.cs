@@ -176,6 +176,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "\uE74F",
             LogButton()));
 
+        panel.Children.Add(Row("把日志传到手机",
+            "在本机开一个只读网页并给出二维码，手机连同一网络扫码即可下载日志压缩包；" +
+            "不经过任何第三方服务器，关掉这个窗口服务立即停止。",
+            "\uE8C8",
+            ShareLogButton()));
+
         // ── 渲染路径 ────────────────────────────────────────────
 
         Content = new ScrollViewer
@@ -400,6 +406,152 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         };
         button.Click += (_, _) => OpenLog();
         return button;
+    }
+
+    /// <summary>「传到手机」按钮。</summary>
+    private static Button ShareLogButton()
+    {
+        var button = new Button
+        {
+            Content = "传到手机",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        button.Click += (_, _) => ShowLogShare(button);
+        return button;
+    }
+
+    /// <summary>
+    /// 弹出二维码窗口：本机起一个只读 HTTP 服务，手机扫码下载日志压缩包。
+    /// 服务与窗口同生命周期，窗口关掉就停。
+    /// </summary>
+    private static void ShowLogShare(Control anchor)
+    {
+        ClassIsland.LiquidGlass.Services.LogShare? share = null;
+        try
+        {
+            share = ClassIsland.LiquidGlass.Services.LogShare.Start();
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("启动日志分享失败：" + ex.Message);
+            ShowTip(anchor, "启动失败：" + ex.Message);
+            return;
+        }
+
+        Diagnostics.Log($"已开启日志分享：{share.Url}");
+
+        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(20) };
+        panel.Children.Add(new TextBlock
+        {
+            Text = "手机扫这个码",
+            FontSize = 18,
+            FontWeight = FontWeight.SemiBold
+        });
+        panel.Children.Add(new TextBlock
+        {
+            Text = "手机和这台电脑要连同一个网络（同一个 Wi-Fi，或电脑开热点让手机连）。",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.Gray
+        });
+
+        try
+        {
+            using var generator = new QRCoder.QRCodeGenerator();
+            using var data = generator.CreateQrCode(share.Url, QRCoder.QRCodeGenerator.ECCLevel.M);
+            var png = new QRCoder.PngByteQRCode(data).GetGraphic(10);
+            using var stream = new MemoryStream(png);
+            panel.Children.Add(new Image
+            {
+                Source = new Avalonia.Media.Imaging.Bitmap(stream),
+                Width = 260,
+                Height = 260,
+                Stretch = Stretch.Uniform
+            });
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("生成二维码失败：" + ex.Message);
+        }
+
+        var urlBox = new SelectableTextBlock
+        {
+            Text = share.Url,
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap
+        };
+        panel.Children.Add(urlBox);
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8
+        };
+        var copy = new Button { Content = "复制链接" };
+        copy.Click += async (_, _) =>
+        {
+            try
+            {
+                var top = TopLevel.GetTopLevel(anchor);
+                if (top?.Clipboard != null)
+                {
+                    await top.Clipboard.SetTextAsync(share!.Url);
+                }
+            }
+            catch
+            {
+                // 剪贴板被占用时忽略。
+            }
+        };
+        buttons.Children.Add(copy);
+        panel.Children.Add(buttons);
+
+        var window = new Window
+        {
+            Title = "把日志传到手机",
+            Content = panel,
+            Width = 340,
+            SizeToContent = SizeToContent.Height,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        window.Closed += (_, _) =>
+        {
+            share!.Dispose();
+            Diagnostics.Log("日志分享已停止");
+        };
+
+        var owner = TopLevel.GetTopLevel(anchor) as Window;
+        if (owner != null)
+        {
+            _ = window.ShowDialog(owner);
+        }
+        else
+        {
+            window.Show();
+        }
+    }
+
+    /// <summary>没有对话框可用时的兜底提示。</summary>
+    private static void ShowTip(Control anchor, string message)
+    {
+        try
+        {
+            var window = TopLevel.GetTopLevel(anchor) as Window;
+            if (window == null) return;
+            var tip = new Window
+            {
+                Title = "提示",
+                Content = new TextBlock { Text = message, Margin = new Thickness(20), TextWrapping = TextWrapping.Wrap },
+                Width = 320,
+                SizeToContent = SizeToContent.Height
+            };
+            _ = tip.ShowDialog(window);
+        }
+        catch
+        {
+            // 提示失败不影响主流程。
+        }
     }
 
     private static void OpenLog()
