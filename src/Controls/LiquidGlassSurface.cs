@@ -62,6 +62,15 @@ public sealed class LiquidGlassSurface : Control
     private ItemsControl? _itemsControl;
     private DispatcherTimer? _timer;
 
+    /// <summary>是否成功提交过窗口屏幕矩形；用于在取不到矩形时只记一次原因。</summary>
+    private bool _dwmWinRectOk;
+
+    /// <summary>几何明细已打印的帧数上限（见 MeasureRects）。</summary>
+    private int _geomDumpCount;
+
+    /// <summary>"候选行全被透明度滤掉"的累计拍数，用于低频诊断。</summary>
+    private int _geomEmptyTicks;
+
     private List<GlassRect> _rects = new();
     private PanelRect _panel;
 
@@ -483,6 +492,13 @@ public sealed class LiquidGlassSurface : Control
             {
                 _dwmWriter.Update(rects.ToArray(), (int)Math.Round(winPx.X), (int)Math.Round(winPx.Y),
                     _windowPixelScale > 0.05f ? _windowPixelScale : 1.0, _settings, GetGlassHwnd);
+                _dwmWinRectOk = true;
+            }
+
+            else if (!_dwmWinRectOk)
+            {
+                // 取不到窗口屏幕矩形时参数一帧都不会写出，载荷只能按默认布置画，必须显式记录。
+                Diagnostics.Log("[DWM] 取窗口屏幕矩形失败，参数未写出");
             }
 
             WatchDwmPayload();
@@ -588,7 +604,13 @@ public sealed class LiquidGlassSurface : Control
 
         var radius = ReadAppSetting<double>("RadiusX", 8);
 
-        var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1";
+        // 明细只打前若干帧，否则每帧一次会把诊断日志刷到上万行，"首帧参数"之类又会被淹掉。
+        var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1" && _geomDumpCount < 40;
+        if (dumpGeom)
+        {
+            _geomDumpCount++;
+        }
+
         if (dumpGeom)
         {
             // 行数为 0 有两种来源：行源控件本身没找到/不可见，或容器全被开关注销。
@@ -706,6 +728,15 @@ public sealed class LiquidGlassSurface : Control
         var visible = list.FindAll(r => r.Opacity > 0.0);
         if (visible.Count == 0)
         {
+            // 行源可见、边框也在，却一行都没留下：只可能是整行的透明度被算成 0
+            // （宿主把主窗口整体淡出时，沿祖先链累乘会得到 0）。低频记录候选值便于定位。
+            _geomEmptyTicks++;
+            if (_geomEmptyTicks % 25 == 0)
+            {
+                var alphas = string.Join(",", list.Select(r => r.Opacity.ToString("F2")));
+                Diagnostics.Log($"[GEOM] 无有效行：候选={list.Count} 透明度=[{alphas}]");
+            }
+
             return new List<GlassRect>();
         }
 
