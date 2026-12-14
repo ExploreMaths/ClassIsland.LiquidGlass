@@ -1333,6 +1333,15 @@ jobs:
           Write-Host ("PASS: 双路同址比对 带内平均差 {0:F2} 带外 {1:F2}" -f $inMean, $outMean)
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
+      - name: Collect dwm frames
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($n in 'dwm-glass.bmp', 'dwm-src.bmp') {
+            $p = Join-Path $env:TEMP $n
+            if (Test-Path $p) { Copy-Item -LiteralPath $p -Destination out -Force }
+          }
+
       - name: Upload artifacts (staged in out/)
         if: always()
         uses: actions/upload-artifact@v4
@@ -1675,3 +1684,4 @@ jobs:
             out/dwm-hook-hit.log
             out/dwm-pass.log
             out/dwm-glass.bmp
+            out/dwm-src.bmp
