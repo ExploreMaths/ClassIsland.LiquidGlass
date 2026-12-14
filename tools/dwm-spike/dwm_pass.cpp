@@ -785,6 +785,7 @@ static bool apply_glass_demo()
     ud.ArraySize = 1;
     ud.SampleDesc.Count = 1;
     ud.SampleDesc.Quality = 0;
+    ud.MiscFlags = 0;
 
     ID3D11Texture2D* upload = nullptr;
     hr = g_dev->CreateTexture2D(&ud, nullptr, &upload);
