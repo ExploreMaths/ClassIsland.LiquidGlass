@@ -666,7 +666,10 @@ jobs:
             for ($i = 0; $i -lt $n; $i++) {
               $g2.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
               # 只存岛带（ISO 取景），否则 640 张整屏 JPEG 有 600MB，产物下载不动
-              $crop = $bmp.Clone((New-Object System.Drawing.Rectangle 0, 0, $b.Width, [Math]::Min(240, $b.Height)), $bmp.PixelFormat)
+              $cw = [int]$b.Width
+              $ch = [int][Math]::Min(240, [int]$b.Height)
+              $cropRect = New-Object System.Drawing.Rectangle(0, 0, $cw, $ch)
+              $crop = $bmp.Clone($cropRect, $bmp.PixelFormat)
               $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
               $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
               $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 88
