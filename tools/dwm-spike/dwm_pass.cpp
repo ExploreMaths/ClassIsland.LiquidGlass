@@ -1861,6 +1861,38 @@ static bool glass_pipe_frame()
     }
 
     g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+
+    // 一次性导出「画玻璃之前」的整帧，用来判断偏白是采样源本身带的，还是着色器叠出来的。
+    static bool srcDumped = false;
+    if (!srcDumped)
+    {
+        srcDumped = true;
+        D3D11_TEXTURE2D_DESC stg = g_rtDesc;
+        stg.Usage = D3D11_USAGE_STAGING;
+        stg.BindFlags = 0;
+        stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stg.MipLevels = 1;
+        stg.ArraySize = 1;
+        stg.SampleDesc.Count = 1;
+        stg.SampleDesc.Quality = 0;
+        stg.MiscFlags = 0;
+        ID3D11Texture2D* stage = nullptr;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&stg, nullptr, &stage)) && stage)
+        {
+            g_ctx->CopyResource(stage, g_pipe.source.tex);
+            g_ctx->Flush();
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m)))
+            {
+                const bool ok = write_bmp32("C:\\Windows\\Temp\\dwm-src.bmp",
+                                            (const unsigned char*)m.pData, (int)W, (int)H, (int)m.RowPitch);
+                g_ctx->Unmap(stage, 0);
+                logf("玻璃管线：已导出采样源 bmp=%d", (int)ok);
+            }
+            stage->Release();
+        }
+    }
+
     if (g_pipe.clean)
     {
         g_ctx->CopyResource(g_pipe.clean, g_rtTex);

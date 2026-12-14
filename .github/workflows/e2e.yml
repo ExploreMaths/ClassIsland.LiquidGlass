@@ -1637,6 +1637,7 @@ jobs:
             throw '回读像素不是测试色带颜色，写入未落到合成画面'
           }
           Copy-Item -LiteralPath 'C:\Windows\Temp\dwm-glass.bmp' -Destination out -Force -ErrorAction SilentlyContinue
+          Copy-Item -LiteralPath 'C:\Windows\Temp\dwm-src.bmp' -Destination out -Force -ErrorAction SilentlyContinue
           if (-not ($text -match '玻璃管线：第 1 帧' -or $text -match '玻璃 GPU：三趟完成' -or $text -match '玻璃演示：已写回合成目标')) {
             throw '没有在合成目标上完成玻璃绘制'
           }
