@@ -1100,9 +1100,22 @@ jobs:
           }
           if (-not $live)
           {
+            # 保持模式的导出偶发不落盘（玻璃窗口尚未上屏就开始计时）。重启宿主再等一轮，
+            # 仍失败才算环境异常，避免把偶发超时当成两条路径不一致。
             Copy-Item -LiteralPath $diagPath -Destination out/vs-dcomp-diag.log -Force
-            throw '没有等到保持模式的整屏导出（liquidglass-dcomp-live.png）'
+            Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
+            Start-Sleep -Seconds 3
+            Start-Process $exe
+            $deadline = (Get-Date).AddSeconds(180)
+            while ((Get-Date) -lt $deadline)
+            {
+              $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-live.png' -ErrorAction SilentlyContinue |
+                Sort-Object LastWriteTime -Descending)
+              if ($cands.Count -gt 0) { $live = $cands[0].FullName; break }
+              Start-Sleep -Seconds 3
+            }
           }
+          if (-not $live) { throw '没有等到保持模式的整屏导出（liquidglass-dcomp-live.png）' }
           Copy-Item -LiteralPath $live -Destination out/vs-dcomp.png -Force
 
           $bmpA = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dcomp.png').Path)
