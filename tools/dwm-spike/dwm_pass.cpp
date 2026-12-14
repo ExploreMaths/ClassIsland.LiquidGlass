@@ -2084,10 +2084,12 @@ extern "C" void DwmPassTick(void* self)
     if (frame == 1)
     {
         // 必须在写色带之前备份，否则备份里也带上了色带，还原就成为空操作。
+        // CopyResource 返回 void，不参与 HRESULT 判定；只要纹理齐备就算备份成立。
         bool bandBacked = false;
         if (glass_pipe_ensure() && g_pipe.source.tex)
         {
-            bandBacked = SUCCEEDED(g_ctx->CopyResource(g_pipe.source.tex, g_rtTex));
+            g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+            bandBacked = true;
         }
 
         D3D11_BOX src = {};
