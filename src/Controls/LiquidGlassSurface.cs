@@ -447,13 +447,19 @@ public sealed class LiquidGlassSurface : Control
 
         // 自适应预设的模糊与饱和度均来源于亮度。DComp 路径没有旧抓屏管线，
         // 必须主动将亮度送入 StepAdaptive*，否则 _dynBlur 始终保持初值。
-        _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
-        SyncNotificationForeground();
-        StepForegroundFreeze();
-        if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
+        // 合成器路径（dwm）不创建回退窗口，这里必须整体跳过：
+        // 直接访问 _backdrop 会每拍抛 NullReferenceException，而 tick 的异常被吞掉，
+        // 表现为「行数为 0、参数一帧都不写」，且宿主日志里只有一行笼统的空引用。
+        if (_backdrop != null)
         {
-            StepAdaptiveForeground(dt);
-            StepAdaptiveBackground(dt);
+            _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+            SyncNotificationForeground();
+            StepForegroundFreeze();
+            if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
+            {
+                StepAdaptiveForeground(dt);
+                StepAdaptiveBackground(dt);
+            }
         }
 
         // 弹簧与预设无关：五个预设共用同一实现，仅在长度（X）方向跟随。
@@ -512,6 +518,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var ver = ForwardToBackdrop(rects);
+
         if (ver > 0)
         {
             _submittedParamVersion = ver;
