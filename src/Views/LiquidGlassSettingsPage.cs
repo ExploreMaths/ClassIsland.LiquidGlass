@@ -180,8 +180,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
         var injectRow = Row("注入合成器载荷",
-            "把插件 dwm 子目录里的载荷注入 dwm.exe。点击后会请求一次 UAC 授权，" +
-            "注入过程与失败原因写入 %TEMP%\\dwm-spike.log。",
+            "把插件 dwm 子目录里的载荷注入 dwm.exe，点击后会请求一次 UAC 授权。" +
+            "载荷按符号配置定位挂钩点，缺少配置时日志会写「读不到 PreRender 的 RVA」；" +
+            "若 dwm 受 PPL 保护，打开进程会被拒绝（err=5）。过程见 %TEMP%\\dwm-spike.log。",
             "\uE105", InjectPayloadButton());
         injectRow.IsVisible = _settings.DwmComposite;
         panel.Children.Add(injectRow);
