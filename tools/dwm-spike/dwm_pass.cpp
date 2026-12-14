@@ -1796,6 +1796,17 @@ static bool glass_pipe_frame()
     }
     if (used == 0) return false;
 
+    static bool bandsLogged = false;
+    if (!bandsLogged)
+    {
+        bandsLogged = true;
+        for (UINT i = 0; i < used; i++)
+        {
+            logf("玻璃管线：条带 %u = %ld,%ld %ldx%ld 半径=%.0f 透明度=%.2f",
+                 i, bx[i], by[i], bw[i], bh[i], brad[i], bop[i]);
+        }
+    }
+
     const LONG cw = maxX - minX, ch = maxY - minY;
 
     g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
@@ -1916,52 +1927,51 @@ static bool glass_pipe_frame()
     blurPass(&g_pipe.down, &g_pipe.mid, stepX, 0.f);
     blurPass(&g_pipe.mid, &g_pipe.bg, 0.f, stepY);
 
-    // 第四趟：在并集矩形内合成全部条带。
-    GlassCb cbComp = c;
-    cbComp.BX = (float)cw;
-    cbComp.BY = (float)ch;
-    cbComp.OX = (float)minX;
-    cbComp.OY = (float)minY;
-    cbComp.TX = (float)W;
-    cbComp.TY = (float)H;
-    cbComp.FullRes = 1.f;
-    cbComp.ApplyColor = 0.f;
-    cbComp.BandCount = (float)used;
+    // 第四趟：逐条带各自合成。并集画布会把两行之间的空隙也一并铺上玻璃，
+    // 与插件 DComp 路径「一行一块」的行为不一致；这里把每个条带各自当作画布，
+    // 模糊结果（bg）已整屏算好，可被所有条带复用，成本不随条带数增长。
     for (UINT i = 0; i < used; i++)
     {
-        float* band = (i == 0) ? cbComp.Band0 : (i == 1) ? cbComp.Band1 : (i == 2) ? cbComp.Band2 :
-                      (i == 3) ? cbComp.Band3 : (i == 4) ? cbComp.Band4 : (i == 5) ? cbComp.Band5 :
-                      (i == 6) ? cbComp.Band6 : cbComp.Band7;
-        band[0] = (float)(bx[i] - minX);
-        band[1] = (float)(by[i] - minY);
-        band[2] = (float)bw[i];
-        band[3] = (float)bh[i];
+        GlassCb cbComp = c;
+        cbComp.BX = (float)bw[i];
+        cbComp.BY = (float)bh[i];
+        cbComp.OX = (float)bx[i];
+        cbComp.OY = (float)by[i];
+        cbComp.TX = (float)W;
+        cbComp.TY = (float)H;
+        cbComp.FullRes = 1.f;
+        cbComp.ApplyColor = 0.f;
+        cbComp.BandCount = 1.f;
+        cbComp.Band0[0] = 0.f;
+        cbComp.Band0[1] = 0.f;
+        cbComp.Band0[2] = (float)bw[i];
+        cbComp.Band0[3] = (float)bh[i];
+        cbComp.BR0 = brad[i];
+        cbComp.BandO0[0] = bop[i];
+        upload(cbComp);
+
+        D3D11_VIEWPORT vpBand = {};
+        vpBand.TopLeftX = (float)bx[i];
+        vpBand.TopLeftY = (float)by[i];
+        vpBand.Width = (float)bw[i];
+        vpBand.Height = (float)bh[i];
+        vpBand.MinDepth = 0.f;
+        vpBand.MaxDepth = 1.f;
+        D3D11_RECT scBand = {};
+        scBand.left = bx[i];
+        scBand.top = by[i];
+        scBand.right = bx[i] + bw[i];
+        scBand.bottom = by[i] + bh[i];
+
+        ID3D11RenderTargetView* rtFrame[1] = {g_pipe.frameRtv};
+        g_ctx->OMSetRenderTargets(1, rtFrame, nullptr);
+        g_ctx->RSSetViewports(1, &vpBand);
+        g_ctx->RSSetScissorRects(1, &scBand);
+        ID3D11ShaderResourceView* srvs[3] = {g_pipe.bg.srv, g_pipe.zero.srv, g_pipe.zero.srv};
+        g_ctx->PSSetShaderResources(0, 3, srvs);
+        g_ctx->PSSetShader(g_pipe.psComp, nullptr, 0);
+        bindCommon();
     }
-    cbComp.BR0 = brad[0]; cbComp.BR1 = brad[1]; cbComp.BR2 = brad[2]; cbComp.BR3 = brad[3];
-    cbComp.BR4 = brad[4]; cbComp.BR5 = brad[5]; cbComp.BR6 = brad[6]; cbComp.BR7 = brad[7];
-    upload(cbComp);
-
-    D3D11_VIEWPORT vpBand = {};
-    vpBand.TopLeftX = (float)minX;
-    vpBand.TopLeftY = (float)minY;
-    vpBand.Width = (float)cw;
-    vpBand.Height = (float)ch;
-    vpBand.MinDepth = 0.f;
-    vpBand.MaxDepth = 1.f;
-    D3D11_RECT scBand = {};
-    scBand.left = minX;
-    scBand.top = minY;
-    scBand.right = maxX;
-    scBand.bottom = maxY;
-
-    ID3D11RenderTargetView* rtFrame[1] = {g_pipe.frameRtv};
-    g_ctx->OMSetRenderTargets(1, rtFrame, nullptr);
-    g_ctx->RSSetViewports(1, &vpBand);
-    g_ctx->RSSetScissorRects(1, &scBand);
-    ID3D11ShaderResourceView* srvs[3] = {g_pipe.bg.srv, g_pipe.zero.srv, g_pipe.zero.srv};
-    g_ctx->PSSetShaderResources(0, 3, srvs);
-    g_ctx->PSSetShader(g_pipe.psComp, nullptr, 0);
-    bindCommon();
 
     // 被更高层窗口遮住的部分必须保持原样：从备份纹理把这些矩形整块贴回。
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
