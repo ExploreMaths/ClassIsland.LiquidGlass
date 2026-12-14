@@ -85,7 +85,9 @@ internal sealed class DwmParamsWriter : IDisposable
                 return false;
             }
 
-            Diagnostics.Log("[DWM] 参数块已建立，等待合成器载荷读取；结构 " + size + " 字节");
+            uint sessionId = 0;
+            ProcessIdToSessionId((uint)Environment.ProcessId, out sessionId);
+            Diagnostics.Log("[DWM] 参数块已建立，等待合成器载荷读取；结构 " + size + " 字节，宿主会话 " + sessionId);
             return true;
         }
         catch (Exception ex)
@@ -273,6 +275,9 @@ internal sealed class DwmParamsWriter : IDisposable
     {
         public int Left, Top, Right, Bottom;
     }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool ProcessIdToSessionId(uint processId, out uint sessionId);
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr CreateFileMappingW(IntPtr hFile, IntPtr attributes, uint protect,

@@ -1467,7 +1467,9 @@ static bool glass_read_params()
             if (!loggedOpenFail)
             {
                 loggedOpenFail = true;
-                logf("玻璃管线：打开参数块失败 err=%lu", (unsigned long)GetLastError());
+                DWORD sid = 0;
+                ProcessIdToSessionId(GetCurrentProcessId(), &sid);
+                logf("玻璃管线：打开参数块失败 err=%lu 会话=%lu", (unsigned long)GetLastError(), (unsigned long)sid);
             }
             return false;
         }

@@ -1069,9 +1069,15 @@ jobs:
           Start-Process $exe
           Start-Sleep -Seconds 12
 
-          $diag = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'ClassIsland') -Filter 'liquidglass-diag-*.log' |
-            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          # 宿主可能跑在 portable 模式下把日志写进 ci\data，别死盯 %LOCALAPPDATA%。
+          $diagCandidates = @(Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending)
+          foreach ($c in $diagCandidates) {
+            Write-Host ("候选诊断日志：{0}（{1}，{2} 字节）" -f $c.FullName, $c.LastWriteTime.ToString('HH:mm:ss'), $c.Length)
+          }
+          $diag = $diagCandidates | Select-Object -First 1
           if (-not $diag) { throw '没有宿主诊断日志' }
+          Copy-Item -LiteralPath $diag.FullName -Destination out/dwm-host-diag.log -Force
           $text = Get-Content $diag.FullName -Raw -Encoding UTF8
           if ($text -notmatch '\[DWM\] 宿主侧接管') { throw '宿主没有切到合成器路径' }
           if ($text -notmatch '\[DWM\] 参数块已建立') { throw '宿主没有建立参数块' }
