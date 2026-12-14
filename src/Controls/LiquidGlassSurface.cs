@@ -466,7 +466,7 @@ public sealed class LiquidGlassSurface : Control
 
         _rects = rects;
 
-        if (_dwmWriter != null)
+        if (_dwmWriter != null && _backdrop == null)
         {
             // 合成器路径：坐标系取窗口的屏幕矩形（物理像素），行矩形为窗口内 DIP，按缩放换算。
             if (TryGetScreenRect(out var winPx))
@@ -475,6 +475,7 @@ public sealed class LiquidGlassSurface : Control
                     _windowPixelScale > 0.05f ? _windowPixelScale : 1.0, _settings, GetGlassHwnd);
             }
 
+            WatchDwmPayload();
             return;
         }
 
@@ -1747,6 +1748,15 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>dwm 合成器内部的绘制通道：开启实验开关后由它接管，宿主不再自绘玻璃。</summary>
     private DwmParamsWriter? _dwmWriter;
 
+    /// <summary>心跳监视的帧计数，用于把每秒一次的心跳读取摊到每帧上。</summary>
+    private int _dwmWatchFrame;
+
+    /// <summary>上一次读到的心跳值，用于判断载荷是否还在推进。</summary>
+    private uint _dwmLastTick;
+
+    /// <summary>连续多少秒没读到心跳递增值；到阈值即判定载荷掉线。</summary>
+    private int _dwmMissCount;
+
     /// <summary>最近一次 DComp 启动失败的原因；设置页将显示该信息，避免误认为正在运行 2.0。</summary>
     public static string? LastCompositionError { get; private set; }
 
@@ -1811,6 +1821,22 @@ public sealed class LiquidGlassSurface : Control
                 Diagnostics.Log("[DWM] 参数块初始化异常：" + ex.GetType().Name + " " + ex.Message);
             }
 
+            _dwmLastTick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
+            _dwmMissCount = 0;
+            _dwmWatchFrame = 0;
+            return;
+        }
+
+        StartBackdrop();
+    }
+
+    /// <summary>
+    /// 创建 DirectComposition 玻璃窗口。dwm 载荷掉线时也复用它回退，因此允许后续再次调用。
+    /// </summary>
+    private void StartBackdrop()
+    {
+        if (_backdrop != null)
+        {
             return;
         }
 
@@ -1853,10 +1879,36 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 将当前玻璃矩形与材质参数提交至 DComp 窗口。坐标为物理像素，
-    /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds）；
-    /// 不可使用 PointToScreen，其缩放链在岛屿窗口上不正确。
+    /// 载荷心跳监视。载荷寄居在 dwm 进程内，dwm 重启、注入失败或载荷自行退出时都会静默消失；
+    /// 若不回退，整行玻璃会变成空洞。连续三秒读不到递增值就切回插件自绘。
     /// </summary>
+    private void WatchDwmPayload()
+    {
+        if (++_dwmWatchFrame < 60)
+        {
+            return;
+        }
+
+        _dwmWatchFrame = 0;
+
+        var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
+        if (tick != 0 && tick != _dwmLastTick)
+        {
+            _dwmLastTick = tick;
+            _dwmMissCount = 0;
+            return;
+        }
+
+        if (++_dwmMissCount < 3)
+        {
+            return;
+        }
+
+        _dwmMissCount = 0;
+        Diagnostics.Log("[DWM] 载荷心跳停止，回退到插件自绘玻璃");
+        StartBackdrop();
+    }
+
     /// <summary>玻璃窗口句柄，遮挡判定需要从它沿 Z 序向上枚举。</summary>
     private IntPtr GetGlassHwnd()
     {
@@ -1870,6 +1922,11 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
+    /// <summary>
+    /// 将当前玻璃矩形与材质参数提交至 DComp 窗口。坐标为物理像素，
+    /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds）；
+    /// 不可使用 PointToScreen，其缩放链在岛屿窗口上不正确。
+    /// </summary>
     private int ForwardToBackdrop(List<GlassRect> rects)
     {
         try

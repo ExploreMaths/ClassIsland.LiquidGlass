@@ -188,7 +188,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         panel.Children.Add(ToggleRow("由 dwm 合成器绘制（实验）",
             "开启后不再由插件自己合成玻璃，改为把行矩形与材质参数交给注入 dwm.exe 的载荷，" +
-            "在窗口合成阶段直接画进画面。需要先以管理员权限注入载荷；载荷未运行时玻璃会整块消失。",
+            "在窗口合成阶段直接画进画面。需要先注入载荷；载荷连续三秒没有心跳时自动回退到插件自绘。",
             "\uEC34",
             v =>
             {
