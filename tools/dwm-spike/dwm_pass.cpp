@@ -13,7 +13,7 @@
  */
 
 #include <windows.h>
-#include <d3d11.h>
+#include <d3d11_4.h>
 #include <cstdio>
 #include <cstdarg>
 #include <cstdint>
@@ -277,9 +277,19 @@ static void* find_object(HMODULE wantMod, uintptr_t wantRva, const char* label)
 
 /// 由上下文跳板在 dwm 每次调用绘制类方法时进入：rcx 就是真实的 ID3D11DeviceContext。
 /// 这里只做首次记录，不做任何跨线程操作。
+static volatile LONG g_ctxHits[64] = {};
+
 extern "C" void DwmCtxTick(void* self, int slot)
 {
-    if (!self || g_ctx) return;
+    if (!self || slot < 0 || slot >= 64) return;
+
+    const LONG n = InterlockedIncrement(&g_ctxHits[slot]);
+    if (n == 1)
+    {
+        logf("槽位 %d 首次命中（this=%p）", slot, self);
+    }
+
+    if (g_ctx) return;
     g_ctx = (ID3D11DeviceContext*)self;
     InterlockedExchange(&g_ready, 1);
     logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu）",
@@ -287,10 +297,19 @@ extern "C" void DwmCtxTick(void* self, int slot)
 }
 
 /// 把设备上下文虚表里的若干槽位改指向捕获跳板：虚表是只读页，先临时放开写权限。
+static void* g_patchedVts[8] = {};
+static int g_patchedCount = 0;
+
 static void patch_context_slots(ID3D11DeviceContext* ctx)
 {
     if (!ctx) return;
     void** vt = *(void***)ctx;
+    // 同一虚表只改写一次：dwm 可能用 Context1..4，各自虚表不同，底槽位语义相同。
+    for (int i = 0; i < g_patchedCount; i++)
+    {
+        if (g_patchedVts[i] == (void*)vt) return;
+    }
+    if (g_patchedCount < 8) g_patchedVts[g_patchedCount++] = (void*)vt;
 
     struct { int slot; void* thunk; void** orig; } items[] = {
         { 12, (void*)&DwmCtxThunk12, &g_ctxOrig12 },
@@ -601,8 +620,32 @@ static DWORD WINAPI boot(LPVOID)
         logf("探针上下文 hr=0x%08lX ctx=%p", (unsigned long)hr, (void*)probeCtx);
         if (probeCtx)
         {
+            // dwm 用的通常是 Context1..4，扩展接口虚表与基础接口不同，
+            // 必须把每一层都改写，否则绘制调用不会经过捕获跳板。
             patch_context_slots(probeCtx);
-            // 设备与上下文保留不释放：虚表改写要一直有效。
+
+            ID3D11DeviceContext1* c1 = nullptr;
+            ID3D11DeviceContext2* c2 = nullptr;
+            ID3D11DeviceContext3* c3 = nullptr;
+            ID3D11DeviceContext4* c4 = nullptr;
+            if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void**)&c1)) && c1)
+            {
+                patch_context_slots((ID3D11DeviceContext*)c1);
+            }
+            if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext2), (void**)&c2)) && c2)
+            {
+                patch_context_slots((ID3D11DeviceContext*)c2);
+            }
+            if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext3), (void**)&c3)) && c3)
+            {
+                patch_context_slots((ID3D11DeviceContext*)c3);
+            }
+            if (SUCCEEDED(probeCtx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void**)&c4)) && c4)
+            {
+                patch_context_slots((ID3D11DeviceContext*)c4);
+            }
+
+            logf("已改写虚表 %d 张", g_patchedCount);
         }
     }
 
