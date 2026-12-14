@@ -10,6 +10,8 @@ EXTERN g_ctxOrig12:QWORD
 EXTERN g_ctxOrig13:QWORD
 EXTERN g_ctxOrig33:QWORD
 EXTERN g_ctxOrig34:QWORD
+EXTERN g_slotArg0:QWORD
+EXTERN g_slotArg1:QWORD
 
 .code
 DwmPassThunk PROC
@@ -56,6 +58,8 @@ DwmCtxSaveAndCall MACRO slotId
     push    r10
     push    r11
     sub     rsp, 30h
+    mov     qword ptr [g_slotArg0], rdx
+    mov     qword ptr [g_slotArg1], r8
     mov     edx, slotId
     call    DwmCtxTick
     add     rsp, 30h

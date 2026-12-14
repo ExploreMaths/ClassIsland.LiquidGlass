@@ -43,6 +43,9 @@ static HMODULE g_refDevMod = nullptr;
 static uintptr_t g_refDevRva = 0;
 
 static ID3D11DeviceContext* g_ctx = nullptr;
+
+/// 跳板在进入绘制类方法时备份的原始 rdx/r8：OMSetRenderTargets 系列的视图数量与视图数组指针。
+extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; }
 static ID3D11Device* g_dev = nullptr;
 // 载荷在本进程内就能直接以 ID3D11Device 的接口方法调用找到的对象，
 // 因此不需要按槽位跨进程调用：候选设备逐个取立即上下文，谁的渲染目标可用就用谁。
@@ -289,11 +292,30 @@ extern "C" void DwmCtxTick(void* self, int slot)
         logf("槽位 %d 首次命中（this=%p）", slot, self);
     }
 
-    if (g_ctx) return;
-    g_ctx = (ID3D11DeviceContext*)self;
-    InterlockedExchange(&g_ready, 1);
-    logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu）",
-         self, slot, (unsigned long)GetCurrentThreadId());
+    const ULONG_PTR numViews = g_slotArg0;
+    const ULONG_PTR viewArray = g_slotArg1;
+
+    if (!g_ctx)
+    {
+        g_ctx = (ID3D11DeviceContext*)self;
+        InterlockedExchange(&g_ready, 1);
+        logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu，视图数 %llu）",
+             self, slot, (unsigned long)GetCurrentThreadId(), (unsigned long long)numViews);
+    }
+
+    // 绑定渲染目标的那一刻参数里就有视图数组，直接取用，比事后再问上下文更可靠。
+    if (g_rtTex || !viewArray || numViews < 1) return;
+    if (slot != 33 && slot != 34) return;
+
+    ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)viewArray;
+    if (!rtv) return;
+
+    rtv->AddRef();
+    if (!prepare(rtv))
+    {
+        logf("用绑定参数准备渲染目标失败");
+        if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+    }
 }
 
 /// 把设备上下文虚表里的若干槽位改指向捕获跳板：虚表是只读页，先临时放开写权限。
@@ -335,21 +357,25 @@ static void hook_context_slots(ID3D11DeviceContext* ctx)
 
 /// 只能在 dwm 的合成线程上调用：立即上下文不是线程安全的，
 /// 从工作线程访问会与 dwm 自身的绘制并发，可能直接崩掉桌面。
-static bool prepare()
+static bool prepare(ID3D11RenderTargetView* bound)
 {
     if (!g_ctx) return false;
 
-    ID3D11RenderTargetView* rtv = nullptr;
-    g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
+    ID3D11RenderTargetView* rtv = bound;
+    const bool owned = bound != nullptr;
     if (!rtv)
     {
-        logf("当前上下文没有绑定渲染目标");
-        return false;
+        g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
+        if (!rtv)
+        {
+            logf("当前上下文没有绑定渲染目标");
+            return false;
+        }
     }
 
     ID3D11Resource* res = nullptr;
     rtv->GetResource(&res);
-    rtv->Release();
+    if (owned) rtv->Release();
     if (!res)
     {
         logf("渲染目标取不到底层资源");
@@ -491,7 +517,7 @@ extern "C" void DwmPassTick(void* self)
 
     if (!g_rtTex)
     {
-        if (!prepare())
+        if (!prepare(nullptr))
         {
             // 当前上下文没有绑定渲染目标：多半是捕获到的不是合成所用的那一个，
             // 清空后等跳板再从后续调用里捕获。
