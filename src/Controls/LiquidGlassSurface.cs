@@ -260,6 +260,8 @@ public sealed class LiquidGlassSurface : Control
             Current = null;
         }
         _backdrop?.Dispose();
+        _dwmWriter?.Dispose();
+        _dwmWriter = null;
         _backdrop = null;
         _backdropTried = false;
         _timer?.Stop();
@@ -392,13 +394,13 @@ public sealed class LiquidGlassSurface : Control
 
         // 2.0 仅有 DirectComposition 一条渲染路径：无 backdrop 时不绘制玻璃，
         // 失败原因记录于 LastCompositionError，并在设置页显示。
-        if (_backdrop == null)
+        if (_backdrop == null && _dwmWriter == null)
         {
             SetTickInterval(false, idle: true);
             return;
         }
 
-        if (_backdrop.HasStopped)
+        if (_backdrop != null && _backdrop.HasStopped)
         {
             Diagnostics.Log("[DComp] 帧循环已停（捕获排除未生效等），本次运行不再绘制玻璃");
             _backdrop.Dispose();
@@ -463,6 +465,19 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _rects = rects;
+
+        if (_dwmWriter != null)
+        {
+            // 合成器路径：坐标系取窗口的屏幕矩形（物理像素），行矩形为窗口内 DIP，按缩放换算。
+            if (TryGetScreenRect(out var winPx))
+            {
+                _dwmWriter.Update(rects.ToArray(), (int)Math.Round(winPx.X), (int)Math.Round(winPx.Y),
+                    _windowPixelScale > 0.05f ? _windowPixelScale : 1.0, _settings, GetGlassHwnd);
+            }
+
+            return;
+        }
+
         var ver = ForwardToBackdrop(rects);
         if (ver > 0)
         {
@@ -1729,6 +1744,9 @@ public sealed class LiquidGlassSurface : Control
     private BackdropWindow? _backdrop;
     private bool _backdropTried;
 
+    /// <summary>dwm 合成器内部的绘制通道：开启实验开关后由它接管，宿主不再自绘玻璃。</summary>
+    private DwmParamsWriter? _dwmWriter;
+
     /// <summary>最近一次 DComp 启动失败的原因；设置页将显示该信息，避免误认为正在运行 2.0。</summary>
     public static string? LastCompositionError { get; private set; }
 
@@ -1767,6 +1785,35 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _backdropTried = true;
+
+        // 实验路径：把几何与材质交给合成器载荷，宿主自身不再创建 DirectComposition 视觉。
+        if (_settings.DwmComposite)
+        {
+            try
+            {
+                _dwmWriter = new DwmParamsWriter();
+                if (_dwmWriter.Start())
+                {
+                    LastCompositionError = null;
+                    Diagnostics.Log("[DWM] 宿主侧接管：玻璃交由 dwm 合成器载荷绘制");
+                }
+                else
+                {
+                    _dwmWriter.Dispose();
+                    _dwmWriter = null;
+                    LastCompositionError = "dwm 参数块创建失败";
+                }
+            }
+            catch (Exception ex)
+            {
+                _dwmWriter = null;
+                LastCompositionError = ex.GetType().Name + " " + ex.Message;
+                Diagnostics.Log("[DWM] 参数块初始化异常：" + ex.GetType().Name + " " + ex.Message);
+            }
+
+            return;
+        }
+
         try
         {
             var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
@@ -1810,6 +1857,19 @@ public sealed class LiquidGlassSurface : Control
     /// 换算方法与 TryBeginCapture 完全一致（TranslatePoint × GetWindowRect/Bounds）；
     /// 不可使用 PointToScreen，其缩放链在岛屿窗口上不正确。
     /// </summary>
+    /// <summary>玻璃窗口句柄，遮挡判定需要从它沿 Z 序向上枚举。</summary>
+    private IntPtr GetGlassHwnd()
+    {
+        try
+        {
+            return TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+        }
+        catch
+        {
+            return IntPtr.Zero;
+        }
+    }
+
     private int ForwardToBackdrop(List<GlassRect> rects)
     {
         try
