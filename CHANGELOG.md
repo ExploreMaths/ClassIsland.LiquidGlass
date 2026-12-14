@@ -1,5 +1,15 @@
 # 更新日志
 
+## 2.1.33
+
+改的是说明页，不是渲染。
+
+### 说明页
+
+- 插件在 ClassIsland 里的「说明」标签改用纯文本页 `page.md`，不再让宿主渲染 `README.md`。
+- 原因：宿主用 MarkdownScrollViewer + ColorTextBlock 渲染说明，打开即崩在 Avalonia 的文本拆分上（`Cannot split: requested length 3 consumes entire run`）；插件无法更换宿主的渲染方式，只能换掉交给它的内容形态。
+- `README.md` 仍然保留，GitHub 上照旧能看图文版；完整说明在 `page.md` 末尾给出仓库地址。
+
 ## 2.1.32
 
 只做一件事：把实验性的 DWM 合成器路径从正式版里彻底摘掉。
