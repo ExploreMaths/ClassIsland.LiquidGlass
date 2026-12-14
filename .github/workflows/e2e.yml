@@ -1132,8 +1132,12 @@ jobs:
           Write-Host ("载荷帧记录：{0}" -f $bandLine)
 
           # 心跳掉线会触发回退，那说明载荷没真正跑起来，冒烟即失败。
+          # 注入前载荷尚未上线，宿主必然先回退一次自绘（玻璃照旧显示，属设计内行为），
+          # 因此只看最后一条心跳记录：若最终仍停在「停止」，才是真的掉线。
           $text = Get-Content $diagPath -Raw -Encoding UTF8
-          if ($text -match '\[DWM\] 载荷心跳停止') { throw '载荷心跳中断，宿主已回退自绘' }
+          $hb = ($text -split "`n" | Where-Object { $_ -match '\[DWM\] 载荷心跳(停止|恢复)' } | Select-Object -Last 1)
+          if ($hb -and $hb -match '停止') { throw '载荷心跳中断，宿主已回退自绘' }
+          Write-Host ("最后一条心跳记录：{0}" -f $hb)
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
       - name: Upload artifacts (staged in out/)
