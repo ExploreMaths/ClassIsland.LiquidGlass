@@ -970,7 +970,80 @@ static bool make_target(ID3D11Device* dev, UINT w, UINT h, DXGI_FORMAT fmt, bool
     return true;
 }
 
-/// 在 dwm 的合成线程上，用延迟上下文重跑 DComp 的三趟，再一次性执行到立即上下文，
+
+/// 立即上下文的完整绑定状态：合成器把状态交给我们之后还要继续用，
+/// 因此每画完一趟都必须原样恢复，否则 dwm 的后续绘制会失效。
+struct ImState
+{
+    ID3D11RenderTargetView* rtv = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+    ID3D11BlendState* blend = nullptr;
+    float blendFactor[4] = {};
+    UINT sampleMask = 0xFFFFFFFF;
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11InputLayout* layout = nullptr;
+    D3D11_PRIMITIVE_TOPOLOGY topo = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    ID3D11Buffer* vscb = nullptr;
+    ID3D11Buffer* pscb = nullptr;
+    ID3D11ShaderResourceView* srv[3] = {};
+    ID3D11SamplerState* smp = nullptr;
+    ID3D11RasterizerState* rs = nullptr;
+    UINT viewportCount = 0;
+    D3D11_VIEWPORT viewport[16] = {};
+    UINT scissorCount = 0;
+    D3D11_RECT scissor[16] = {};
+};
+
+static void save_state(ID3D11DeviceContext* c, ImState* st)
+{
+    c->OMGetRenderTargets(1, &st->rtv, &st->dsv);
+    c->OMGetBlendState(&st->blend, st->blendFactor, &st->sampleMask);
+    c->VSGetShader(&st->vs, nullptr, nullptr);
+    c->PSGetShader(&st->ps, nullptr, nullptr);
+    c->IAGetInputLayout(&st->layout);
+    c->IAGetPrimitiveTopology(&st->topo);
+    c->VSGetConstantBuffers(0, 1, &st->vscb);
+    c->PSGetConstantBuffers(0, 1, &st->pscb);
+    c->PSGetShaderResources(0, 3, st->srv);
+    c->PSGetSamplers(0, 1, &st->smp);
+    c->RSGetState(&st->rs);
+    st->viewportCount = 16;
+    c->RSGetViewports(&st->viewportCount, st->viewport);
+    st->scissorCount = 16;
+    c->RSGetScissorRects(&st->scissorCount, st->scissor);
+}
+
+static void restore_state(ID3D11DeviceContext* c, ImState* st)
+{
+    c->OMSetRenderTargets(1, &st->rtv, st->dsv);
+    c->OMSetBlendState(st->blend, st->blendFactor, st->sampleMask);
+    c->VSSetShader(st->vs, nullptr, 0);
+    c->PSSetShader(st->ps, nullptr, 0);
+    c->IASetInputLayout(st->layout);
+    c->IASetPrimitiveTopology(st->topo);
+    c->VSSetConstantBuffers(0, 1, &st->vscb);
+    c->PSSetConstantBuffers(0, 1, &st->pscb);
+    c->PSSetShaderResources(0, 3, st->srv);
+    c->PSSetSamplers(0, 1, &st->smp);
+    c->RSSetState(st->rs);
+    if (st->viewportCount) c->RSSetViewports(st->viewportCount, st->viewport);
+    if (st->scissorCount) c->RSSetScissorRects(st->scissorCount, st->scissor);
+
+    for (auto& v : st->srv) if (v) v->Release();
+    if (st->rtv) st->rtv->Release();
+    if (st->dsv) st->dsv->Release();
+    if (st->blend) st->blend->Release();
+    if (st->vs) st->vs->Release();
+    if (st->ps) st->ps->Release();
+    if (st->layout) st->layout->Release();
+    if (st->vscb) st->vscb->Release();
+    if (st->pscb) st->pscb->Release();
+    if (st->smp) st->smp->Release();
+    if (st->rs) st->rs->Release();
+}
+
+/// 在 dwm 的合成线程上，用立即上下文重跑 DComp 的三趟，再一次性执行到立即上下文，
 /// 这样不会污染 dwm 自己已经绑定的状态。
 static bool apply_glass_gpu()
 {
@@ -1091,12 +1164,11 @@ static bool apply_glass_gpu()
     ID3D11RasterizerState* rs = nullptr;
     if (FAILED(g_dev->CreateRasterizerState(&rd, &rs))) return false;
 
-    ID3D11DeviceContext* dc = nullptr;
-    if (FAILED(g_dev->CreateDeferredContext(0, &dc)))
-    {
-        logf("玻璃 GPU：延迟上下文创建失败");
-        return false;
-    }
+    // 软件设备不支持延迟上下文，因此直接在立即上下文上绘制，前后完整保存并恢复绑定状态。
+    ID3D11DeviceContext* dc = g_ctx;
+    ImState saved;
+    save_state(dc, &saved);
+    dc->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 
     // 玻璃区域：与测试色带错开，居中偏下，尺寸按屏幕的 3/4 宽、1/4 高。
     const UINT rx = W / 8, ry = H / 2, rw = W / 2, rh = H / 4;
@@ -1262,16 +1334,7 @@ static bool apply_glass_gpu()
     dc->PSSetShader(nullptr, nullptr, 0);
     dc->VSSetShader(nullptr, nullptr, 0);
 
-    ID3D11CommandList* list = nullptr;
-    HRESULT hrList = dc->FinishCommandList(TRUE, &list);
-    if (FAILED(hrList) || !list)
-    {
-        logf("玻璃 GPU：命令列表生成失败 hr=0x%08lX", (unsigned long)hrList);
-        return false;
-    }
-    g_ctx->ExecuteCommandList(list, FALSE);
-    list->Release();
-    g_ctx->Flush();
+    HRESULT hrList = S_OK;
 
     // 回读整帧并导出，供与 DComp 路径逐像素比对。
     bool ok = false;
@@ -1297,8 +1360,10 @@ static bool apply_glass_gpu()
 
     logf("玻璃 GPU：三趟完成 区域=%u,%u,%u,%u 半径=%.0f bmp=%d", rx, ry, rw, rh, radius, (int)ok);
 
+    restore_state(dc, &saved);
+    g_ctx->Flush();
+
     if (frameRtv) frameRtv->Release();
-    if (dc) dc->Release();
     if (rs) rs->Release();
     if (smp) smp->Release();
     if (cb) cb->Release();
