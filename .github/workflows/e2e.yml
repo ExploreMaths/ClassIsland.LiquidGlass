@@ -910,12 +910,17 @@ jobs:
           $shotFlag = Join-Path (Resolve-Path "out").Path 'settings-shot.flag'
           New-Item -ItemType File -Force $shotFlag | Out-Null
           $shotPng = Join-Path (Resolve-Path "out").Path 'settings-page.png'
-          for ($i = 0; $i -lt 40; $i++) {
-            if (Test-Path $shotPng) { break }
+          # 文件一出现就判定会读到「刚创建、还没写完」的空文件（实测 0 字节），
+          # 因此必须等长度长到下限再校验。
+          $shotLen = 0
+          for ($i = 0; $i -lt 60; $i++) {
+            if (Test-Path $shotPng) {
+              $shotLen = (Get-Item $shotPng).Length
+              if ($shotLen -ge 30000) { break }
+            }
             Start-Sleep -Milliseconds 500
           }
           if (-not (Test-Path $shotPng)) { throw '设置页截图没有生成' }
-          $shotLen = (Get-Item $shotPng).Length
           # 空白页渲染出来只有一两 KB，必须卡住这个下限，否则拿到的是空图。
           if ($shotLen -lt 30000) { throw ("设置页截图疑似空白：{0} 字节" -f $shotLen) }
           Write-Host ("PASS: 设置页整页截图已生成（{0} 字节）" -f $shotLen)
