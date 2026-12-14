@@ -177,8 +177,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             LogButton()));
 
         panel.Children.Add(Row("把日志传到云端",
-            "日志按天分成多个文件，此处取最近三天打包上传，返回短链接；凭链接可在任意设备下载。" +
-            "上传后文件对持有链接者可见。",
+            "选择日期范围上传，返回短链接，凭链接可在任意设备下载。上传后文件对持有链接者可见。",
             "\uE898",
             ShareLogButton()));
 
@@ -408,31 +407,125 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return button;
     }
 
-    /// <summary>「上传并生成链接」按钮。</summary>
+    /// <summary>「上传日志」按钮。</summary>
     private Button ShareLogButton()
     {
         var button = new Button
         {
-            Content = "上传并生成链接",
+            Content = "上传日志",
             VerticalAlignment = VerticalAlignment.Center
         };
-        button.Click += async (_, _) => await ShowLogUploadAsync(button);
+        button.Click += (_, _) => ShowLogUpload(button);
         return button;
     }
 
     /// <summary>
-    /// 上传日志：先开一个占位窗口，上传完成后把短链接与二维码写进去。
+    /// 上传弹窗：先选日期范围（最多三天）与是否带上宿主日志，再点上传；
+    /// 完成后内容换成「日志已上传」、链接与确定按钮。
     /// </summary>
-    private async Task ShowLogUploadAsync(Control anchor)
+    private void ShowLogUpload(Control anchor)
     {
-        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(20) };
-        var status = new TextBlock
+        var days = ClassIsland.LiquidGlass.Diagnostics.AvailableDays().ToList();
+        if (days.Count == 0)
         {
-            Text = "正在上传…",
-            FontSize = 14,
-            TextWrapping = TextWrapping.Wrap
+            ShowTip(anchor, "还没有日志文件。使用一段时间后再上传。");
+            return;
+        }
+
+        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(20) };
+
+        var fromBox = new ComboBox
+        {
+            Width = 140,
+            ItemsSource = days.Select(d => d.ToString("yyyy-MM-dd")).ToList(),
+            SelectedIndex = Math.Min(days.Count, 3) - 1
         };
-        panel.Children.Add(status);
+        var toBox = new ComboBox
+        {
+            Width = 140,
+            ItemsSource = days.Select(d => d.ToString("yyyy-MM-dd")).ToList(),
+            SelectedIndex = 0
+        };
+
+        var hint = new TextBlock
+        {
+            Text = "",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.Gray
+        };
+
+        var rangePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        rangePanel.Children.Add(new TextBlock { Text = "从", VerticalAlignment = VerticalAlignment.Center });
+        rangePanel.Children.Add(fromBox);
+        rangePanel.Children.Add(new TextBlock { Text = "到", VerticalAlignment = VerticalAlignment.Center });
+        rangePanel.Children.Add(toBox);
+        panel.Children.Add(rangePanel);
+
+        var hostCheck = new CheckBox
+        {
+            Content = "同时上传 ClassIsland 日志",
+            IsChecked = false
+        };
+        panel.Children.Add(hostCheck);
+        panel.Children.Add(hint);
+
+        var upload = new Button { Content = "上传" };
+        panel.Children.Add(upload);
+
+        // 范围最多三天：起点或终点一变就校正，并把日期顺序反过来时自动交换。
+        var adjusting = false;
+        void Validate()
+        {
+            if (adjusting || fromBox.SelectedIndex < 0 || toBox.SelectedIndex < 0)
+            {
+                return;
+            }
+
+            adjusting = true;
+            try
+            {
+                var from = days[fromBox.SelectedIndex];
+                var to = days[toBox.SelectedIndex];
+                if (from > to)
+                {
+                    (fromBox.SelectedIndex, toBox.SelectedIndex) = (toBox.SelectedIndex, fromBox.SelectedIndex);
+                    from = days[fromBox.SelectedIndex];
+                    to = days[toBox.SelectedIndex];
+                }
+
+                var span = to.DayNumber - from.DayNumber + 1;
+                if (span > 3)
+                {
+                    // 超过三天就把起点收到「终点往前两天」里最近的可用日期，用户不必再自己调。
+                    var candidates = days.Where(d => d >= to.AddDays(-2)).ToList();
+                    if (candidates.Count > 0)
+                    {
+                        fromBox.SelectedIndex = days.IndexOf(candidates.Min());
+                    }
+
+                    hint.Text = "最多三天，已调整到最近三天。";
+                    span = 3;
+                }
+                else
+                {
+                    hint.Text = $"共 {span} 天。";
+                }
+            }
+            finally
+            {
+                adjusting = false;
+            }
+        }
+
+        fromBox.SelectionChanged += (_, _) => Validate();
+        toBox.SelectionChanged += (_, _) => Validate();
+        Validate();
 
         var window = new Window
         {
@@ -444,6 +537,55 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
 
+        upload.Click += async (_, _) =>
+        {
+            upload.IsEnabled = false;
+            upload.Content = "正在上传…";
+            hint.Text = "";
+
+            var from = days[fromBox.SelectedIndex];
+            var to = days[toBox.SelectedIndex];
+            var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip(
+                from, to, hostCheck.IsChecked == true);
+            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip).ConfigureAwait(true);
+
+            if (!result.Ok || string.IsNullOrEmpty(result.Url))
+            {
+                Diagnostics.Log("日志上传失败：" + result.Error);
+                hint.Text = "上传失败：" + result.Error;
+                upload.IsEnabled = true;
+                upload.Content = "上传";
+                return;
+            }
+
+            Diagnostics.Log("日志已上传：" + result.Url);
+
+            // 换成完成态：一句结果 + 大号链接 + 确定。
+            panel.Children.Clear();
+            panel.Children.Add(new TextBlock
+            {
+                Text = "日志已上传",
+                FontSize = 16,
+                FontWeight = FontWeight.SemiBold
+            });
+            panel.Children.Add(new SelectableTextBlock
+            {
+                Text = result.Url,
+                FontSize = 22,
+                FontWeight = FontWeight.Bold,
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            var done = new Button
+            {
+                Content = "确定",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            done.Click += (_, _) => window.Close();
+            panel.Children.Add(done);
+        };
+
         var owner = TopLevel.GetTopLevel(anchor) as Window;
         if (owner != null)
         {
@@ -453,77 +595,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             window.Show();
         }
-
-        var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip();
-        var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip).ConfigureAwait(true);
-
-        try
-        {
-            if (!window.IsVisible)
-            {
-                return;
-            }
-        }
-        catch
-        {
-            return;
-        }
-
-        if (!result.Ok || string.IsNullOrEmpty(result.Url))
-        {
-            Diagnostics.Log("日志上传失败：" + result.Error);
-            status.Text = "上传失败：" + result.Error;
-            return;
-        }
-
-        Diagnostics.Log("日志已上传：" + result.Url);
-        status.Text = "已上传。短码共八位，抄下或拍照即可：";
-        panel.Children.Add(new SelectableTextBlock
-        {
-            Text = result.Url,
-            FontSize = 16,
-            FontWeight = FontWeight.SemiBold,
-            TextWrapping = TextWrapping.Wrap
-        });
-
-        try
-        {
-            using var generator = new QRCoder.QRCodeGenerator();
-            using var data = generator.CreateQrCode(result.Url, QRCoder.QRCodeGenerator.ECCLevel.M);
-            var png = new QRCoder.PngByteQRCode(data).GetGraphic(8);
-            using var stream = new MemoryStream(png);
-            panel.Children.Add(new Image
-            {
-                Source = new Avalonia.Media.Imaging.Bitmap(stream),
-                Width = 240,
-                Height = 240,
-                Stretch = Stretch.Uniform,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
-        }
-        catch (Exception ex)
-        {
-            Diagnostics.Log("生成二维码失败：" + ex.Message);
-        }
-
-        var copy = new Button { Content = "复制链接" };
-        copy.Click += async (_, _) =>
-        {
-            try
-            {
-                var top = TopLevel.GetTopLevel(anchor);
-                if (top?.Clipboard != null)
-                {
-                    await top.Clipboard.SetTextAsync(result.Url);
-                    copy.Content = "已复制";
-                }
-            }
-            catch
-            {
-                // 剪贴板被占用时忽略。
-            }
-        };
-        panel.Children.Add(copy);
     }
 
     /// <summary>没有对话框可用时的兜底提示。</summary>

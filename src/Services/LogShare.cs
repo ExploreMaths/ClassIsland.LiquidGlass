@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -37,28 +38,44 @@ internal static class LogUploader
         return client;
     }
 
-    /// <summary>把日志目录里最近的日志打成 zip；没有日志时放一条说明，避免给出空包。</summary>
-    public static byte[] BuildZip()
+    /// <summary>
+    /// 按日期范围打包：插件日志按文件名取日期，宿主日志按文件修改时间落日期。
+    /// 范围为空时放一条说明，避免给出空包。
+    /// </summary>
+    /// <param name="from">起始日期（含）。</param>
+    /// <param name="to">结束日期（含）。</param>
+    /// <param name="includeHost">是否一并打包 ClassIsland 自身的日志。</param>
+    public static byte[] BuildZip(DateOnly from, DateOnly to, bool includeHost)
     {
-        var dir = Diagnostics.LogDirectory;
         using var buffer = new MemoryStream();
         using (var zip = new ZipArchive(buffer, ZipArchiveMode.Create, true))
         {
             var added = 0;
-            if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
+            foreach (var (path, name) in PluginLogs(from, to))
             {
-                foreach (var file in new DirectoryInfo(dir).GetFiles("liquidglass-diag-*.log")
-                             .OrderByDescending(f => f.LastWriteTime)
-                             .Take(3))
+                try
+                {
+                    zip.CreateEntryFromFile(path, name, CompressionLevel.Optimal);
+                    added++;
+                }
+                catch
+                {
+                    // 正在写的文件偶发被占用，跳过即可。
+                }
+            }
+
+            if (includeHost)
+            {
+                foreach (var (path, name) in HostLogs(from, to))
                 {
                     try
                     {
-                        zip.CreateEntryFromFile(file.FullName, file.Name, CompressionLevel.Optimal);
+                        zip.CreateEntryFromFile(path, name, CompressionLevel.Optimal);
                         added++;
                     }
                     catch
                     {
-                        // 正在写的文件偶发被占用，跳过即可。
+                        // 同上。
                     }
                 }
             }
@@ -67,11 +84,80 @@ internal static class LogUploader
             {
                 var entry = zip.CreateEntry("说明.txt");
                 using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
-                writer.Write("没有找到日志文件。日志目录：" + (dir ?? "未知"));
+                writer.Write($"所选范围（{from:yyyy-MM-dd} 至 {to:yyyy-MM-dd}）内没有找到日志。");
             }
         }
 
         return buffer.ToArray();
+    }
+
+    /// <summary>插件日志：按文件名里的日期筛选。</summary>
+    private static IEnumerable<(string Path, string Name)> PluginLogs(DateOnly from, DateOnly to)
+    {
+        var dir = Diagnostics.LogDirectory;
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        {
+            yield break;
+        }
+
+        foreach (var day in Diagnostics.AvailableDays())
+        {
+            if (day < from || day > to)
+            {
+                continue;
+            }
+
+            var path = Path.Combine(dir, $"liquidglass-diag-{day:yyyyMMdd}.log");
+            if (File.Exists(path))
+            {
+                yield return (path, Path.GetFileName(path));
+            }
+        }
+    }
+
+    /// <summary>宿主日志：文件名带启动时刻，按修改时间落日期。</summary>
+    private static IEnumerable<(string Path, string Name)> HostLogs(DateOnly from, DateOnly to)
+    {
+        var dir = HostLogDirectory;
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        {
+            yield break;
+        }
+
+        foreach (var file in new DirectoryInfo(dir).GetFiles("*.log"))
+        {
+            var day = DateOnly.FromDateTime(file.LastWriteTime);
+            if (day < from || day > to)
+            {
+                continue;
+            }
+
+            // 放进子目录，避免与插件日志同名混淆。
+            yield return (file.FullName, "ClassIsland/" + file.Name);
+        }
+    }
+
+    /// <summary>宿主日志目录：优先用宿主自己的常量，取不到再按约定路径拼。</summary>
+    private static string? HostLogDirectory
+    {
+        get
+        {
+            try
+            {
+                var path = ClassIsland.Core.CommonDirectories.AppLogFolderPath;
+                if (!string.IsNullOrWhiteSpace(path))
+                {
+                    return path;
+                }
+            }
+            catch
+            {
+                // 宿主常量不可用时走下面的约定路径。
+            }
+
+            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            return Path.Combine(local, "ClassIsland", "Logs");
+        }
     }
 
     /// <summary>上传并返回下载页链接。</summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -38,6 +39,39 @@ internal static class Diagnostics
             Resolve();
             return _path == null ? null : Path.GetDirectoryName(_path);
         }
+    }
+
+    /// <summary>已有的日志日期，按新到旧排列。文件名形如 liquidglass-diag-20261214.log。</summary>
+    public static IReadOnlyList<DateOnly> AvailableDays()
+    {
+        var days = new List<DateOnly>();
+        try
+        {
+            var dir = LogDirectory;
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                return days;
+            }
+
+            foreach (var file in Directory.GetFiles(dir, "liquidglass-diag-*.log"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                var stamp = name.StartsWith("liquidglass-diag-", StringComparison.Ordinal)
+                    ? name["liquidglass-diag-".Length..]
+                    : "";
+                if (DateOnly.TryParseExact(stamp, "yyyyMMdd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out var day))
+                {
+                    days.Add(day);
+                }
+            }
+        }
+        catch
+        {
+            // 读不到就当作没有日志。
+        }
+
+        return days.Distinct().OrderByDescending(d => d).ToList();
     }
 
     public static void Log(string message)
