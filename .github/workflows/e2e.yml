@@ -1061,6 +1061,24 @@ jobs:
           $json | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $false -Force
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
 
+          # 逐像素比对必须有一块平滑背景：CI 原来那张壁纸本身就是文字图案，
+          # 任何单元格的邻域里都有高频笔画，比对退化成噪声。这里换成一张纯渐变，
+          # 于是「背景被污染」只剩宿主自己的文字，掩膜才有意义。
+          Add-Type -AssemblyName System.Drawing
+          $wpBmp = New-Object System.Drawing.Bitmap 1920, 1080
+          $gfx = [System.Drawing.Graphics]::FromImage($wpBmp)
+          $rect = New-Object System.Drawing.Rectangle 0, 0, 1920, 1080
+          $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect,
+              ([System.Drawing.Color]::FromArgb(18, 32, 64)), ([System.Drawing.Color]::FromArgb(236, 240, 248)), 35.0
+          $gfx.FillRectangle($brush, $rect)
+          $gfx.Dispose()
+          $wpPath = 'C:\Windows\Temp\lg-cmp-wallpaper.png'
+          $wpBmp.Save($wpPath, [System.Drawing.Imaging.ImageFormat]::Png)
+          $wpBmp.Dispose()
+          Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class LgWall { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int u, int w, string p, int f); }'
+          if ([LgWall]::SystemParametersInfo(20, 0, $wpPath, 3) -eq 0) { throw '设置比对用壁纸失败' }
+          Start-Sleep -Seconds 2
+
           Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
           Start-Sleep -Seconds 3
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
