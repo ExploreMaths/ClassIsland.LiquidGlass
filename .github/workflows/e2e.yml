@@ -1119,7 +1119,10 @@ jobs:
             Start-Sleep -Seconds 5
             if (-not (Test-Path $pass)) { continue }
             $ptext = Get-Content $pass -Raw -Encoding UTF8
-            if (($ptext -match '已接上宿主的参数文件') -and ($ptext -match '首帧写入完成')) { break }
+            # dwm 的 PreRender 在静置时触发很稀，首帧之后可能要等几秒才有"第 N 帧"，
+            # 三个判据一起等到才算这条通路真的活着。
+            if (($ptext -match '已接上宿主的参数文件') -and ($ptext -match '首帧写入完成') -and
+                ($ptext -match '玻璃管线：第 \d+ 帧')) { break }
           }
           if (-not (Test-Path $pass)) { throw '没有载荷日志' }
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
