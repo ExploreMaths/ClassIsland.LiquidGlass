@@ -1095,16 +1095,16 @@ jobs:
           Start-Sleep -Seconds 3
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           $env:LG_RENDER = 'dcomp'
-          $env:LG_DCOMP_NO_EXCLUDE = '1'
           $env:LG_DUMP_GEOM = '1'
-          # 截图保持：玻璃窗口自带「排除自身捕获」，普通截屏永远拍不到它。
-          # 该模式会先冻结背景、再解除排除、停止提交（屏幕保留最后一帧玻璃），
-          # 然后用桌面复制抓一张整屏图——这才是「用户实际看到的玻璃」。
-          $env:LG_DCOMP_HOLD = '15'
-          $env:LG_DCOMP_HOLD_LIVE = '1'
+          # 参照图必须来自「捕获排除开着」的那一帧：关掉排除时玻璃会把上一帧的自己抓进采样源，
+          # 白色表面反复叠加、几秒内整块玻璃糊成一片均匀的 233 灰，那是回授不是观感。
+          # 排除开着时玻璃不进任何截屏，因此改用图层导出（带 alpha 的玻璃纹理）当参照。
+          $env:LG_DCOMP_DUMP = '2'
+          $env:LG_DCOMP_DUMP_ALPHA = '1'
+          Remove-Item (Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-dcomp-*.png') -ErrorAction SilentlyContinue
           Start-Process $exe
 
-          # 等宿主真的把玻璃画上屏：诊断日志出现合成记录，再多留三秒让弹簧静置。
+          # 等宿主真的把玻璃画上屏：诊断日志出现合成记录。
           $diagPath = $null
           $deadline = (Get-Date).AddSeconds(180)
           while ((Get-Date) -lt $deadline)
@@ -1118,20 +1118,19 @@ jobs:
             if ($probe -match 'Draw：合成') { break }
           }
           if (-not $diagPath) { throw '没有宿主诊断日志（DComp 参照图阶段）' }
-          # 等保持模式的整屏导出落盘（尺寸校验：必须是整屏，不是只有玻璃那条）。
-          $live = $null
+
+          # 等图层落盘；图层是 2228×380 的画布，玻璃带在其中的位置由 alpha 决定。
+          $layer = $null
           $deadline = (Get-Date).AddSeconds(180)
           while ((Get-Date) -lt $deadline)
           {
-            $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-live.png' -ErrorAction SilentlyContinue |
-              Sort-Object LastWriteTime -Descending)
-            if ($cands.Count -gt 0) { $live = $cands[0].FullName; break }
+            $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-*.png' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -notmatch 'raw|live' } | Sort-Object LastWriteTime -Descending)
+            if ($cands.Count -gt 0 -and $cands[0].Length -gt 2000) { $layer = $cands[0].FullName; break }
             Start-Sleep -Seconds 3
           }
-          if (-not $live)
+          if (-not $layer)
           {
-            # 保持模式的导出偶发不落盘（玻璃窗口尚未上屏就开始计时）。重启宿主再等一轮，
-            # 仍失败才算环境异常，避免把偶发超时当成两条路径不一致。
             Copy-Item -LiteralPath $diagPath -Destination out/vs-dcomp-diag.log -Force
             Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
             Start-Sleep -Seconds 3
@@ -1139,22 +1138,20 @@ jobs:
             $deadline = (Get-Date).AddSeconds(180)
             while ((Get-Date) -lt $deadline)
             {
-              $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-live.png' -ErrorAction SilentlyContinue |
-                Sort-Object LastWriteTime -Descending)
-              if ($cands.Count -gt 0) { $live = $cands[0].FullName; break }
+              $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-*.png' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch 'raw|live' } | Sort-Object LastWriteTime -Descending)
+              if ($cands.Count -gt 0 -and $cands[0].Length -gt 2000) { $layer = $cands[0].FullName; break }
               Start-Sleep -Seconds 3
             }
           }
-          if (-not $live) { throw '没有等到保持模式的整屏导出（liquidglass-dcomp-live.png）' }
-          Copy-Item -LiteralPath $live -Destination out/vs-dcomp.png -Force
+          if (-not $layer) { throw '没有等到 DComp 图层导出（liquidglass-dcomp-N.png）' }
+          Copy-Item -LiteralPath $layer -Destination out/ref-layer.png -Force
 
-          $bmpA = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dcomp.png').Path)
+          $bmpA = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/ref-layer.png').Path)
           $sw = $bmpA.Width; $sh = $bmpA.Height
           $bmpA.Dispose()
-          # 该导出按设计只保留顶部 400 行（整屏编码过慢），横向才是整屏宽；
-          # 两条玻璃带都在 y<200 内，够比对用。
-          if ($sw -lt 1000 -or $sh -lt 150) { throw ("保持模式导出尺寸异常：{0}×{1}" -f $sw, $sh) }
-          Write-Host ("DComp 参照图：out/vs-dcomp.png {0}×{1}（含玻璃，原点为屏幕左上角）" -f $sw, $sh)
+          if ($sw -lt 400 -or $sh -lt 40) { throw ("DComp 图层尺寸异常：{0}×{1}" -f $sw, $sh) }
+          Write-Host ("DComp 参照图层：out/ref-layer.png {0}×{1}（含 alpha，原点为玻璃窗口左上角）" -f $sw, $sh)
 
           # 同一份材质参数在 DComp 侧的取值，供 dwm 侧逐项对照。
           Copy-Item -LiteralPath $diagPath -Destination out/vs-dcomp-diag.log -Force
@@ -1256,12 +1253,14 @@ jobs:
           Write-Host ("最后一条心跳记录：{0}" -f $hb)
 
           Add-Type -AssemblyName System.Drawing
-          # 双路同址比对：DComp 参照图（上一环节截取）与合成器载荷导出的整帧相减。
-          # 背景是同一张静态壁纸，玻璃带位置由同一套 MeasureRects 得出，理论上应逐像素同源。
-          $shotA = 'out/vs-dcomp.png'
+          # 双路同址比对：DComp 参照（上一环节导出的玻璃图层）与合成器载荷导出的整帧。
+          # 两者背景同源，玻璃带位置由同一套 MeasureRects 得出，理论上应逐像素一致。
+          $shotA = 'out/ref-layer.png'
           $shotB = 'C:\Windows\Temp\dwm-glass.bmp'
-          if (-not (Test-Path $shotA)) { throw '缺少 DComp 参照图，无法做同址比对' }
+          $srcPath = 'C:\Windows\Temp\dwm-src.bmp'
+          if (-not (Test-Path $shotA)) { throw '缺少 DComp 参照图层，无法做同址比对' }
           if (-not (Test-Path $shotB)) { throw '载荷没有导出整帧画面，无法做同址比对' }
+          if (-not (Test-Path $srcPath)) { throw '载荷没有导出画前整帧，无法建立平滑背景掩膜' }
           Copy-Item -LiteralPath $shotB -Destination out/vs-dwm.bmp -Force
 
           $bands = @()
@@ -1274,29 +1273,40 @@ jobs:
           }
           if ($bands.Count -eq 0) { throw '载荷日志里没有条带矩形，无法定位比对区域' }
 
-          $a = [System.Drawing.Bitmap]::FromFile((Resolve-Path $shotA).Path)
           $b = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/vs-dwm.bmp').Path)
+          $src = [System.Drawing.Bitmap]::FromFile($srcPath)
+          $layer = [System.Drawing.Bitmap]::FromFile((Resolve-Path $shotA).Path)
 
-          # 载荷画玻璃之前的整帧：它是「背景里到底有什么」的唯一权威来源。
-          # dwm 在整帧合成之后作画，采样源里必然带着岛屿自己的文字与底色，
-          # 玻璃的模糊与折射都会把它们算进去；只有采样源本身平滑的位置，
-          # 两条路径才应当逐像素一致。
-          $srcPath = 'C:\Windows\Temp\dwm-src.bmp'
-          $src = if (Test-Path $srcPath) { [System.Drawing.Bitmap]::FromFile($srcPath) } else { $null }
-          if ($a.Width -ne $b.Width)
+          # 图层画布里找到真正有内容的那块（alpha > 200 的外接矩形），它就是玻璃带。
+          $lx0 = [int]::MaxValue; $ly0 = [int]::MaxValue; $lx1 = -1; $ly1 = -1
+          for ($y = 0; $y -lt $layer.Height; $y += 2)
           {
-            throw ("两图宽度不一致：{0} 对 {1}" -f $a.Width, $b.Width)
+            for ($x = 0; $x -lt $layer.Width; $x += 2)
+            {
+              if ($layer.GetPixel($x, $y).A -gt 200)
+              {
+                if ($x -lt $lx0) { $lx0 = $x }
+                if ($y -lt $ly0) { $ly0 = $y }
+                if ($x -gt $lx1) { $lx1 = $x }
+                if ($y -gt $ly1) { $ly1 = $y }
+              }
+            }
           }
-          # 参照图只保留顶部若干行，两者像素坐标同为屏幕坐标，取交集高度即可。
-          $minH = [Math]::Min($a.Height, $b.Height)
-          foreach ($band in $bands)
+          if ($lx1 -lt 0) { throw 'DComp 参照图层整张透明，没有画出玻璃' }
+          $lw = $lx1 - $lx0 + 1; $lh = $ly1 - $ly0 + 1
+          Write-Host ("参照图层玻璃块：({0},{1}) {2}×{3}" -f $lx0, $ly0, $lw, $lh)
+
+          $band0 = $bands[0]
+          $bw = $band0[2]; $bh = $band0[3]
+          if ([Math]::Abs($lw - $bw) -gt 6 -or [Math]::Abs($lh - $bh) -gt 6)
           {
-            if (($band[1] + $band[3]) -gt $minH) { throw ("条带 {0} 超出可比高度 {1}" -f $band[1], $minH) }
+            throw ("两侧玻璃带尺寸差过大：图层 {0}×{1} 对载荷 {2}×{3}" -f $lw, $lh, $bw, $bh)
           }
 
           # 逐像素直接相减会被岛屿文字污染：两张图的时钟秒数必然不同，笔画位置也差一两像素。
-          # 因此按 12×12 单元格取 3×3 采样的均值再比，文字这种高频细节被摊平，
-          # 留下的是玻璃真正负责的部分——模糊后的背景色、surface 透明度、边光强度。
+          # 因此按 12×12 单元格取 3×3 采样的均值再比。
+          # 掩膜用载荷导出的「画玻璃之前的整帧」：折射会把 20px 外的像素位移进来，
+          # 邻域里只要出现笔画，这块玻璃就已经被污染，不参与判定。
           $cell = 12
           $inSum = 0.0; $inCells = 0; $inWorst = 0.0; $inSkipped = 0
           foreach ($band in $bands)
@@ -1307,11 +1317,11 @@ jobs:
               for ($cx = $x0; $cx + $cell -le ($x0 + $ww); $cx += $cell)
               {
                 $ra = 0.0; $ga = 0.0; $ba = 0.0; $rb = 0.0; $gb = 0.0; $bb = 0.0
-                foreach ($oy in 2, ($cell / 2), ($cell - 3))
+                foreach ($oy in 3, ($cell / 2), ($cell - 4))
                 {
-                  foreach ($ox in 2, ($cell / 2), ($cell - 3))
+                  foreach ($ox in 3, ($cell / 2), ($cell - 4))
                   {
-                    $ca = $a.GetPixel($cx + $ox, $cy + $oy)
+                    $ca = $layer.GetPixel($lx0 + ($cx - $x0) + $ox, $ly0 + ($cy - $y0) + $oy)
                     $cb = $b.GetPixel($cx + $ox, $cy + $oy)
                     $ra += $ca.R; $ga += $ca.G; $ba += $ca.B
                     $rb += $cb.R; $gb += $cb.G; $bb += $cb.B
@@ -1320,19 +1330,16 @@ jobs:
 
                 $d = ([Math]::Abs($ra - $rb) + [Math]::Abs($ga - $gb) + [Math]::Abs($ba - $bb)) / 27.0
 
-                # 只比「采样源本身平滑」的单元格。判定区域要比单元格大一圈：
-                # 折射会把 20px 外的像素位移进来，邻域里有笔画同样说明这块玻璃被污染。
                 $probeX = [Math]::Max(0, $cx - 20)
                 $probeY = [Math]::Max(0, $cy - 20)
-                $probeR = [Math]::Min($b.Width - 1, $cx + $cell + 20)
-                $probeB = [Math]::Min($b.Height - 1, $cy + $cell + 20)
+                $probeR = [Math]::Min($src.Width - 1, $cx + $cell + 20)
+                $probeB = [Math]::Min($src.Height - 1, $cy + $cell + 20)
                 $lo = 255.0; $hi = 0.0
-                $maskSource = if ($src -ne $null) { $src } else { $a }
                 for ($py = $probeY; $py -le $probeB; $py += 4)
                 {
                   for ($px = $probeX; $px -le $probeR; $px += 4)
                   {
-                    $cc = $maskSource.GetPixel($px, $py)
+                    $cc = $src.GetPixel($px, $py)
                     $lum = ($cc.R + $cc.G + $cc.B) / 3.0
                     if ($lum -lt $lo) { $lo = $lum }
                     if ($lum -gt $hi) { $hi = $lum }
@@ -1346,10 +1353,11 @@ jobs:
             }
           }
 
+          # 带外：载荷只能改玻璃带内的像素，带外的帧必须与画前整帧逐点相同。
           $outSum = 0.0; $outCells = 0
-          for ($y = 0; $y -lt $minH; $y += 32)
+          for ($y = 0; $y -lt $b.Height; $y += 24)
           {
-            for ($x = 0; $x -lt $a.Width; $x += 32)
+            for ($x = 0; $x -lt $b.Width; $x += 24)
             {
               $inside = $false
               foreach ($band in $bands)
@@ -1357,20 +1365,19 @@ jobs:
                 if ($x -ge $band[0] -and $x -lt ($band[0] + $band[2]) -and $y -ge $band[1] -and $y -lt ($band[1] + $band[3])) { $inside = $true; break }
               }
               if ($inside) { continue }
-              $ca = $a.GetPixel($x, $y); $cb = $b.GetPixel($x, $y)
-              $outSum += ([Math]::Abs($ca.R - $cb.R) + [Math]::Abs($ca.G - $cb.G) + [Math]::Abs($ca.B - $cb.B)) / 3.0
+              $cb = $b.GetPixel($x, $y); $cs = $src.GetPixel($x, $y)
+              $outSum += ([Math]::Abs($cb.R - $cs.R) + [Math]::Abs($cb.G - $cs.G) + [Math]::Abs($cb.B - $cs.B)) / 3.0
               $outCells++
             }
           }
-          $a.Dispose(); $b.Dispose()
-          if ($src -ne $null) { $src.Dispose() }
+          $b.Dispose(); $src.Dispose(); $layer.Dispose()
 
           $inMean = if ($inCells -gt 0) { $inSum / $inCells } else { 999 }
           $outMean = if ($outCells -gt 0) { $outSum / $outCells } else { 999 }
           Write-Host ("同址比对：带内 {0} 格（跳过含文字 {5} 格）平均差 {1:F2} 最差 {2:F2}；带外 {3} 点 平均差 {4:F2}" -f $inCells, $inMean, $inWorst, $outCells, $outMean, $inSkipped)
 
-          # 带外必须几乎一致：这是「两图背景相同、坐标对齐」的前提，否则带内数字没有意义。
-          if ($outMean -gt 10) { throw ("带外差异 {0:F2} 过大：两图背景不同，比对不成立" -f $outMean) }
+          # 带外必须为 0：证明载荷只动玻璃带、坐标没有整体错位，否则带内数字没有意义。
+          if ($outMean -gt 1.0) { throw ("带外差异 {0:F2} 过大：载荷改到了玻璃带以外的像素" -f $outMean) }
           if ($inCells -lt 15) { throw ("平滑背景样本只有 {0} 格，不足以判定两条路径是否一致" -f $inCells) }
           if ($inMean -gt 16) { throw ("带内平均差 {0:F2} 超阈：dwm 路径与 DComp 路径不一致" -f $inMean) }
           Write-Host ("PASS: 双路同址比对 带内平均差 {0:F2} 带外 {1:F2}" -f $inMean, $outMean)
