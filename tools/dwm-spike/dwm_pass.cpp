@@ -643,7 +643,7 @@ static DWORD WINAPI boot(LPVOID)
                 hook_context_slots((ID3D11DeviceContext*)c4);
             }
 
-            logf("已改写虚表 %d 张", g_patchedCount);
+            logf("上下文槽位挂钩完成");
         }
     }
 
