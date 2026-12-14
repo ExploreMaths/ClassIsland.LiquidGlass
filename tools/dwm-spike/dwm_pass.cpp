@@ -282,6 +282,8 @@ static void* find_object(HMODULE wantMod, uintptr_t wantRva, const char* label)
 /// 这里只做首次记录，不做任何跨线程操作。
 static volatile LONG g_ctxHits[64] = {};
 
+static bool prepare(ID3D11RenderTargetView* bound);
+
 extern "C" void DwmCtxTick(void* self, int slot)
 {
     if (!self || slot < 0 || slot >= 64) return;
