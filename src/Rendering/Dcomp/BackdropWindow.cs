@@ -1479,7 +1479,9 @@ internal sealed class BackdropWindow : IDisposable
 
     private bool _settingsAdaptive;
     private long _lastLumAt;
-    private const int LumIntervalMs = 150;
+    // 亮度采样间隔直接决定文字反色的发现延迟：原来 150ms 意味着背景已经变了，
+    // 文字最坏要等一个采样周期才开始判断，再加上两连击确认，用户能明显感到「字比背景慢半拍」。
+    private const int LumIntervalMs = 70;
     private int _lumLogged;
 
     /// <summary>按固定节拍测量亮度（默认 150ms 一次），与是否抓取到新帧无关。</summary>

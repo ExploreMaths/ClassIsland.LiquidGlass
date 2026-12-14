@@ -576,7 +576,7 @@ public sealed class LiquidGlassSurface : Control
             : idle
                 // 自适应前景需在背景变暗或变亮后尽快切换档位：空闲巡检不可延长至 250ms，
                 // 否则采样点稀疏，倒计时结束后文字要等两三拍才反色。
-                ? (_settings.ActiveAdaptiveForeground ? 100.0 : 250.0)
+                ? (_settings.ActiveAdaptiveForeground ? 60.0 : 250.0)
                 : animating
                     ? 16.0
                     : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
@@ -1309,7 +1309,7 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _lumCandidateTicks++;
-            if (_lumCandidateTicks < 2 || (DateTime.UtcNow - _lumCandidateSince).TotalMilliseconds < 240)
+            if (_lumCandidateTicks < 2 || (DateTime.UtcNow - _lumCandidateSince).TotalMilliseconds < 110)
             {
                 return;
             }
