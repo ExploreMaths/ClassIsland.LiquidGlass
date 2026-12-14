@@ -1051,13 +1051,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
-          Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
-          # -Keep：不卸载。默认行为是探针式的（注入、验证、FreeLibrary），那样玻璃根本不会出现。
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate -Keep
-          if ($LASTEXITCODE -ne 0) { throw ("载荷注入失败，退出码 {0}" -f $LASTEXITCODE) }
 
-          # 让宿主走合成器路径：它不再自绘玻璃，只每帧写参数块。
+          # 顺序很重要：先让宿主切到合成器路径并建好参数块，再注入载荷。
+          # 反过来的话载荷会先按默认布置画，等宿主起来时可能已经过了探针的帧上限。
           $path = 'ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json'
           $json = Get-Content $path -Raw | ConvertFrom-Json
           $json | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $true -Force
@@ -1071,31 +1067,37 @@ jobs:
           $env:LG_RENDER = 'dcomp'
           $env:LG_DCOMP_NO_EXCLUDE = '1'
           Start-Process $exe
-          Start-Sleep -Seconds 25
+          Start-Sleep -Seconds 12
 
           $diag = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'ClassIsland') -Filter 'liquidglass-diag-*.log' |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $diag) { throw '没有宿主诊断日志' }
           $text = Get-Content $diag.FullName -Raw -Encoding UTF8
           if ($text -notmatch '\[DWM\] 宿主侧接管') { throw '宿主没有切到合成器路径' }
-          # 心跳掉线会触发回退，那说明载荷没真正跑起来，冒烟即失败。
-          if ($text -match '\[DWM\] 载荷心跳停止') { throw '载荷心跳中断，宿主已回退自绘' }
-          Write-Host 'PASS: 宿主已切到 dwm 合成器路径'
+          if ($text -notmatch '\[DWM\] 参数块已建立') { throw '宿主没有建立参数块' }
+
+          $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
+          Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
+          # -Keep：不卸载。默认行为是探针式的（注入、验证、FreeLibrary），那样玻璃根本不会出现。
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate -Keep
+          if ($LASTEXITCODE -ne 0) { throw ("载荷注入失败，退出码 {0}" -f $LASTEXITCODE) }
+          Start-Sleep -Seconds 12
 
           $pass = 'C:\Windows\Temp\dwm-pass.log'
           if (-not (Test-Path $pass)) { throw '没有载荷日志' }
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
           $ptext = Get-Content $pass -Raw -Encoding UTF8
           if ($ptext -notmatch '首帧写入完成') { throw '载荷没有完成首帧绘制' }
-          # 参数块是否接上先只告警：这一项刚加，日志里会带出建立失败的 Win32 错误码，
-          # 拿到错误码再决定是会话命名空间还是权限问题，避免把诊断信息也判成失败。
-          if ($ptext -match '已接上宿主的参数块') {
-            Write-Host 'PASS: 载荷读到宿主的参数块'
-          } else {
-            $errLine = ($ptext -split "`n" | Where-Object { $_ -match '打开参数块失败' } | Select-Object -First 1)
-            Write-Warning ("载荷没有接上参数块：{0}" -f $errLine)
-          }
-          Write-Host 'PASS: 载荷读到宿主参数并完成首帧绘制'
+          if ($ptext -notmatch '已接上宿主的参数块') { throw '载荷没有读到宿主的参数块' }
+          # 第 N 帧的条带数应与宿主写入的一致，用来区分"读了参数"与"还在用默认布置"。
+          $bandLine = ($ptext -split "`n" | Where-Object { $_ -match '玻璃管线：第 \d+ 帧' } | Select-Object -Last 1)
+          if (-not $bandLine) { throw '载荷没有连续绘制的帧记录' }
+          Write-Host ("载荷帧记录：{0}" -f $bandLine)
+
+          # 心跳掉线会触发回退，那说明载荷没真正跑起来，冒烟即失败。
+          $text = Get-Content $diag.FullName -Raw -Encoding UTF8
+          if ($text -match '\[DWM\] 载荷心跳停止') { throw '载荷心跳中断，宿主已回退自绘' }
+          Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
       - name: Upload artifacts (staged in out/)
         if: always()

@@ -1995,8 +1995,8 @@ extern "C" void DwmPassTick(void* self)
         logf("首帧写入完成");
     }
 
-    if (frame > 240) return;
-
+    // 早期做探针时有 240 帧上限（只验证"能画"），产品化后必须常驻：
+    // 上限会让玻璃在约四秒后定格，用户只会觉得"玻璃坏了"。
     const LONG now = GetTickCount();
     if (now - g_lastDrawMs < 8) return;
     g_lastDrawMs = now;
