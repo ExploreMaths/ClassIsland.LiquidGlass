@@ -120,6 +120,11 @@ on:
         description: '录制滑窗视频（1=开）：玻璃帧来自交换链、背景帧来自 DD，离线合成'
         type: string
         default: '0'
+      springpreview:
+        description: '录屏期间触发一次弹簧示例（on=开）：连拍帧里能看到瞬时变短再回弹'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
   push:
     tags:
       - 'v*'
@@ -480,6 +485,9 @@ jobs:
             $env:LG_MEM_LOG_EVERY = '600'
           }
           if ('${{ github.event.inputs.wobble }}' -eq 'spring') { $env:LG_SPRING_DEMO = '1' }
+          if ('${{ github.event.inputs.springpreview }}' -eq 'on') {
+            $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
+          }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
             $env:LG_MEM_LOG_EVERY = '300'
@@ -620,6 +628,11 @@ jobs:
             $g2 = [System.Drawing.Graphics]::FromImage($bmp)
             $n = $sec * $fps
             Write-Host "rec2: $sec s @ $fps fps = $n 帧"
+            # 弹簧示例：录屏已经开始后再放标志文件，插件等 1.5s 触发，动作必然落在帧序列里。
+            if ('${{ github.event.inputs.springpreview }}' -eq 'on') {
+              New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'spring-preview.flag') | Out-Null
+              Write-Host "springpreview: 已放标志文件，1.5s 后触发示例"
+            }
             for ($i = 0; $i -lt $n; $i++) {
               $g2.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
               # 只存岛带（ISO 取景），否则 640 张整屏 JPEG 有 600MB，产物下载不动

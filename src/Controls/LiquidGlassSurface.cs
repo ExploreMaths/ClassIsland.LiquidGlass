@@ -854,10 +854,11 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var factor = (panel.Width + (_wobble.Width - panel.Width) * strength) / panel.Width;
-        // 上限受交换链留白容纳比例限制：玻璃超出布局宽度的部分会被窗口边缘裁切，
-        // 因此「过冲」最多只能达到 margin 用满为止；收窄方向无裁切问题，保留 0.5 余量。
+        // 只限制「变宽」：玻璃超出布局宽度的部分会被交换链留白裁掉，所以过冲最多到 margin 用满为止。
+        // 收窄方向不会越出窗口，不该受留白限制——旧代码把下限也收到 1-margin，
+        // 结果示例里想缩到 55% 的玻璃只能缩到 77%（560 宽的主界面）。
         var headroom = SpringMarginDip * 2.0 / panel.Width;
-        factor = Math.Clamp(factor, Math.Max(0.5, 1.0 - headroom), Math.Min(1.6, 1.0 + headroom));
+        factor = Math.Clamp(factor, 0.5, Math.Min(1.6, 1.0 + headroom));
         if (Math.Abs(factor - 1) < 0.0005)
         {
             return rects;

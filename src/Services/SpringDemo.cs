@@ -1,8 +1,11 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using ClassIsland.LiquidGlass.Controls;
 using ClassIsland.LiquidGlass.Models;
 
 namespace ClassIsland.LiquidGlass.Services;
@@ -16,12 +19,61 @@ internal static class SpringDemo
 {
     public static void StartIfRequested(GlassSettings settings)
     {
+        // 弹簧示例录屏：等 CI 放好标志文件后再触发，避免靠固定延时猜主窗口什么时候就绪。
+        var previewFlag = Environment.GetEnvironmentVariable("LG_SPRING_PREVIEW");
+        if (!string.IsNullOrWhiteSpace(previewFlag))
+        {
+            _ = RunPreviewAsync(previewFlag);
+            return;
+        }
+
         if (Environment.GetEnvironmentVariable("LG_SPRING_DEMO") != "1")
         {
             return;
         }
 
         _ = RunAsync(settings);
+    }
+
+    /// <summary>
+    /// 按标志文件触发一次「弹簧示例」，触发的是界面按钮调的同一个入口
+    /// （<see cref="LiquidGlassSurface.TriggerSpringPreview"/>），形变全部来自真实弹簧。
+    /// </summary>
+    private static async Task RunPreviewAsync(string flagPath)
+    {
+        Diagnostics.Log("[SpringDemo] 等标志文件触发弹簧示例：" + flagPath);
+
+        for (var i = 0; i < 900; i++)
+        {
+            if (File.Exists(flagPath))
+            {
+                break;
+            }
+
+            await Task.Delay(200);
+        }
+
+        if (!File.Exists(flagPath))
+        {
+            Diagnostics.Log("[SpringDemo] 等标志文件超时，放弃");
+            return;
+        }
+
+        // 录屏先跑一拍再触发，保证最窄那一帧落在录制窗口内。
+        await Task.Delay(1500);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            var surface = LiquidGlassSurface.Current;
+            if (surface is null)
+            {
+                Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
+                return;
+            }
+
+            Diagnostics.Log("[SpringDemo] 录屏触发弹簧示例");
+            surface.TriggerSpringPreview();
+        });
     }
 
     private static async Task RunAsync(GlassSettings settings)
