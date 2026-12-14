@@ -466,9 +466,10 @@ public sealed class LiquidGlassSurface : Control
 
         _rects = rects;
 
-        if (_dwmWriter != null && _backdrop == null)
+        if (_dwmWriter != null)
         {
             // 合成器路径：坐标系取窗口的屏幕矩形（物理像素），行矩形为窗口内 DIP，按缩放换算。
+            // 即使已经回退自绘也要继续写，否则载荷后来上线时手上没有任何参数可读。
             if (TryGetScreenRect(out var winPx))
             {
                 _dwmWriter.Update(rects.ToArray(), (int)Math.Round(winPx.X), (int)Math.Round(winPx.Y),
@@ -476,7 +477,10 @@ public sealed class LiquidGlassSurface : Control
             }
 
             WatchDwmPayload();
-            return;
+            if (!_dwmFallback)
+            {
+                return;
+            }
         }
 
         var ver = ForwardToBackdrop(rects);
@@ -1757,6 +1761,9 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>连续多少秒没读到心跳递增值；到阈值即判定载荷掉线。</summary>
     private int _dwmMissCount;
 
+    /// <summary>是否已回退到插件自绘。回退期间仍继续写参数，等载荷重新上线再收回。</summary>
+    private bool _dwmFallback;
+
     /// <summary>最近一次 DComp 启动失败的原因；设置页将显示该信息，避免误认为正在运行 2.0。</summary>
     public static string? LastCompositionError { get; private set; }
 
@@ -1896,6 +1903,20 @@ public sealed class LiquidGlassSurface : Control
         {
             _dwmLastTick = tick;
             _dwmMissCount = 0;
+
+            // 心跳恢复：载荷重新上线，收回自绘，避免两层玻璃叠在一起。
+            if (_dwmFallback)
+            {
+                _dwmFallback = false;
+                _backdrop?.Hide();
+                Diagnostics.Log("[DWM] 载荷心跳恢复，收回插件自绘玻璃");
+            }
+
+            return;
+        }
+
+        if (_dwmFallback)
+        {
             return;
         }
 
@@ -1905,6 +1926,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _dwmMissCount = 0;
+        _dwmFallback = true;
         Diagnostics.Log("[DWM] 载荷心跳停止，回退到插件自绘玻璃");
         StartBackdrop();
     }

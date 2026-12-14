@@ -1475,9 +1475,31 @@ static bool glass_read_params_file()
     DWORD got = 0;
     SetFilePointer(h, 0, nullptr, FILE_BEGIN);
     const BOOL ok = ReadFile(h, buf, (DWORD)sizeof(buf), &got, nullptr);
+    const DWORD readError = GetLastError();
     CloseHandle(h);
-    if (!ok || got < sizeof(buf)) return false;
-    if (*(const unsigned int*)buf != GLASS_PARAMS_MAGIC) return false;
+
+    static bool loggedShort = false;
+    static bool loggedMagic = false;
+    if (!ok || got < sizeof(buf))
+    {
+        if (!loggedShort)
+        {
+            loggedShort = true;
+            logf("玻璃管线：参数文件读取不全 got=%lu 需要=%lu err=%lu",
+                 (unsigned long)got, (unsigned long)sizeof(buf), (unsigned long)readError);
+        }
+        return false;
+    }
+
+    if (*(const unsigned int*)buf != GLASS_PARAMS_MAGIC)
+    {
+        if (!loggedMagic)
+        {
+            loggedMagic = true;
+            logf("玻璃管线：参数文件魔数不符 %08lX", (unsigned long)*(const unsigned int*)buf);
+        }
+        return false;
+    }
 
     memcpy(&g_params, buf + 16, sizeof(GlassParamsBlock));
     if (g_params.Version != 2 || g_params.Active == 0) return false;
