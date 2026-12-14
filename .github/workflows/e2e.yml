@@ -790,6 +790,10 @@ jobs:
           Write-Host $raw
           $r = $raw | ConvertFrom-Json
           if ($r.error) { throw ("模糊自检报错：" + $r.error) }
+          # 该自检量的是 GPU 采样器与离屏渲染的实际行为；托管运行器用软件光栅，
+          # 线性采样结果与硬件不一致，因此这里只记录不断言，真机仍需通过。
+          $adapter = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ';'
+          $softwareGpu = $adapter -match 'Basic|Hyper-V|WARP|Render Driver|Remote'
           foreach ($c in $r.cases) {
             Write-Host ("sigma={0} 抽头={1} 实测 X={2:N2} Y={3:N2} 二阶差分 X={4:N4} Y={5:N4} 单调={6} 通过={7}" -f
               $c.sigma, $c.taps, $c.measuredX, $c.measuredY, $c.secondDiffX, $c.secondDiffY, $c.monotone, $c.pass)
