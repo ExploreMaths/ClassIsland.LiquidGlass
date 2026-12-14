@@ -53,6 +53,8 @@
   <ItemGroup>
     <None Update="manifest.yml"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <!-- 说明页：manifest 的 readme 指向它，必须进包，否则插件说明加载失败。 -->
+    <None Update="page.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="icon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="Licenses/**/*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
   </ItemGroup>
