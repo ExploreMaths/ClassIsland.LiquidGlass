@@ -602,16 +602,14 @@ public sealed class LiquidGlassSurface : Control
         var items = _itemsControl;
         if (items == null || !items.IsEffectivelyVisible)
         {
-            // 这条早退分支不打明细（明细有帧数上限），但"行数为零"最常见的原因就在此，
-            // 故单独按低频记账，否则日志里只剩"行数=0"而无从判断。
-            if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
+            // 行数为零最常见的原因就在这条早退分支，必须无条件留痕：
+            // 依赖环境变量开关的诊断在 CI 里证明不可靠（子进程可能拿不到继承值）。
+            _geomHiddenTicks++;
+            if (_geomHiddenTicks % 25 == 0)
             {
-                _geomHiddenTicks++;
-                if (_geomHiddenTicks % 25 == 0)
-                {
-                    Diagnostics.Log($"[GEOM] 行源不可用：控件={items != null} " +
-                                    $"可见={(items != null && items.IsEffectivelyVisible)}");
-                }
+                Diagnostics.Log($"[GEOM] 行源不可用：控件={items != null} " +
+                                $"可见={(items != null && items.IsEffectivelyVisible)} " +
+                                $"累计={_geomHiddenTicks}");
             }
 
             return list;
@@ -619,19 +617,15 @@ public sealed class LiquidGlassSurface : Control
 
         var radius = ReadAppSetting<double>("RadiusX", 8);
 
-        // 明细只打前若干帧，否则每帧一次会把诊断日志刷到上万行，"首帧参数"之类又会被淹掉。
-        var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1" && _geomDumpCount < 40;
-        if (dumpGeom)
+        // 明细每帧一次会把日志刷到上万行，故逐容器明细只打前若干帧；总账改为每 25 拍一次，
+        // 既不会淹没关键日志，又能长期反映行源与容器的数量变化。
+        _geomDumpCount++;
+        var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1" && _geomDumpCount <= 40;
+        if (_geomDumpCount % 25 == 0)
         {
-            _geomDumpCount++;
-        }
-
-        if (dumpGeom)
-        {
-            // 行数为 0 有两种来源：行源控件本身没找到/不可见，或容器全被开关注销。
-            // 先打一行总账，再逐容器明细，避免只看到"行数=0"却不知道该往哪查。
             Diagnostics.Log($"[GEOM] 行源控件={_itemsControl != null} 可见={items.IsEffectivelyVisible} " +
-                            $"容器={items.GetRealizedContainers().Count()} 缩放={_windowPixelScale:F2}");
+                            $"容器={items.GetRealizedContainers().Count()} 缩放={_windowPixelScale:F2} " +
+                            $"拍数={_geomDumpCount}");
         }
 
         foreach (var container in items.GetRealizedContainers())
