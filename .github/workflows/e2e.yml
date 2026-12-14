@@ -1004,7 +1004,9 @@ jobs:
           # 放在最后：这是一个独立的 .NET 工程，先跑会和宿主的并行构建抢内存
           # （实测触发过 MSB4166 子节点崩溃）。用宿主同一个 Markdown 引擎、同一台装了
           # 华文中宋的机器，在多个位宽下重排说明页，复现就打印块号与异常栈。
-          dotnet build tools/readme-check -c Release -v q
+          # 直接引用宿主 ClassIsland.Core：同款 Markdown 引擎 + 同款 RichTextStyles，
+          # 标题的固定高度、正文字号都与真机一致。
+          dotnet build tools/readme-check -c Release -v q -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
           if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
           dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/src/README.md
           if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }

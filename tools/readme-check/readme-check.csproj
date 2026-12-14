@@ -1,15 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net8.0-windows</TargetFramework>
     <Nullable>disable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <ClassIslandDir Condition="'$(ClassIslandDir)' == ''">$(MSBuildThisFileDirectory)..\..\..\ClassIsland</ClassIslandDir>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="11.3.6" />
-    <PackageReference Include="Avalonia.Headless" Version="11.3.6" />
-    <PackageReference Include="Avalonia.Skia" Version="11.3.6" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.6" />
-    <PackageReference Include="ClassIsland.Markdown.Avalonia" Version="11.0.3.4" />
+    <ProjectReference Include="$(ClassIslandDir)\ClassIsland.Core\ClassIsland.Core.csproj" />
+    <PackageReference Include="Avalonia.Headless" Version="11.3.17" />
+    <PackageReference Include="Avalonia.Skia" Version="11.3.17" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.17" />
   </ItemGroup>
 </Project>
