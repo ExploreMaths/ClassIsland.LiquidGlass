@@ -1623,6 +1623,14 @@ struct GlassPipe
     ID3D11BlendState* bsPremul = nullptr;
     ID3D11RenderTargetView* frameRtv = nullptr;
     GlassTarget source, down, mid, bg, zero;
+
+    // 上一帧「画玻璃之前」的整帧备份。dwm 是按脏矩形增量合成的，我们上一帧画上去的玻璃
+    // 会留在这一帧的渲染目标里；若直接拿它当背景采样，就会把玻璃自己截进去，
+    // 表现为文本自适应变色时整块玻璃被自己糊住、约一秒后才恢复。
+    ID3D11Texture2D* clean = nullptr;
+    bool cleanValid = false;
+    LONG lastX[8] = {}, lastY[8] = {}, lastW[8] = {}, lastH[8] = {};
+    UINT lastUsed = 0;
 };
 
 static GlassPipe g_pipe;
@@ -1719,6 +1727,7 @@ static bool glass_pipe_ensure()
     sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.source.tex)) || !g_pipe.source.tex) return false;
     if (FAILED(g_dev->CreateShaderResourceView(g_pipe.source.tex, nullptr, &g_pipe.source.srv))) return false;
+    if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.clean)) || !g_pipe.clean) return false;
 
     const UINT hw = W / 2 ? W / 2 : 1;
     const UINT hh = H / 2 ? H / 2 : 1;
@@ -1820,9 +1829,43 @@ static bool glass_pipe_frame()
         }
     }
 
+    g_pipe.lastUsed = used > 8 ? 8 : used;
+    for (UINT i = 0; i < g_pipe.lastUsed; i++)
+    {
+        g_pipe.lastX[i] = bx[i];
+        g_pipe.lastY[i] = by[i];
+        g_pipe.lastW[i] = bw[i];
+        g_pipe.lastH[i] = bh[i];
+    }
+
     const LONG cw = maxX - minX, ch = maxY - minY;
 
+    // 还原上一帧画过玻璃的矩形：这些位置现在装的是我们自己的玻璃，不能当背景采样。
+    if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0)
+    {
+        for (UINT i = 0; i < g_pipe.lastUsed; i++)
+        {
+            D3D11_BOX cb = {};
+            cb.left = (UINT)g_pipe.lastX[i];
+            cb.top = (UINT)g_pipe.lastY[i];
+            cb.front = 0;
+            cb.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+            cb.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+            cb.back = 1;
+            if (cb.right > cb.left && cb.bottom > cb.top && cb.right <= W && cb.bottom <= H)
+            {
+                g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_pipe.lastX[i], (UINT)g_pipe.lastY[i], 0,
+                                             g_pipe.clean, 0, &cb);
+            }
+        }
+    }
+
     g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+    if (g_pipe.clean)
+    {
+        g_ctx->CopyResource(g_pipe.clean, g_rtTex);
+        g_pipe.cleanValid = true;
+    }
     g_ctx->Flush();
 
     ImState saved;

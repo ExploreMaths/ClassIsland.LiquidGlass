@@ -58,6 +58,42 @@ public sealed class LiquidGlassSurface : Control
     private DateTime _demoStart;
     private readonly GlassStyle _style = new();
 
+    /// <summary>弹簧示例的起始时刻；为 <see cref="DateTime.MinValue"/> 表示未在演示。</summary>
+    private DateTime _springPreviewStart = DateTime.MinValue;
+
+    /// <summary>
+    /// 触发一次「收窄后回弹」的弹簧示例。宿主窗口的宽度由宿主自己接管，插件写进去会立刻被夺回，
+    /// 因此示例只在玻璃几何上做形变：视觉上就是岛屿被压缩再弹回，与真实换行时一致。
+    /// </summary>
+    public void TriggerSpringPreview()
+    {
+        _springPreviewStart = DateTime.UtcNow;
+    }
+
+    /// <summary>示例进行中的宽度系数：先快速收窄到 55%，再按阻尼振荡弹回 100%。</summary>
+    private double SpringPreviewFactor(DateTime now)
+    {
+        if (_springPreviewStart == DateTime.MinValue)
+        {
+            return 1.0;
+        }
+
+        var t = (now - _springPreviewStart).TotalSeconds;
+        const double duration = 1.8;
+        if (t >= duration)
+        {
+            _springPreviewStart = DateTime.MinValue;
+            return 1.0;
+        }
+
+        // 前 0.25 秒收窄到 55%，之后按 2.2Hz 阻尼振荡回到 1.0。
+        var shrink = t < 0.25 ? t / 0.25 : 1.0;
+        var decay = Math.Exp(-4.0 * Math.Max(0.0, t - 0.25));
+        var osc = Math.Cos(2.0 * Math.PI * 2.2 * Math.Max(0.0, t - 0.25));
+        var k = 1.0 - 0.45 * shrink * (0.55 + 0.45 * decay * osc);
+        return Math.Clamp(k, 0.5, 1.05);
+    }
+
 
     private ItemsControl? _itemsControl;
     private DispatcherTimer? _timer;
@@ -449,7 +485,17 @@ public sealed class LiquidGlassSurface : Control
             if (_rects.Count > 0)
             {
                 _rects = rects;
-                _backdrop.Hide();
+                _backdrop?.Hide();
+
+                // 合成器路径没有回退窗口可隐藏，只能把「零条带」写给载荷，
+                // 否则玻璃会停在最后一帧不动，表现为长度与背景一起卡死。
+                if (_dwmWriter != null && TryGetScreenRect(out var emptyWin))
+                {
+                    _dwmWriter.Update(Array.Empty<GlassRect>(), (int)Math.Round(emptyWin.X),
+                        (int)Math.Round(emptyWin.Y), _windowPixelScale > 0.05f ? _windowPixelScale : 1.0,
+                        _settings, GetGlassHwnd);
+                }
+
                 Diagnostics.Log("没有可见的行，玻璃隐藏");
             }
 
@@ -476,6 +522,23 @@ public sealed class LiquidGlassSurface : Control
 
         // 弹簧与预设无关：五个预设共用同一实现，仅在长度（X）方向跟随。
         rects = StepSpring(rects, now, dt);
+
+        var previewFactor = SpringPreviewFactor(now);
+        if (previewFactor < 0.9995)
+        {
+            var previewPanel = Union(rects);
+            var centerX = previewPanel.X + previewPanel.Width / 2;
+            var previewed = new List<GlassRect>(rects.Count);
+            foreach (var r in rects)
+            {
+                var w = Math.Max(40, r.Width * previewFactor);
+                var cx = centerX + (r.X + r.Width / 2 - centerX) * previewFactor;
+                previewed.Add(new GlassRect(cx - w / 2, r.Y, w, r.Height,
+                    Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity));
+            }
+
+            rects = previewed;
+        }
 
         if (DemoShrink)
         {
