@@ -1261,7 +1261,7 @@ jobs:
           # 因此按 12×12 单元格取 3×3 采样的均值再比，文字这种高频细节被摊平，
           # 留下的是玻璃真正负责的部分——模糊后的背景色、surface 透明度、边光强度。
           $cell = 12
-          $inSum = 0.0; $inCells = 0; $inWorst = 0.0
+          $inSum = 0.0; $inCells = 0; $inWorst = 0.0; $inSkipped = 0
           foreach ($band in $bands)
           {
             $x0 = $band[0]; $y0 = $band[1]; $ww = $band[2]; $hh = $band[3]
@@ -1282,6 +1282,23 @@ jobs:
                 }
 
                 $d = ([Math]::Abs($ra - $rb) + [Math]::Abs($ga - $gb) + [Math]::Abs($ba - $bb)) / 27.0
+
+                # 含文字的单元格一律排除：dwm 载荷只能把玻璃盖在已合成好的帧上，
+                # 岛屿文字必然被磨砂（绘制顺序决定，非参数差异），拿它去比没有意义。
+                # 判定用参照图单元格内的亮度极差：纯背景平滑，含笔画则剧烈起伏。
+                $lo = 255.0; $hi = 0.0
+                foreach ($oy in 2, ($cell / 2), ($cell - 3))
+                {
+                  foreach ($ox in 2, ($cell / 2), ($cell - 3))
+                  {
+                    $cc = $a.GetPixel($cx + $ox, $cy + $oy)
+                    $lum = ($cc.R + $cc.G + $cc.B) / 3.0
+                    if ($lum -lt $lo) { $lo = $lum }
+                    if ($lum -gt $hi) { $hi = $lum }
+                  }
+                }
+                if (($hi - $lo) -gt 14.0) { $inSkipped++; continue }
+
                 $inSum += $d; $inCells++
                 if ($d -gt $inWorst) { $inWorst = $d }
               }
@@ -1308,7 +1325,7 @@ jobs:
 
           $inMean = if ($inCells -gt 0) { $inSum / $inCells } else { 999 }
           $outMean = if ($outCells -gt 0) { $outSum / $outCells } else { 999 }
-          Write-Host ("同址比对：带内 {0} 格 平均差 {1:F2} 最差 {2:F2}；带外 {3} 点 平均差 {4:F2}" -f $inCells, $inMean, $inWorst, $outCells, $outMean)
+          Write-Host ("同址比对：带内 {0} 格（跳过含文字 {5} 格）平均差 {1:F2} 最差 {2:F2}；带外 {3} 点 平均差 {4:F2}" -f $inCells, $inMean, $inWorst, $outCells, $outMean, $inSkipped)
 
           # 带外必须几乎一致：这是「两图背景相同、坐标对齐」的前提，否则带内数字没有意义。
           if ($outMean -gt 10) { throw ("带外差异 {0:F2} 过大：两图背景不同，比对不成立" -f $outMean) }
