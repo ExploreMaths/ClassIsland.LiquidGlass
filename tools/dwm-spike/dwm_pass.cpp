@@ -12,6 +12,7 @@
  * 3. 每一步都写日志并带 HRESULT，CI 据此断言。
  */
 
+#define NOMINMAX
 #include <windows.h>
 #include <d3d11_4.h>
 #include <cstdio>
