@@ -1379,6 +1379,508 @@ static bool apply_glass_gpu()
     psComp->Release();
     return ok;
 }
+
+// ---------------------------------------------------------------------------
+// 常驻玻璃管线：宿主每帧把窗口矩形与材质参数写进一块具名共享内存，
+// 载荷据此在合成器内部连续绘制，并把被更高层窗口遮住的区域原样贴回。
+// ---------------------------------------------------------------------------
+
+#pragma pack(push, 1)
+struct GlassBandParam
+{
+    LONG X, Y, W, H;      // 屏幕像素坐标
+    float Radius;
+    float Opacity;
+};
+
+struct GlassParamsBlock
+{
+    UINT32 Version;       // 2
+    UINT32 Active;        // 1 = 需要绘制
+    UINT32 BandCount;
+    LONG ScreenX, ScreenY; // 屏幕原点（虚拟桌面坐标）
+    UINT32 ScreenW, ScreenH;
+    float RefractionHeight, RefractionAmount, BlurRadius;
+    float Saturation, Brightness, Contrast;
+    float SurfaceOpacity, HighlightOpacity, InnerShadowOpacity;
+    float StrokeWidth, StrokeBlur, ShadowRadius;
+    UINT32 Chromatic, DepthEffect, HighlightStyle;
+    UINT32 OccluderCount;
+    GlassBandParam Bands[8];
+    LONG Occluders[16][4];  // 屏幕像素坐标：left, top, right, bottom
+};
+#pragma pack(pop)
+
+#define GLASS_PARAMS_NAME L"Local\\ClassIsland.LiquidGlass.DwmParams"
+
+static GlassParamsBlock g_params;
+static bool g_paramsValid = false;
+static LONG g_lastDrawMs = 0;
+
+/// 读取宿主写入的参数块；句柄与视图只取一次，之后每帧直接读内存。
+static bool glass_read_params()
+{
+    static HANDLE mapping = nullptr;
+    static GlassParamsBlock* view = nullptr;
+
+    if (!mapping)
+    {
+        mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, GLASS_PARAMS_NAME);
+        if (!mapping) return false;
+        view = (GlassParamsBlock*)MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, sizeof(GlassParamsBlock));
+        if (!view) return false;
+        logf("玻璃管线：已接上宿主的参数块");
+    }
+
+    if (!view) return false;
+    if (view->Version != 2 || view->Active == 0) return false;
+
+    g_params = *view;
+    g_paramsValid = true;
+    return true;
+}
+
+/// 没有宿主参数时的默认布置：屏幕中部一块，用于自检。
+static void glass_default_params()
+{
+    ZeroMemory(&g_params, sizeof(g_params));
+    g_params.Version = 2;
+    g_params.Active = 1;
+    g_params.BandCount = 1;
+    g_params.ScreenX = 0;
+    g_params.ScreenY = 0;
+    g_params.ScreenW = g_rtDesc.Width;
+    g_params.ScreenH = g_rtDesc.Height;
+    g_params.Bands[0].X = (LONG)g_rtDesc.Width / 8;
+    g_params.Bands[0].Y = (LONG)g_rtDesc.Height / 2;
+    g_params.Bands[0].W = (LONG)g_rtDesc.Width / 2;
+    g_params.Bands[0].H = (LONG)g_rtDesc.Height / 4;
+    g_params.Bands[0].Radius = 24.f;
+    g_params.Bands[0].Opacity = 1.f;
+    g_params.RefractionHeight = 12.f;
+    g_params.RefractionAmount = 24.f;
+    g_params.BlurRadius = 2.f;
+    g_params.Saturation = 1.5f;
+    g_params.Brightness = 0.f;
+    g_params.Contrast = 1.f;
+    g_params.SurfaceOpacity = 0.3f;
+    g_params.HighlightOpacity = 1.f;
+    g_params.InnerShadowOpacity = 0.f;
+    g_params.StrokeWidth = 2.f;
+    g_params.StrokeBlur = 0.25f;
+    g_params.ShadowRadius = 24.f;
+    g_params.Chromatic = 0;
+    g_params.DepthEffect = 0;
+    g_params.HighlightStyle = 0;
+    g_paramsValid = true;
+}
+
+struct GlassPipe
+{
+    bool ready = false;
+    UINT W = 0, H = 0;
+
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* psDown = nullptr;
+    ID3D11PixelShader* psBlur = nullptr;
+    ID3D11PixelShader* psComp = nullptr;
+    ID3D11Buffer* cb = nullptr;
+    ID3D11SamplerState* smp = nullptr;
+    ID3D11RasterizerState* rs = nullptr;
+    ID3D11RenderTargetView* frameRtv = nullptr;
+    GlassTarget source, down, mid, bg, zero;
+};
+
+static GlassPipe g_pipe;
+
+static bool glass_pipe_ensure()
+{
+    const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
+    if (g_pipe.ready && g_pipe.W == W && g_pipe.H == H) return true;
+
+    // 分辨率变化：整条管线重建。
+    if (g_pipe.ready)
+    {
+        if (g_pipe.frameRtv) g_pipe.frameRtv->Release();
+        g_pipe.source.release();
+        g_pipe.down.release();
+        g_pipe.mid.release();
+        g_pipe.bg.release();
+        g_pipe.zero.release();
+        g_pipe.ready = false;
+    }
+
+    if (!g_pipe.vs)
+    {
+        char* src = read_text_file(L"" GLASS_HLSL_PATH);
+        if (!src)
+        {
+            logf("玻璃管线：读不到 %s", GLASS_HLSL_PATH);
+            return false;
+        }
+        ID3DBlob* vsb = compile_entry(src, "VSMain", "vs_5_0");
+        ID3DBlob* dnb = compile_entry(src, "PSDown", "ps_5_0");
+        ID3DBlob* blb = compile_entry(src, "PSBlurDense", "ps_5_0");
+        ID3DBlob* cpb = compile_entry(src, "PSComposite", "ps_5_0");
+        HeapFree(GetProcessHeap(), 0, src);
+        if (!vsb || !dnb || !blb || !cpb)
+        {
+            if (vsb) vsb->Release();
+            if (dnb) dnb->Release();
+            if (blb) blb->Release();
+            if (cpb) cpb->Release();
+            return false;
+        }
+        g_dev->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_pipe.vs);
+        g_dev->CreatePixelShader(dnb->GetBufferPointer(), dnb->GetBufferSize(), nullptr, &g_pipe.psDown);
+        g_dev->CreatePixelShader(blb->GetBufferPointer(), blb->GetBufferSize(), nullptr, &g_pipe.psBlur);
+        g_dev->CreatePixelShader(cpb->GetBufferPointer(), cpb->GetBufferSize(), nullptr, &g_pipe.psComp);
+        vsb->Release();
+        dnb->Release();
+        blb->Release();
+        cpb->Release();
+        if (!g_pipe.vs || !g_pipe.psDown || !g_pipe.psBlur || !g_pipe.psComp) return false;
+
+        D3D11_BUFFER_DESC cbd = {};
+        cbd.ByteWidth = sizeof(GlassCb);
+        cbd.Usage = D3D11_USAGE_DYNAMIC;
+        cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        if (FAILED(g_dev->CreateBuffer(&cbd, nullptr, &g_pipe.cb))) return false;
+
+        D3D11_SAMPLER_DESC smpDesc = {};
+        smpDesc.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        smpDesc.AddressU = smpDesc.AddressV = smpDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        smpDesc.MaxLOD = D3D11_FLOAT32_MAX;
+        if (FAILED(g_dev->CreateSamplerState(&smpDesc, &g_pipe.smp))) return false;
+
+        D3D11_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D11_FILL_SOLID;
+        rd.CullMode = D3D11_CULL_NONE;
+        rd.ScissorEnable = TRUE;
+        rd.DepthClipEnable = TRUE;
+        if (FAILED(g_dev->CreateRasterizerState(&rd, &g_pipe.rs))) return false;
+    }
+
+    D3D11_TEXTURE2D_DESC sd = g_rtDesc;
+    sd.Usage = D3D11_USAGE_DEFAULT;
+    sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    sd.CPUAccessFlags = 0;
+    sd.MipLevels = 1;
+    sd.ArraySize = 1;
+    sd.SampleDesc.Count = 1;
+    sd.SampleDesc.Quality = 0;
+    sd.MiscFlags = 0;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.source.tex)) || !g_pipe.source.tex) return false;
+    if (FAILED(g_dev->CreateShaderResourceView(g_pipe.source.tex, nullptr, &g_pipe.source.srv))) return false;
+
+    const UINT hw = W / 2 ? W / 2 : 1;
+    const UINT hh = H / 2 ? H / 2 : 1;
+    if (!make_target(g_dev, hw, hh, DXGI_FORMAT_B8G8R8A8_UNORM, true, &g_pipe.down) ||
+        !make_target(g_dev, hw, hh, DXGI_FORMAT_B8G8R8A8_UNORM, true, &g_pipe.mid) ||
+        !make_target(g_dev, hw, hh, DXGI_FORMAT_B8G8R8A8_UNORM, true, &g_pipe.bg) ||
+        !make_target(g_dev, 1, 1, DXGI_FORMAT_B8G8R8A8_UNORM, true, &g_pipe.zero))
+    {
+        return false;
+    }
+
+    if (FAILED(g_dev->CreateRenderTargetView(g_rtTex, nullptr, &g_pipe.frameRtv))) return false;
+
+    g_pipe.W = W;
+    g_pipe.H = H;
+    g_pipe.ready = true;
+    logf("玻璃管线：就绪 %ux%u", W, H);
+    return true;
+}
+
+static void glass_pipe_release()
+{
+    if (g_pipe.frameRtv) { g_pipe.frameRtv->Release(); g_pipe.frameRtv = nullptr; }
+    g_pipe.source.release();
+    g_pipe.down.release();
+    g_pipe.mid.release();
+    g_pipe.bg.release();
+    g_pipe.zero.release();
+    g_pipe.ready = false;
+}
+
+/// 每帧在合成器内部绘制玻璃。参数来自宿主共享内存，缺失时用默认布置。
+static bool glass_pipe_frame()
+{
+    if (!g_ctx || !g_rtTex || !g_dev) return false;
+    if (!glass_pipe_ensure()) return false;
+
+    if (!glass_read_params() && !g_paramsValid) glass_default_params();
+    if (!g_paramsValid || g_params.Active == 0) return false;
+
+    const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
+
+    // 画布取所有条带的并集：合成趟一次把整组玻璃画完，只多画了中间的空隙。
+    LONG minX = LONG_MAX, minY = LONG_MAX, maxX = LONG_MIN, maxY = LONG_MIN;
+    UINT used = 0;
+    LONG bx[8] = {}, by[8] = {}, bw[8] = {}, bh[8] = {};
+    float brad[8] = {}, bop[8] = {};
+    for (UINT i = 0; i < g_params.BandCount && i < 8; i++)
+    {
+        const LONG ox = g_params.Bands[i].X - g_params.ScreenX;
+        const LONG oy = g_params.Bands[i].Y - g_params.ScreenY;
+        const LONG ow = g_params.Bands[i].W;
+        const LONG oh = g_params.Bands[i].H;
+        if (ow <= 0 || oh <= 0) continue;
+        if (ox < 0 || oy < 0 || ox + ow > (LONG)W || oy + oh > (LONG)H) continue;
+        bx[used] = ox;
+        by[used] = oy;
+        bw[used] = ow;
+        bh[used] = oh;
+        brad[used] = g_params.Bands[i].Radius;
+        bop[used] = g_params.Bands[i].Opacity > 0.f ? g_params.Bands[i].Opacity : 1.f;
+        if (ox < minX) minX = ox;
+        if (oy < minY) minY = oy;
+        if (ox + ow > maxX) maxX = ox + ow;
+        if (oy + oh > maxY) maxY = oy + oh;
+        used++;
+    }
+    if (used == 0) return false;
+
+    const LONG cw = maxX - minX, ch = maxY - minY;
+
+    g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+    g_ctx->Flush();
+
+    ImState saved;
+    save_state(g_ctx, &saved);
+    g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+
+    auto upload = [&](const GlassCb& data)
+    {
+        D3D11_MAPPED_SUBRESOURCE m = {};
+        if (SUCCEEDED(g_ctx->Map(g_pipe.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m)))
+        {
+            memcpy(m.pData, &data, sizeof(data));
+            g_ctx->Unmap(g_pipe.cb, 0);
+        }
+    };
+
+    auto bindCommon = [&]()
+    {
+        g_ctx->IASetInputLayout(nullptr);
+        g_ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        g_ctx->VSSetShader(g_pipe.vs, nullptr, 0);
+        ID3D11Buffer* cbs[1] = {g_pipe.cb};
+        g_ctx->PSSetConstantBuffers(0, 1, cbs);
+        ID3D11SamplerState* samplers[1] = {g_pipe.smp};
+        g_ctx->PSSetSamplers(0, 1, samplers);
+        g_ctx->RSSetState(g_pipe.rs);
+        g_ctx->Draw(3, 0);
+    };
+
+    const float blurSigmaTex = g_params.BlurRadius * 0.5f;
+    float blurTapsF = (float)(int)ceil(3.0 * blurSigmaTex / 1.3);
+    if (blurTapsF < 3.f) blurTapsF = 3.f;
+    if (blurTapsF > 40.f) blurTapsF = 40.f;
+    const float blurStepTexF = (float)(3.0 * blurSigmaTex / blurTapsF);
+    const UINT hw = W / 2 ? W / 2 : 1;
+    const UINT hh = H / 2 ? H / 2 : 1;
+    const float stepX = blurStepTexF / (float)hw;
+    const float stepY = blurStepTexF / (float)hh;
+
+    GlassCb c = {};
+    c.SX = (float)W;
+    c.SY = (float)H;
+    c.RefractionHeight = g_params.RefractionHeight > 1.f ? g_params.RefractionHeight : 1.f;
+    c.RefractionAmount = g_params.RefractionAmount;
+    c.BlurRadius = g_params.BlurRadius;
+    c.Saturation = g_params.Saturation;
+    c.Brightness = g_params.Brightness;
+    c.Contrast = g_params.Contrast;
+    c.Opacity = g_params.SurfaceOpacity;
+    c.HighlightOpacity = g_params.HighlightOpacity;
+    c.InnerShadowOpacity = g_params.InnerShadowOpacity;
+    c.Chromatic = (float)g_params.Chromatic;
+    c.DepthEffect = (float)g_params.DepthEffect;
+    c.StrokeWidth = g_params.StrokeWidth > 1.f ? g_params.StrokeWidth : 1.f;
+    c.StrokeBlur = g_params.StrokeBlur;
+    c.HighlightStyle = (float)g_params.HighlightStyle;
+    c.RefractionPad = g_params.BlurRadius > 0.1f ? (float)ceil(g_params.BlurRadius * 3.0) : 0.f;
+    c.Pad1 = 0.f;
+    c.Pad2 = 0.f;
+    c.PointerOn = 0.f;
+    c.BandO0[0] = bop[0]; c.BandO0[1] = bop[1]; c.BandO0[2] = bop[2]; c.BandO0[3] = bop[3];
+    c.BandO1[0] = bop[4]; c.BandO1[1] = bop[5]; c.BandO1[2] = bop[6]; c.BandO1[3] = bop[7];
+
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = 0.f;
+    vp.TopLeftY = 0.f;
+    vp.Width = (float)hw;
+    vp.Height = (float)hh;
+    vp.MinDepth = 0.f;
+    vp.MaxDepth = 1.f;
+    D3D11_RECT sc = {};
+    sc.left = 0;
+    sc.top = 0;
+    sc.right = (LONG)hw;
+    sc.bottom = (LONG)hh;
+
+    // 第一趟：整屏降采样 + 色控。
+    GlassCb cbDown = c;
+    cbDown.BX = (float)W;
+    cbDown.BY = (float)H;
+    cbDown.OX = 0.f;
+    cbDown.OY = 0.f;
+    cbDown.FullRes = 0.f;
+    upload(cbDown);
+
+    ID3D11RenderTargetView* rtDown[1] = {g_pipe.down.rtv};
+    g_ctx->OMSetRenderTargets(1, rtDown, nullptr);
+    g_ctx->RSSetViewports(1, &vp);
+    g_ctx->RSSetScissorRects(1, &sc);
+    ID3D11ShaderResourceView* srvSrc[1] = {g_pipe.source.srv};
+    g_ctx->PSSetShaderResources(0, 1, srvSrc);
+    g_ctx->PSSetShader(g_pipe.psDown, nullptr, 0);
+    bindCommon();
+
+    // 第二、三趟：分离方向的稠密高斯。
+    auto blurPass = [&](GlassTarget* from, GlassTarget* to, float dx, float dy)
+    {
+        GlassCb cbBlur = cbDown;
+        cbBlur.BDX = dx;
+        cbBlur.BDY = dy;
+        cbBlur.BlurTaps = blurTapsF;
+        cbBlur.BlurStepTex = blurStepTexF;
+        cbBlur.BlurSigmaTex = blurSigmaTex;
+        upload(cbBlur);
+
+        ID3D11RenderTargetView* rtTo[1] = {to->rtv};
+        g_ctx->OMSetRenderTargets(1, rtTo, nullptr);
+        g_ctx->RSSetViewports(1, &vp);
+        g_ctx->RSSetScissorRects(1, &sc);
+        ID3D11ShaderResourceView* srvFrom[1] = {from->srv};
+        g_ctx->PSSetShaderResources(0, 1, srvFrom);
+        g_ctx->PSSetShader(g_pipe.psBlur, nullptr, 0);
+        bindCommon();
+    };
+    blurPass(&g_pipe.down, &g_pipe.mid, stepX, 0.f);
+    blurPass(&g_pipe.mid, &g_pipe.bg, 0.f, stepY);
+
+    // 第四趟：在并集矩形内合成全部条带。
+    GlassCb cbComp = c;
+    cbComp.BX = (float)cw;
+    cbComp.BY = (float)ch;
+    cbComp.OX = (float)minX;
+    cbComp.OY = (float)minY;
+    cbComp.TX = (float)W;
+    cbComp.TY = (float)H;
+    cbComp.FullRes = 1.f;
+    cbComp.ApplyColor = 0.f;
+    cbComp.BandCount = (float)used;
+    for (UINT i = 0; i < used; i++)
+    {
+        float* band = (i == 0) ? cbComp.Band0 : (i == 1) ? cbComp.Band1 : (i == 2) ? cbComp.Band2 :
+                      (i == 3) ? cbComp.Band3 : (i == 4) ? cbComp.Band4 : (i == 5) ? cbComp.Band5 :
+                      (i == 6) ? cbComp.Band6 : cbComp.Band7;
+        band[0] = (float)(bx[i] - minX);
+        band[1] = (float)(by[i] - minY);
+        band[2] = (float)bw[i];
+        band[3] = (float)bh[i];
+    }
+    cbComp.BR0 = brad[0]; cbComp.BR1 = brad[1]; cbComp.BR2 = brad[2]; cbComp.BR3 = brad[3];
+    cbComp.BR4 = brad[4]; cbComp.BR5 = brad[5]; cbComp.BR6 = brad[6]; cbComp.BR7 = brad[7];
+    upload(cbComp);
+
+    D3D11_VIEWPORT vpBand = {};
+    vpBand.TopLeftX = (float)minX;
+    vpBand.TopLeftY = (float)minY;
+    vpBand.Width = (float)cw;
+    vpBand.Height = (float)ch;
+    vpBand.MinDepth = 0.f;
+    vpBand.MaxDepth = 1.f;
+    D3D11_RECT scBand = {};
+    scBand.left = minX;
+    scBand.top = minY;
+    scBand.right = maxX;
+    scBand.bottom = maxY;
+
+    ID3D11RenderTargetView* rtFrame[1] = {g_pipe.frameRtv};
+    g_ctx->OMSetRenderTargets(1, rtFrame, nullptr);
+    g_ctx->RSSetViewports(1, &vpBand);
+    g_ctx->RSSetScissorRects(1, &scBand);
+    ID3D11ShaderResourceView* srvs[3] = {g_pipe.bg.srv, g_pipe.zero.srv, g_pipe.zero.srv};
+    g_ctx->PSSetShaderResources(0, 3, srvs);
+    g_ctx->PSSetShader(g_pipe.psComp, nullptr, 0);
+    bindCommon();
+
+    // 被更高层窗口遮住的部分必须保持原样：从备份纹理把这些矩形整块贴回。
+    ID3D11RenderTargetView* noneRtv[1] = {nullptr};
+    g_ctx->OMSetRenderTargets(1, noneRtv, nullptr);
+    ID3D11ShaderResourceView* noSrv[3] = {nullptr, nullptr, nullptr};
+    g_ctx->PSSetShaderResources(0, 3, noSrv);
+
+    for (UINT i = 0; i < g_params.OccluderCount && i < 16; i++)
+    {
+        LONG x0 = g_params.Occluders[i][0] - g_params.ScreenX;
+        LONG y0 = g_params.Occluders[i][1] - g_params.ScreenY;
+        LONG x1 = g_params.Occluders[i][2] - g_params.ScreenX;
+        LONG y1 = g_params.Occluders[i][3] - g_params.ScreenY;
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > (LONG)W) x1 = (LONG)W;
+        if (y1 > (LONG)H) y1 = (LONG)H;
+        if (x1 <= x0 || y1 <= y0) continue;
+
+        D3D11_BOX box = {};
+        box.left = (UINT)x0;
+        box.top = (UINT)y0;
+        box.front = 0;
+        box.right = (UINT)x1;
+        box.bottom = (UINT)y1;
+        box.back = 1;
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)x0, (UINT)y0, 0, g_pipe.source.tex, 0, &box);
+    }
+
+    // 首帧结束后导出一张整帧画面，供与 DComp 路径同址比对。
+    static LONG bmpSaved = 0;
+    if (InterlockedCompareExchange(&bmpSaved, 1, 0) == 0)
+    {
+        D3D11_TEXTURE2D_DESC stg = g_rtDesc;
+        stg.Usage = D3D11_USAGE_STAGING;
+        stg.BindFlags = 0;
+        stg.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        stg.MipLevels = 1;
+        stg.ArraySize = 1;
+        stg.SampleDesc.Count = 1;
+        stg.SampleDesc.Quality = 0;
+        stg.MiscFlags = 0;
+
+        ID3D11Texture2D* stage = nullptr;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&stg, nullptr, &stage)) && stage)
+        {
+            g_ctx->CopyResource(stage, g_rtTex);
+            g_ctx->Flush();
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m)))
+            {
+                const bool ok = write_bmp32("C:\\Windows\\Temp\\dwm-glass.bmp",
+                                            (const unsigned char*)m.pData, (int)W, (int)H, (int)m.RowPitch);
+                g_ctx->Unmap(stage, 0);
+                logf("玻璃管线：已导出首帧画面 bmp=%d", (int)ok);
+            }
+            stage->Release();
+        }
+    }
+
+    restore_state(g_ctx, &saved);
+
+    // 每帧只打一条心跳，避免日志把 IO 拖慢。
+    static LONG frameLogged = 0;
+    const LONG frame = InterlockedIncrement(&frameLogged);
+    if (frame == 1 || frame % 120 == 0)
+    {
+        logf("玻璃管线：第 %ld 帧 条带=%u 画布=%ld,%ld %ldx%ld 遮挡=%u",
+             (long)frame, used, minX, minY, cw, ch, g_params.OccluderCount);
+    }
+    return true;
+}
 /// 由跳板每次 PreRender 调用进入。必须保持轻量。
 extern "C" void DwmPassTick(void* self)
 {
@@ -1409,36 +1911,39 @@ extern "C" void DwmPassTick(void* self)
     if (!g_band) return;
 
     const LONG frame = InterlockedIncrement(&g_framesDrawn);
-    if (frame > 180) return;
 
-    D3D11_BOX src = {};
-    src.left = 0;
-    src.top = 0;
-    src.front = 0;
-    src.right = 640;
-    src.bottom = 96;
-    src.back = 1;
-
-    g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &src);
-
+    // 首帧仍写入测试色带并回读，作为「确实改到了 dwm 的合成画面」的硬证据。
     if (frame == 1)
     {
+        D3D11_BOX src = {};
+        src.left = 0;
+        src.top = 0;
+        src.front = 0;
+        src.right = 640;
+        src.bottom = 96;
+        src.back = 1;
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &src);
         g_ctx->Flush();
         verify_readback();
         logf("首帧写入完成");
+    }
 
-        // 首帧回读确认之后，在同一张合成纹理上用同一份 HLSL 画出玻璃；
-        // 着色器管线不可用时退回近似的 CPU 实现，保证仍有画面可看。
-        if (!apply_glass_gpu())
+    if (frame > 240) return;
+
+    const LONG now = GetTickCount();
+    if (now - g_lastDrawMs < 8) return;
+    g_lastDrawMs = now;
+
+    // 玻璃管线不可用时退回近似的 CPU 实现，保证仍有画面可看。
+    if (!glass_pipe_frame())
+    {
+        static bool cpuDone = false;
+        if (!cpuDone && frame == 1)
         {
+            cpuDone = true;
             logf("玻璃 GPU：管线不可用，退回 CPU 近似");
             apply_glass_demo();
         }
-    }
-
-    if (frame == 180)
-    {
-        logf("写入结束 共 %ld 帧", (long)frame);
     }
 }
 
