@@ -605,7 +605,7 @@ public sealed class LiquidGlassSurface : Control
             // 行数为零最常见的原因就在这条早退分支，必须无条件留痕：
             // 依赖环境变量开关的诊断在 CI 里证明不可靠（子进程可能拿不到继承值）。
             _geomHiddenTicks++;
-            if (_geomHiddenTicks % 25 == 0)
+            if (_geomHiddenTicks == 1 || _geomHiddenTicks % 25 == 0)
             {
                 Diagnostics.Log($"[GEOM] 行源不可用：控件={items != null} " +
                                 $"可见={(items != null && items.IsEffectivelyVisible)} " +
@@ -740,13 +740,18 @@ public sealed class LiquidGlassSurface : Control
             // 行源可见、边框也在，却一行都没留下：只可能是整行的透明度被算成 0
             // （宿主把主窗口整体淡出时，沿祖先链累乘会得到 0）。低频记录候选值便于定位。
             _geomEmptyTicks++;
-            if (_geomEmptyTicks % 25 == 0)
+            if (_geomEmptyTicks == 1 || _geomEmptyTicks % 25 == 0)
             {
                 var alphas = string.Join(",", list.Select(r => r.Opacity.ToString("F2")));
                 Diagnostics.Log($"[GEOM] 无有效行：候选={list.Count} 透明度=[{alphas}]");
             }
 
             return new List<GlassRect>();
+        }
+
+        if (_geomDumpCount % 25 == 0)
+        {
+            Diagnostics.Log($"[GEOM] 测量完成：候选={list.Count} 有效={visible.Count}");
         }
 
         // 每一行独立成块：不再把多行并成一条整岛。
