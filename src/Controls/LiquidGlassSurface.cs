@@ -69,7 +69,10 @@ public sealed class LiquidGlassSurface : Control
         _springPreviewStart = DateTime.UtcNow;
     }
 
-    /// <summary>示例进行中的宽度系数：先快速收窄到约 55%，再按阻尼振荡弹回 1.0。</summary>
+    /// <summary>
+    /// 示例进行中的宽度系数：起点就是最窄（55%），之后按阻尼振荡展开回 1.0。
+    /// 不做渐进的收窄过程——上游换行是瞬时变短，再靠弹簧把宽度带回去，收窄本身没有缓动。
+    /// </summary>
     private double SpringPreviewFactor(DateTime now)
     {
         if (_springPreviewStart == DateTime.MinValue)
@@ -78,19 +81,20 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var t = (now - _springPreviewStart).TotalSeconds;
-        const double duration = 1.8;
+        const double duration = 1.4;
         if (t >= duration)
         {
             _springPreviewStart = DateTime.MinValue;
             return 1.0;
         }
 
-        var shrink = t < 0.25 ? t / 0.25 : 1.0;
-        var elapsed = Math.Max(0.0, t - 0.25);
-        var decay = Math.Exp(-4.0 * elapsed);
-        var osc = Math.Cos(2.0 * Math.PI * 2.2 * elapsed);
-        var k = 1.0 - 0.45 * shrink * (0.55 + 0.45 * decay * osc);
-        return Math.Clamp(k, 0.5, 1.05);
+        // t = 0 时 k = 0.55（瞬时最窄），随后阻尼振荡回到 1。
+        // 收窄侧取 0.45 的幅度以保证「明显变短」，过冲侧只留 0.08，避免玻璃比岛屿还宽。
+        var decay = Math.Exp(-4.5 * t);
+        var osc = Math.Cos(2.0 * Math.PI * 2.0 * t);
+        var amplitude = osc >= 0 ? 0.45 : 0.08;
+        var k = 1.0 - amplitude * decay * osc;
+        return Math.Clamp(k, 0.5, 1.06);
     }
     private readonly GlassStyle _style = new();
 
