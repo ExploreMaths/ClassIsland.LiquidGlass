@@ -68,6 +68,12 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>是否曾经读到过载荷心跳。读到过即视为载荷已常驻，不再因静置心跳停滞而回退。</summary>
     private bool _dwmSeenOnce;
 
+    /// <summary>参数写出器建立的时刻。载荷注入有延迟，回退判定须留出上线窗口。</summary>
+    private DateTime _dwmWriterStartAt = DateTime.UtcNow;
+
+    /// <summary>载荷上线宽限：这段时间内没有心跳也不算掉线，避免与注入过程抢跑。</summary>
+    private const double PayloadGraceSeconds = 90.0;
+
     /// <summary>是否成功提交过窗口屏幕矩形；用于在取不到矩形时只记一次原因。</summary>
     private bool _dwmWinRectOk;
 
@@ -1905,6 +1911,7 @@ public sealed class LiquidGlassSurface : Control
 
             _dwmLastTick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
             _dwmLastTickAt = DateTime.UtcNow;
+            _dwmWriterStartAt = DateTime.UtcNow;
             _dwmMissCount = 0;
             _dwmWatchFrame = 0;
             return;
@@ -2012,6 +2019,13 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        // 载荷可能还在注入途中：给它足够长的上线窗口，避免"宿主先起、载荷后到"时
+        // 先闪出一层自绘玻璃、随后又和载荷叠成两层。
+        if ((now - _dwmWriterStartAt).TotalSeconds < PayloadGraceSeconds)
+        {
+            return;
+        }
+
         if (++_dwmMissCount < 3)
         {
             return;
@@ -2019,7 +2033,7 @@ public sealed class LiquidGlassSurface : Control
 
         _dwmMissCount = 0;
         _dwmFallback = true;
-        Diagnostics.Log("[DWM] 载荷心跳停止，回退到插件自绘玻璃");
+        Diagnostics.Log($"[DWM] 载荷心跳未出现（等待 {(now - _dwmWriterStartAt).TotalSeconds:F0}s），回退到插件自绘玻璃");
         StartBackdrop();
     }
 
