@@ -126,6 +126,7 @@ on:
 
 jobs:
   e2e:
+    needs: dwm-payload
     runs-on: windows-latest
     # 每个启动步骤都要带上：自检只在第一次创建玻璃时跑，放在作业级环境里才不会漏。
     env:
@@ -216,10 +217,17 @@ jobs:
         run: |
           git clone https://github.com/ClassIsland/ClassIsland.git ../ClassIsland
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: dwm-payload
+          path: out/dwm-dist
+
       - name: Build plugin package
         shell: pwsh
         run: |
-          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q
+          # 并行构建时 MSBuild 子节点会偶发直接崩掉（MSB4166，连跑两次都撞上），
+          # 这里改成串行；代价是慢几分钟，换的是不再被环境抖动误判成代码问题。
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1
           $src = "src/bin/x64/Release/net8.0"
           $dst = "out/cipx"
           # 仓库里可能残留上一次打包的 out/cipx，先清干净再复制；
@@ -229,6 +237,9 @@ jobs:
           # Vortice.*.dll 必须一起进 cipx：插件引用了 Direct3D11/DXGI/DirectComposition，
           # 少了任何一个，JIT 到 DComp 路径时才会抛 FileNotFoundException。
           Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
+          # 载荷与注入脚本随插件分发，CI 包必须和发布包同构，否则这里测的路径与用户拿到的不是一份东西。
+          New-Item -ItemType Directory -Force "$dst/dwm" | Out-Null
+          Copy-Item "out/dwm-dist/*" "$dst/dwm" -Force
           Copy-Item "$src/Vortice.*.dll" $dst -Force
           Copy-Item "$src/SharpGen.Runtime*.dll" $dst -Force
           Copy-Item "$src/Licenses" $dst -Recurse -Force
