@@ -544,8 +544,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             Title = "上传诊断日志",
             Content = panel,
-            Width = 360,
-            SizeToContent = SizeToContent.Height,
+            // 宽高都跟着内容走：完成态的短链接有多长，窗口就多宽。
+            SizeToContent = SizeToContent.WidthAndHeight,
+            MinWidth = 300,
+            MaxWidth = 560,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
@@ -586,11 +588,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             {
                 Text = result.Url,
                 // 等宽字体，短码里的 O/0、l/1 一眼可分。
-                FontFamily = new FontFamily("Consolas, Cascadia Mono, Menlo, DejaVu Sans Mono, monospace"),
+                FontFamily = new FontFamily("Cascadia Code, Consolas, Cascadia Mono, DejaVu Sans Mono, monospace"),
                 // 18px：短链接（26 字符）在 360 宽弹窗里正好一行，不折行。
                 FontSize = 18,
                 FontWeight = FontWeight.Bold,
-                TextWrapping = TextWrapping.Wrap,
+                TextWrapping = TextWrapping.NoWrap,
                 TextAlignment = TextAlignment.Center,
                 HorizontalAlignment = HorizontalAlignment.Center
             });
