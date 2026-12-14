@@ -1080,7 +1080,7 @@ jobs:
           Copy-Item -LiteralPath $diag.FullName -Destination out/dwm-host-diag.log -Force
           $text = Get-Content $diag.FullName -Raw -Encoding UTF8
           if ($text -notmatch '\[DWM\] 宿主侧接管') { throw '宿主没有切到合成器路径' }
-          if ($text -notmatch '\[DWM\] 参数块已建立') { throw '宿主没有建立参数块' }
+          if ($text -notmatch '\[DWM\] 参数文件已建立') { throw '宿主没有建立参数文件' }
 
           $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
           Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
@@ -1094,7 +1094,7 @@ jobs:
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
           $ptext = Get-Content $pass -Raw -Encoding UTF8
           if ($ptext -notmatch '首帧写入完成') { throw '载荷没有完成首帧绘制' }
-          if ($ptext -notmatch '已接上宿主的参数块') { throw '载荷没有读到宿主的参数块' }
+          if ($ptext -notmatch '已接上宿主的参数文件') { throw '载荷没有读到宿主的参数' }
           # 第 N 帧的条带数应与宿主写入的一致，用来区分"读了参数"与"还在用默认布置"。
           $bandLine = ($ptext -split "`n" | Where-Object { $_ -match '玻璃管线：第 \d+ 帧' } | Select-Object -Last 1)
           if (-not $bandLine) { throw '载荷没有连续绘制的帧记录' }

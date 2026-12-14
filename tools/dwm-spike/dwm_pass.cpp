@@ -24,6 +24,7 @@
 #include <vector>
 #include <algorithm>
 #include <wchar.h>
+#include <cstring>
 
 #include "MinHook.h"
 
@@ -1448,9 +1449,72 @@ static GlassParamsBlock g_params;
 static bool g_paramsValid = false;
 static LONG g_lastDrawMs = 0;
 
+#define GLASS_PARAMS_FILE "C:\\Windows\\Temp\\ClassIsland.LiquidGlass.dwmparams.bin"
+#define GLASS_PARAMS_MAGIC 0x3147504Cu
+
+/// 从落盘文件读一帧参数。dwm 里读不到具名共享内存（实测 err=2，两端同会话）时靠这条通道。
+static bool glass_read_params_file()
+{
+    static bool loggedOpenFail = false;
+    static bool loggedOk = false;
+
+    HANDLE h = CreateFileA(GLASS_PARAMS_FILE, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+    {
+        if (!loggedOpenFail)
+        {
+            loggedOpenFail = true;
+            logf("玻璃管线：参数文件打不开 err=%lu", (unsigned long)GetLastError());
+        }
+        return false;
+    }
+
+    unsigned char buf[16 + sizeof(GlassParamsBlock)];
+    DWORD got = 0;
+    SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+    const BOOL ok = ReadFile(h, buf, (DWORD)sizeof(buf), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got < sizeof(buf)) return false;
+    if (*(const unsigned int*)buf != GLASS_PARAMS_MAGIC) return false;
+
+    memcpy(&g_params, buf + 16, sizeof(GlassParamsBlock));
+    if (g_params.Version != 2 || g_params.Active == 0) return false;
+
+    g_paramsValid = true;
+    if (!loggedOk)
+    {
+        loggedOk = true;
+        logf("玻璃管线：已接上宿主的参数文件");
+    }
+    return true;
+}
+
+/// 心跳：载荷每帧把文件头里的计数 +1，宿主据此判断载荷是否还在画。
+static void glass_tick_file()
+{
+    static HANDLE hb = INVALID_HANDLE_VALUE;
+    static unsigned int tick = 0;
+
+    if (hb == INVALID_HANDLE_VALUE)
+    {
+        hb = CreateFileA(GLASS_PARAMS_FILE, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (hb == INVALID_HANDLE_VALUE) return;
+    }
+
+    ++tick;
+    DWORD written = 0;
+    SetFilePointer(hb, 8, nullptr, FILE_BEGIN);
+    WriteFile(hb, &tick, 4, &written, nullptr);
+}
+
 /// 读取宿主写入的参数块；句柄与视图只取一次，之后每帧直接读内存。
 static bool glass_read_params()
 {
+    if (glass_read_params_file()) return true;
+
     static HANDLE mapping = nullptr;
     static GlassParamsBlock* view = nullptr;
 
@@ -1939,6 +2003,7 @@ static bool glass_pipe_frame()
     restore_state(g_ctx, &saved);
 
     glass_reader_tick();
+    glass_tick_file();
 
     // 每帧只打一条心跳，避免日志把 IO 拖慢。
     static LONG frameLogged = 0;

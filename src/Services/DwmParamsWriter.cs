@@ -14,6 +14,15 @@ internal sealed class DwmParamsWriter : IDisposable
 {
     private const string MappingName = @"Local\ClassIsland.LiquidGlass.DwmParams";
     private const string MappingNameGlobal = @"Global\ClassIsland.LiquidGlass.DwmParams";
+
+    /// <summary>
+    /// 参数的另一条通道：落盘文件。dwm 进程里读不到具名共享内存时（实测 err=2，
+    /// 两端明明在同一会话），文件是最省事也最难被权限模型挡住的办法。
+    /// 布局：0 魔数 4、4 版本 4、8 心跳 4、12 保留 4、16 起为 ParamsBlock。
+    /// </summary>
+    private const string ParamsFileName = "ClassIsland.LiquidGlass.dwmparams.bin";
+    private const uint ParamsFileMagic = 0x3147504C;
+    private const int ParamsFileHeader = 16;
     private const string MappingNameReader = @"Local\ClassIsland.LiquidGlass.DwmReader";
     private const int BandCapacity = 8;
     private const int OccluderCapacity = 16;
@@ -24,6 +33,9 @@ internal sealed class DwmParamsWriter : IDisposable
     private IntPtr _mapping;
     private IntPtr _view;
     private bool _logged;
+    private FileStream? _paramsFile;
+    private byte[]? _paramsBytes;
+    private GCHandle _paramsPin;
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct BandParam
@@ -88,6 +100,28 @@ internal sealed class DwmParamsWriter : IDisposable
             uint sessionId = 0;
             ProcessIdToSessionId((uint)Environment.ProcessId, out sessionId);
             Diagnostics.Log("[DWM] 参数块已建立，等待合成器载荷读取；结构 " + size + " 字节，宿主会话 " + sessionId);
+
+            var filePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "Temp", ParamsFileName);
+            try
+            {
+                _paramsFile = new FileStream(filePath, FileMode.Create, FileAccess.ReadWrite,
+                    FileShare.ReadWrite, 4096, FileOptions.None);
+                _paramsBytes = new byte[Marshal.SizeOf<ParamsBlock>()];
+                _paramsPin = GCHandle.Alloc(_paramsBytes, GCHandleType.Pinned);
+                var header = new byte[ParamsFileHeader];
+                BitConverter.GetBytes(ParamsFileMagic).CopyTo(header, 0);
+                BitConverter.GetBytes(2u).CopyTo(header, 4);
+                _paramsFile.Write(header, 0, header.Length);
+                _paramsFile.Flush();
+                Diagnostics.Log("[DWM] 参数文件已建立：" + filePath);
+            }
+            catch (Exception ex)
+            {
+                _paramsFile = null;
+                Diagnostics.Log("[DWM] 参数文件建立失败：" + ex.Message);
+            }
+
             return true;
         }
         catch (Exception ex)
@@ -203,6 +237,24 @@ internal sealed class DwmParamsWriter : IDisposable
 
         Marshal.StructureToPtr(block, _view, false);
 
+        if (_paramsFile != null)
+        {
+            try
+            {
+                if (_paramsBytes != null && _paramsPin.IsAllocated)
+                {
+                    Marshal.StructureToPtr(block, _paramsPin.AddrOfPinnedObject(), false);
+                    _paramsFile.Seek(ParamsFileHeader, SeekOrigin.Begin);
+                    _paramsFile.Write(_paramsBytes, 0, _paramsBytes.Length);
+                    _paramsFile.Flush();
+                }
+            }
+            catch (Exception)
+            {
+                // 宿主写盘失败不影响 DComp 路径；dwm 载荷会退回默认布置。
+            }
+        }
+
         if (!_logged)
         {
             _logged = true;
@@ -217,6 +269,30 @@ internal sealed class DwmParamsWriter : IDisposable
     /// </summary>
     public static uint ReadReaderTick()
     {
+        // 优先读文件里的心跳（载荷与宿主走文件通道时只有这里有值）。
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "Temp", ParamsFileName);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite, 64, FileOptions.None);
+            var buf = new byte[4];
+            stream.Seek(8, SeekOrigin.Begin);
+            var read = stream.Read(buf, 0, 4);
+            if (read == 4)
+            {
+                var tick = BitConverter.ToUInt32(buf, 0);
+                if (tick != 0)
+                {
+                    return tick;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // 文件还没建立时走下面的共享内存路径。
+        }
+
         var map = OpenFileMappingW(FileMapRead, false, MappingNameReader);
         if (map == IntPtr.Zero)
         {
@@ -248,6 +324,14 @@ internal sealed class DwmParamsWriter : IDisposable
 
     public void Dispose()
     {
+        if (_paramsPin.IsAllocated)
+        {
+            _paramsPin.Free();
+        }
+
+        _paramsFile?.Dispose();
+        _paramsFile = null;
+
         if (_view != IntPtr.Zero)
         {
             UnmapViewOfFile(_view);
