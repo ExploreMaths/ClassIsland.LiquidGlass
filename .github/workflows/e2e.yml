@@ -56,9 +56,9 @@ on:
         type: string
         default: '600'
       wallmode:
-        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗（runner 上壁纸不生效时用）'
+        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗，flash=底窗中暗↔中亮交替（真实背景变化，验文字反色用）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark', 'grad']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark', 'grad', 'flash']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -390,8 +390,9 @@ jobs:
 
           # grad：runner 的桌面壁纸不生效（SystemParametersInfo 在无 explorer 的会话里没用），
           # 桌面永远是纯白，玻璃在白底上等于看不见。放一个整屏最底层窗口当背景，DD 与截屏都能抓到。
-          if ('${{ github.event.inputs.wallmode }}' -eq 'grad') {
+          if ('${{ github.event.inputs.wallmode }}' -eq 'grad' -or '${{ github.event.inputs.wallmode }}' -eq 'flash') {
             $bgArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/bgwall.ps1").Path)
+            if ('${{ github.event.inputs.wallmode }}' -eq 'flash') { $bgArgs += '-Flash' }
             $bgProc = Start-Process pwsh -ArgumentList $bgArgs -PassThru -WindowStyle Hidden
             Write-Host "渐变底窗 pid=$($bgProc.Id)"
             Start-Sleep -Milliseconds 1200
