@@ -95,22 +95,22 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // 背景自适应只有 Adaptive Full 打开，因此两行的显隐条件不同。
         var textTransitionBox = Choice(
             new[] { "instant", "smooth" },
-            new[] { "立马变", "平滑过渡" },
+            new[] { "立即切换", "平滑过渡" },
             v => _settings.AdaptiveTextTransition = v,
             _settings.AdaptiveTextTransition);
         var textTransitionRow = Row("文本变色",
-            "背景明暗变化时文字颜色的切换方式。立马变为判定当拍换色，平滑过渡为随亮度渐变后再换色。仅在文本自适应生效时可用。",
+            "背景明暗变化时文本颜色的切换方式。立即切换为判定当拍换色；平滑过渡为随亮度渐变后再换色。仅在文本自适应生效时可用。",
             "\uE929",
             textTransitionBox);
         panel.Children.Add(textTransitionRow);
 
         var backgroundTransitionBox = Choice(
             new[] { "instant", "smooth" },
-            new[] { "立马变", "平滑过渡" },
+            new[] { "立即切换", "平滑过渡" },
             v => _settings.AdaptiveBackgroundTransition = v,
             _settings.AdaptiveBackgroundTransition);
         var backgroundTransitionRow = Row("背景变色",
-            "玻璃材质的明暗随背景变化的方式。立马变为当拍映射，平滑过渡为随亮度渐变。仅在「Adaptive Full」预设下可用。",
+            "玻璃明暗随背景变化的方式。立即切换为当拍映射；平滑过渡为随亮度渐变。仅在「Adaptive Full」预设下可用。",
             "\uEA84",
             backgroundTransitionBox);
         panel.Children.Add(backgroundTransitionRow);
