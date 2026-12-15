@@ -322,6 +322,7 @@ internal sealed class BackdropWindow : IDisposable
     // 冻结是为使系统截图能同时包含「玻璃与岛屿自身文字」；
     // 若不冻结，解除排除的瞬间 DD 会将岛屿抓入玻璃，产生重影。
     private readonly double _holdSeconds = ParseHoldSeconds();
+    private readonly string _holdFlagPath = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD_FLAG") ?? "";
     private volatile bool _hold;
     // 截图保持的另一种形态：解除排除后仅冻结背景纹理，几何与文字照常合成。
     // 如此长录像中岛屿宽度变化与文字均可实时跟随，不会出现冻结的玻璃宽于或窄于岛屿。
@@ -738,7 +739,10 @@ internal sealed class BackdropWindow : IDisposable
                 }
                 catch { }
             }
-            if (_holdSeconds > 0 && !_hold && _loopClock.Elapsed.TotalSeconds >= _holdSeconds)
+            // 触发方式二：标志文件。CI 需要把「解除捕获排除」和某个时刻（如波纹刚开始）对齐，
+            // 按进程启动计时永远抢不到——那一刻往往在启动后 1~2 秒。文件出现即进入保持。
+            var holdByFlag = _holdFlagPath.Length > 0 && File.Exists(_holdFlagPath);
+            if (!_hold && ((_holdSeconds > 0 && _loopClock.Elapsed.TotalSeconds >= _holdSeconds) || holdByFlag))
             {
                 _hold = true;
                 var frozen = false;

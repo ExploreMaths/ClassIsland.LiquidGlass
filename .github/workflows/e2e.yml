@@ -479,7 +479,11 @@ jobs:
             $env:LG_DCOMP_NO_EXCLUDE = '0'
             $env:LG_DCOMP_KEEP_GLASS_CAPTURABLE = '1'
           }
-          if ('${{ github.event.inputs.holdlive }}' -eq 'on') { $env:LG_DCOMP_HOLD_LIVE = '1' }
+          if ('${{ github.event.inputs.holdlive }}' -eq 'on') {
+            $env:LG_DCOMP_HOLD_LIVE = '1'
+            # 标志文件触发：录屏前一刻才解除排除，才能拍到「波纹刚开始」的那几秒。
+            $env:LG_DCOMP_HOLD_FLAG = (Resolve-Path "out").Path + "\hold.flag"
+          }
           if ('${{ github.event.inputs.hold }}' -and '${{ github.event.inputs.hold }}' -ne '0') {
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'
           }
@@ -625,6 +629,9 @@ jobs:
             # 必须等它真的解除排除之后再开录，否则录到的是「玻璃不进截图」的白带。
             if ('${{ github.event.inputs.holdlive }}' -eq 'on') {
               $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+              # 现在就放标志文件：插件立刻解除排除并冻结背景，随后开录。
+              Remove-Item (Join-Path (Resolve-Path "out").Path 'hold.flag') -ErrorAction SilentlyContinue
+              New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'hold.flag') | Out-Null
               $held = $false
               for ($w = 0; $w -lt 200; $w++) {
                 $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
