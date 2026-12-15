@@ -361,10 +361,14 @@ internal static class BackdropShaders
                     }
                     float2 gradNorm = g / (length(g) + 1e-5);
 
-                    // 可采样范围 = 整张桌面截屏：背景纹理本身就是截屏内容，
-                    // 越界采样取到的是岛外的真实画面，边缘不会出现缺色的透明圈。
-                    float2 lo = 0.5;
-                    float2 hi = winSize - 0.5;
+                    // 可采样范围必须按「背景纹理真实覆盖的画面」来算，而不是玻璃窗口的矩形。
+                    // 玻璃窗口只是屏幕上部的一条，折射位移一越出它就会被判成越界（透明），
+                    // 背后有内容经过时表现为左右端出现三角缺口。
+                    // FullRes 时纹理就是整块屏幕，坐标换算是 ScreenPxUV(WinOrigin() + p)。
+                    float2 srcOrigin = FullRes > 0.5 ? WinOrigin() : float2(0.0, 0.0);
+                    float2 srcExtent = FullRes > 0.5 ? ScreenSizeSafe() : winSize;
+                    float2 lo = -srcOrigin + 0.5;
+                    float2 hi = srcExtent - srcOrigin - 0.5;
                     float intensity = Chromatic > 0.5 ? (c.x * c.y) / (halfSize.x * halfSize.y) : 0.0;
 
                     float anyIn = 0.0;

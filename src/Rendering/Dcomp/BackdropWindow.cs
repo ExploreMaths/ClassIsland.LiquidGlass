@@ -890,6 +890,23 @@ internal sealed class BackdropWindow : IDisposable
                     continue;
                 }
 
+                // 逐帧校验宿主的排除状态：EnsureCaptureExclusion 每 500ms 才轮询一次，
+                // 而宿主更换布局/应用设置会重建岛屿窗口，新 HWND 的排除至少空窗到下一次轮询。
+                // 这段时间 DD 会把岛屿自身抓进玻璃（偶发「玻璃截到自己」，约一秒后自愈）。
+                // GetWindowDisplayAffinity 只是一次 API 调用，逐帧做代价可忽略；一旦发现丢失，
+                // 立刻补上并丢弃本帧，宁可少出一帧也不把自身画进背景。
+                if (!_hold && _below != IntPtr.Zero && !IsExcluded(_below))
+                {
+                    SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
+                    if (_excludeRelogged++ < 8)
+                    {
+                        Diagnostics.Log("[CAP] 宿主排除丢失，立即补并丢帧");
+                    }
+
+                    PresentTransparent();
+                    continue;
+                }
+
                 // 捕获排除生效前抓到的第一帧里仍带着玻璃自身（DWM 尚未重新合成），
                 // 直接采样会把玻璃自己的边缘折射进玻璃，表现为启动瞬间的自折射。
                 // 因此排除生效前不出图，生效后再丢弃一帧，确保第一帧采样已不含自身。

@@ -797,9 +797,37 @@ public sealed class LiquidGlassSurface : Control
 
         var panel = Union(rects);
 
+        // 弹簧示例：演示对象就是弹簧本身，因此与弹簧开关无关。
+        // 关闭弹簧时若直接返回，「弹簧示例」按钮点了就完全没有反应（用户反馈的原样）。
+        var previewing = false;
+        if (_springPreviewStart != DateTime.MinValue)
+        {
+            var elapsed = (now - _springPreviewStart).TotalSeconds;
+            if (!_springPreviewCollapsed)
+            {
+                _springPreviewCollapsed = true;
+                previewing = true;
+                var shortWidth = Math.Max(80, panel.Width * 0.55);
+                // 先把目标拉齐到布局宽度，再把「当前几何」压到最短：
+                // 目标不动，接下来的形变就是真实弹簧拉回去（含它自己的过冲与阻尼）。
+                _wobble.Reset(panel.Width, panel.Height);
+                _wobble.SetCurrent(shortWidth, panel.Height);
+                Diagnostics.Log($"[SPRING] 示例 {panel.Width:0}→{shortWidth:0}");
+            }
+            else if (elapsed > 2.0)
+            {
+                _springPreviewStart = DateTime.MinValue;
+                _springPreviewCollapsed = false;
+            }
+            else
+            {
+                previewing = true;
+            }
+        }
+
         // 弹簧关闭时完全走宿主默认行为：玻璃几何直接等于布局矩形，不做任何形变、
         // 滞后或液面波，等同 ClassIsland 自身「宽度直接改变」的效果。
-        if (!_settings.WobbleEnabled)
+        if (!_settings.WobbleEnabled && !previewing)
         {
             _wobble.Reset(panel.Width, panel.Height);
             _panel = panel;
@@ -819,37 +847,21 @@ public sealed class LiquidGlassSurface : Control
             panel = new PanelRect(panel.X, panel.Y, Math.Max(80, panel.Width * k), panel.Height);
         }
 
-        // 弹簧示例：只把弹簧的「当前宽度」直接压到最短，目标宽度仍是布局宽度，
-        // 于是接下来的形变就是真实弹簧在拉回去（含它自己的过冲与阻尼），不引入任何额外曲线。
-        if (_springPreviewStart != DateTime.MinValue)
-        {
-            var elapsed = (now - _springPreviewStart).TotalSeconds;
-            if (!_springPreviewCollapsed)
-            {
-                _springPreviewCollapsed = true;
-                var shortWidth = Math.Max(80, panel.Width * 0.55);
-                // 只改当前几何，不改目标：Reset 会把目标一起写成最短宽度，
-                // 随后 SetTarget 的差值越过吸附阈值 → 直接吸附回布局宽度，示例等于什么都没做。
-                _wobble.SetCurrent(shortWidth, panel.Height);
-                Diagnostics.Log($"[SPRING] 示例 {panel.Width:0}→{shortWidth:0}");
-            }
-            else if (elapsed > 2.0)
-            {
-                _springPreviewStart = DateTime.MinValue;
-                _springPreviewCollapsed = false;
-            }
-        }
-
         _wobble.SetTarget(panel.Width, panel.Height, dt);
         _wobble.Step(dt);
         _panel = panel;
 
-        return ApplySpringWidth(rects, panel);
+        return ApplySpringWidth(rects, panel, previewing);
     }
 
-    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel)
+    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel, bool forceSpring = false)
     {
-        var strength = _settings.WobbleEnabled ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0;
+        // 示例期间即便弹簧是关闭的、强度被拖到 0，也要按标准强度演示一次。
+        var strength = _settings.WobbleEnabled || forceSpring ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0;
+        if (strength <= 0.001 && forceSpring)
+        {
+            strength = 1.0;
+        }
         if (strength <= 0.001 || panel.Width <= 0)
         {
             return rects;
