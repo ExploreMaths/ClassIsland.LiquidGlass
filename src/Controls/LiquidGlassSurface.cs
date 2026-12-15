@@ -859,6 +859,10 @@ public sealed class LiquidGlassSurface : Control
         // 只限制「变宽」：玻璃超出布局宽度的部分会被交换链留白裁掉，所以过冲最多到 margin 用满为止。
         // 收窄方向不会越出窗口，不该受留白限制——旧代码把下限也收到 1-margin，
         // 结果示例里想缩到 55% 的玻璃只能缩到 77%（560 宽的主界面）。
+        if (Environment.GetEnvironmentVariable("LG_SPRING_TRACE") == "1")
+        {
+            Diagnostics.Log($"[SpringTrace] wobbleW={_wobble.Width:F1} panelW={panel.Width:F1} strength={strength:F2} factor={factor:F3}");
+        }
         var headroom = SpringMarginDip * 2.0 / panel.Width;
         factor = Math.Clamp(factor, 0.5, Math.Min(1.6, 1.0 + headroom));
         if (Math.Abs(factor - 1) < 0.0005)

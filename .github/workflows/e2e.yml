@@ -491,6 +491,7 @@ jobs:
           if ('${{ github.event.inputs.wobble }}' -eq 'spring') { $env:LG_SPRING_DEMO = '1' }
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
+            $env:LG_SPRING_TRACE = '1'
           }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
