@@ -163,6 +163,32 @@ internal sealed class LiquidWobble
         _angleY /= len;
     }
 
+    /// <summary>
+    /// 演示用：只把「当前几何」压到指定尺寸并清零速度，目标尺寸保持不变。
+    /// 与 <see cref="Reset"/> 的区别在于不动目标值——Reset 会把目标一起改写，
+    /// 下一次 SetTarget 看到的就是一个超过吸附阈值的巨大差值，直接吸附回布局宽度，
+    /// 弹簧一步都走不出来（表现为「点了示例没有任何反应」）。
+    /// </summary>
+    public void SetCurrent(double width, double height)
+    {
+        _width = Math.Max(1.0, width);
+        _height = Math.Max(1.0, height);
+        _widthVelocity = 0;
+        _heightVelocity = 0;
+        _initialized = true;
+
+        var magnitude = Math.Abs(_targetWidth - _width) + Math.Abs(_targetHeight - _height);
+        _rippleAmplitude = Math.Min(5.0, magnitude * 0.18 * RippleAmount);
+        _glintAmplitude = Math.Min(1.0, magnitude / 90.0 * GlintAmount);
+        _ripplePhase = 0.0;
+        _glintPhase = 0.0;
+        _angleX = 1.0;
+        _angleY = 0.2;
+        var len = Math.Sqrt(_angleX * _angleX + _angleY * _angleY);
+        _angleX /= len;
+        _angleY /= len;
+    }
+
     /// <summary>推进一个时间步（半隐式欧拉，稳定）。</summary>
     public void Step(double deltaTime)
     {

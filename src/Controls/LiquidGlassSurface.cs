@@ -828,7 +828,9 @@ public sealed class LiquidGlassSurface : Control
             {
                 _springPreviewCollapsed = true;
                 var shortWidth = Math.Max(80, panel.Width * 0.55);
-                _wobble.Reset(shortWidth, panel.Height);
+                // 只改当前几何，不改目标：Reset 会把目标一起写成最短宽度，
+                // 随后 SetTarget 的差值越过吸附阈值 → 直接吸附回布局宽度，示例等于什么都没做。
+                _wobble.SetCurrent(shortWidth, panel.Height);
                 Diagnostics.Log($"[SpringDemo] 示例开始：{panel.Width:0} → {shortWidth:0}");
             }
             else if (elapsed > 2.0)
