@@ -1353,6 +1353,11 @@ internal sealed class BackdropWindow : IDisposable
 
             _lastExcludeCheck = 0;
             _exclusionReady = EnsureCaptureExclusion();
+            // 只恢复排除还不够：DD 手里那一帧仍是「解除排除期间」合成的画面（含玻璃与文字），
+            // 桌面不变它就一直把这一帧重复给你，玻璃内于是长期带着自己的文字重影
+            // （用户反馈的「玻璃捕获到自己，约 1 秒后恢复」）。必须重建输出，
+            // 让下一帧是新合成的、不含玻璃的画面；重建首帧为黑，交给 _discardAfterPulse 丢掉。
+            _capture.Rebuild();
             _discardAfterPulse = 2;
             _pulseIndex++;
             Diagnostics.Log($"[DComp] 取景脉冲 #{_pulseIndex}：解除 {released} 个窗口，" +
