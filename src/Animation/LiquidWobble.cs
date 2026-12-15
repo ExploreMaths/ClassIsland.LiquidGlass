@@ -201,10 +201,20 @@ internal sealed class LiquidWobble
         var k = omega * omega;
         var c = 2.0 * Damping * omega;
 
-        _widthVelocity += (k * (_targetWidth - _width) - c * _widthVelocity) * deltaTime;
-        _heightVelocity += (k * (_targetHeight - _height) - c * _heightVelocity) * deltaTime;
-        _width += _widthVelocity * deltaTime;
-        _height += _heightVelocity * deltaTime;
+        // 子步积分：定时器一拍可能有 16~60ms，而 2.5Hz 弹簧的角频率 ω≈15.7，
+        // 用 60ms 直接积分会让半隐式欧拉一步就把形变走完（示例只闪一帧），
+        // 表现成「点了示例没有任何反应」。按 ≤4ms 切子步后，回弹时长由弹簧本身决定。
+        const double maxStep = 1.0 / 240.0;
+        var remaining = deltaTime;
+        while (remaining > 0)
+        {
+            var h = Math.Min(maxStep, remaining);
+            remaining -= h;
+            _widthVelocity += (k * (_targetWidth - _width) - c * _widthVelocity) * h;
+            _heightVelocity += (k * (_targetHeight - _height) - c * _heightVelocity) * h;
+            _width += _widthVelocity * h;
+            _height += _heightVelocity * h;
+        }
 
         // 液面波：振幅指数衰减，相位匀速前进
         _rippleAmplitude *= Math.Exp(-deltaTime / 0.22);
