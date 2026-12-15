@@ -1083,6 +1083,7 @@ internal sealed class BackdropWindow : IDisposable
                     if (version > _presentedVersion) _presentedVersion = version;
                     Presented?.Invoke(version);
                     if (_record && _recordBgPending) TryRecordGlass(rect);
+                    DumpSpringFrames(rect, bands);
                     sincePresent.Restart();
 
                     // [LG-LAT] 桌面变化抵达至玻璃帧提交的实际耗时（不含 DWM 合成与扫描输出）。
@@ -1417,8 +1418,7 @@ internal sealed class BackdropWindow : IDisposable
     private bool _recordBgPending;
     private int _recordPendingIndex;
 
-    private unsafe void DumpBackBuffer(Rectangle rect)
-    {
+    private unsafe void DumpBackBuffer(Rectangle rect)    {
         var dumpMode = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP");
         if (dumpMode is not ("1" or "2")) return;
         // 模式 2 多导出若干张（间隔 2s），用于捕捉「玻璃压在彩色背景上」的时刻。
@@ -1506,6 +1506,101 @@ internal sealed class BackdropWindow : IDisposable
         {
             Diagnostics.Log("[REC] 导出失败 " + ex.GetType().Name + " " + ex.Message);
             _dumped = 3;
+        }
+    }
+
+    // —— 弹簧示例的逐帧后台导出（仅 E2E）——
+    // 桌面复制抓不到 DComp 玻璃，普通录屏因此看不到弹簧；这里直接读交换链后缓冲，
+    // 得到的就是用户看到的那块玻璃。标志文件出现后开始导出，每秒约 30 帧，共 4 秒。
+    private int _springFrame;
+    private long _springFrameStart;
+    private ID3D11Texture2D? _springStaging;
+
+    private void DumpSpringFrames(Rectangle rect, GlassLayer[] bands)
+    {
+        var dir = Environment.GetEnvironmentVariable("LG_SPRING_FRAMES");
+        if (string.IsNullOrWhiteSpace(dir) || bands.Length == 0) return;
+        if (_springFrameStart == 0)
+        {
+            // 两种入口：目录里放 go 文件，或进程命令行带 --lg-spring-dump（E2E 录屏进程）。
+            if (!File.Exists(Path.Combine(dir, "go")) &&
+                !Environment.GetCommandLineArgs().Contains("--lg-spring-dump")) return;
+            _springFrameStart = Environment.TickCount64;
+            Diagnostics.Log("[SPRING] 后台逐帧导出开始");
+        }
+
+        if (Environment.TickCount64 - _springFrameStart > 4000 || _springFrame >= 120) return;
+
+        try
+        {
+            Directory.CreateDirectory(dir);
+            if (_springStaging == null || _springStaging.Description.Width != _swapWidth ||
+                _springStaging.Description.Height != _swapHeight)
+            {
+                _springStaging?.Dispose();
+                _springStaging = _device.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)Math.Max(1, _swapWidth),
+                    Height = (uint)Math.Max(1, _swapHeight),
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Staging,
+                    CPUAccessFlags = CpuAccessFlags.Read,
+                    BindFlags = BindFlags.None,
+                });
+            }
+
+            using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
+            _context.CopyResource(_springStaging, backBuffer);
+            var mapped = _context.Map(_springStaging, 0, MapMode.Read);
+            try
+            {
+                // 保留 alpha 的 PNG：离线叠到壁纸上即为用户所见。
+                using var bmp = new SkiaSharp.SKBitmap(rect.Width, rect.Height,
+                    SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                unsafe
+                {
+                    var dst = (byte*)bmp.GetPixels().ToPointer();
+                    for (var y = 0; y < rect.Height; y++)
+                    {
+                        var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                        var row = dst + y * bmp.RowBytes;
+                        for (var x = 0; x < rect.Width; x++)
+                        {
+                            var a = src[x * 4 + 3];
+                            row[x * 4 + 0] = src[x * 4 + 0];
+                            row[x * 4 + 1] = src[x * 4 + 1];
+                            row[x * 4 + 2] = src[x * 4 + 2];
+                            row[x * 4 + 3] = a;
+                        }
+                    }
+                }
+
+                var file = Path.Combine(dir, $"f{_springFrame:000}.png");
+                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                using var fs = File.Create(file);
+                data.SaveTo(fs);
+            }
+            finally
+            {
+                _context.Unmap(_springStaging, 0);
+            }
+
+            if (_springFrame % 10 == 0)
+            {
+                Diagnostics.Log($"[SPRING] 帧 {_springFrame} 带宽={bands[0].Rect.Width}");
+            }
+
+            _springFrame++;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[SPRING] 帧导出失败 " + ex.Message);
+            _springFrameStart = 0;
+            Environment.SetEnvironmentVariable("LG_SPRING_FRAMES", null);
         }
     }
 

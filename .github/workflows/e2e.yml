@@ -496,6 +496,7 @@ jobs:
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
             $env:LG_SPRING_TRACE = '1'
+            $env:LG_SPRING_DUMP_DIR = (Resolve-Path "out").Path + "\springframes"
           }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
@@ -670,6 +671,8 @@ jobs:
             if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
               New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'spring-preview.flag') | Out-Null
               Write-Host "springpreview: 已放标志文件，1.5s 后触发示例"
+              # 玻璃是 DComp 分层窗口，桌面复制与 GDI 录屏都拍不到它；
+              # 触发示例时插件自己把后缓冲逐帧导出到 out/springframes。
             }
             for ($i = 0; $i -lt $n; $i++) {
               $g2.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
@@ -744,6 +747,11 @@ jobs:
           # 先保存诊断日志：探针失败时也要有日志可查
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
+          # 弹簧示例的玻璃后台逐帧：压缩后体积在 1MB 量级，可直接下载
+          if (Test-Path "out/springframes") {
+            Compress-Archive -Path "out/springframes/*.png" -DestinationPath "out/springframes.zip" -Force
+            Remove-Item "out/springframes" -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
           # 点击穿透：玻璃窗口铺满屏幕顶部一条，位于普通窗口之上；
           # 若点击能落到下面的探针窗口，说明玻璃窗口没有吞掉鼠标。

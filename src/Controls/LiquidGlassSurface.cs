@@ -72,6 +72,22 @@ public sealed class LiquidGlassSurface : Control
     {
         _springPreviewStart = DateTime.UtcNow;
         _springPreviewCollapsed = false;
+        // 仅 E2E：玻璃是 DComp 分层窗口，桌面复制与 GDI 录屏都拍不到它。
+        // 让后台把示例期间的后缓冲逐帧导出，才能直接看到玻璃有没有动。
+        var dumpDir = Environment.GetEnvironmentVariable("LG_SPRING_DUMP_DIR");
+        if (!string.IsNullOrWhiteSpace(dumpDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(dumpDir);
+                Environment.SetEnvironmentVariable("LG_SPRING_FRAMES", dumpDir);
+                File.Create(Path.Combine(dumpDir, "go")).Dispose();
+            }
+            catch
+            {
+                // 导出失败不影响示例本身
+            }
+        }
     }
 
     private readonly GlassStyle _style = new();
