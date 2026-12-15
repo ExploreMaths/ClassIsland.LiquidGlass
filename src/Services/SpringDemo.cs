@@ -41,7 +41,7 @@ internal static class SpringDemo
     /// </summary>
     private static async Task RunPreviewAsync(string flagPath)
     {
-        Diagnostics.Log("[SpringDemo] 等标志文件触发弹簧示例：" + flagPath);
+        Diagnostics.Log("[SPRING] 等标志 " + flagPath);
 
         for (var i = 0; i < 900; i++)
         {
@@ -55,7 +55,7 @@ internal static class SpringDemo
 
         if (!File.Exists(flagPath))
         {
-            Diagnostics.Log("[SpringDemo] 等标志文件超时，放弃");
+            Diagnostics.Log("[SPRING] 等标志超时");
             return;
         }
 
@@ -69,7 +69,7 @@ internal static class SpringDemo
 
         if (surface is null)
         {
-            Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
+            Diagnostics.Log("[SPRING] 无玻璃控件");
             return;
         }
 
@@ -78,14 +78,14 @@ internal static class SpringDemo
 
         Dispatcher.UIThread.Post(() =>
         {
-            Diagnostics.Log("[SpringDemo] 录屏触发弹簧示例");
+            Diagnostics.Log("[SPRING] 触发");
             surface.TriggerSpringPreview();
         });
     }
 
     private static async Task RunAsync(GlassSettings settings)
     {
-        Diagnostics.Log("[SpringDemo] 已启用，等待主窗口就绪");
+        Diagnostics.Log("[SPRING] 已启用，等主窗口");
 
         // 等主窗口、玻璃与录屏进入稳定状态：录屏在首帧后 3 秒开始，
         // 这里再往后留一段，确保收缩动作一定落在录制窗口内。
@@ -109,7 +109,7 @@ internal static class SpringDemo
 
         if (window is null)
         {
-            Diagnostics.Log("[SpringDemo] 拿不到主窗口，放弃");
+            Diagnostics.Log("[SPRING] 无主窗口");
             return;
         }
 
@@ -119,12 +119,12 @@ internal static class SpringDemo
         var original = double.IsNaN(window.Width) ? window.ClientSize.Width : window.Width;
         if (original <= 0)
         {
-            Diagnostics.Log("[SpringDemo] 主窗口宽度无效，放弃");
+            Diagnostics.Log("[SPRING] 主窗口宽度无效");
             return;
         }
 
         var shortest = Math.Max(200, Math.Round(original * 0.35));
-        Diagnostics.Log($"[SpringDemo] 关闭弹簧 宽度={original:F0} 最窄={shortest:F0}");
+        Diagnostics.Log($"[SPRING] 关闭 宽={original:F0} 最窄={shortest:F0}");
 
         try
         {
@@ -139,12 +139,12 @@ internal static class SpringDemo
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[SpringDemo] 异常：" + ex.Message);
+            Diagnostics.Log("[SPRING] 异常 " + ex.Message);
         }
         finally
         {
             await SetWidthAsync(window, original);
-            Diagnostics.Log("[SpringDemo] 结束");
+            Diagnostics.Log("[SPRING] 结束");
         }
     }
 

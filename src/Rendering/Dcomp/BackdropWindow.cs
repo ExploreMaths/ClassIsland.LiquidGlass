@@ -361,7 +361,7 @@ internal sealed class BackdropWindow : IDisposable
 
         if (_belowLogged++ == 0)
         {
-            Diagnostics.Log($"[DComp] 宿主窗口句柄={below}");
+            Diagnostics.Log($"[INIT] 宿主 hwnd={below}");
         }
         // 重排监听必须由带消息循环的线程安装：钩子事件投递到安装线程的消息队列，
         // 帧循环每轮都会 PeekMessage 抽空队列，回调因此能被及时派发。
@@ -396,7 +396,7 @@ internal sealed class BackdropWindow : IDisposable
             var context = capture.Context;
             factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
 
-            Diagnostics.Log("[DComp] 步骤：注册窗口类");
+            Diagnostics.Log("[INIT] 步骤：注册窗口类");
             var wndProc = new WndProcDelegate((h, m, w, l) =>
             {
                 // 玻璃窗口只负责显示。命中测试一律视为透明，鼠标事件交给下层窗口；
@@ -418,7 +418,7 @@ internal sealed class BackdropWindow : IDisposable
             };
             RegisterClassEx(ref wc);
 
-            Diagnostics.Log("[DComp] 步骤：CreateWindowEx");
+            Diagnostics.Log("[INIT] 步骤：CreateWindowEx");
             // 置顶状态直接取宿主的当前值：若先按 TOPMOST 创建、之后再清掉该位，
             // 系统会把窗口重新插入所在层级的最前面，玻璃会在那段时间压住岛屿文字。
             var hostTopmost = (GetWindowLong(below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
@@ -438,24 +438,24 @@ internal sealed class BackdropWindow : IDisposable
             // 因此逐像素命中测试判定整窗透明，鼠标不再被本窗口截获。
             if (!SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA))
             {
-                Diagnostics.Log("[DComp] 分层属性设置失败，err=" + Marshal.GetLastWin32Error());
+                Diagnostics.Log("[ERR] 分层属性 err=" + Marshal.GetLastWin32Error());
             }
 
             if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1")
             {
                 // 仅用于 CI 截图验证：不排除自身，玻璃才会出现在截图中。
                 // 代价为 DD 会抓取自身形成回授，静态画面下略微模糊，不可用于正式使用。
-                Diagnostics.Log("[DComp] 已关闭捕获排除（仅调试用）");
+                Diagnostics.Log("[CAP] 排除已关闭");
             }
             else
             {
                 if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
                 {
-                    Diagnostics.Log("[DComp] 玻璃窗口自身未能排除出捕获，err=" + Marshal.GetLastWin32Error());
+                    Diagnostics.Log("[CAP] 自身排除失败 err=" + Marshal.GetLastWin32Error());
                 }
                 else
                 {
-                    Diagnostics.Log("[DComp] 玻璃窗口自身已排除出捕获");
+                    Diagnostics.Log("[CAP] 自身已排除");
                 }
                 // 宿主窗口同样必须排除：岛屿本身透明，仅绘制文字；若不排除，DD 会抓取
                 // 这些文字，玻璃再将其模糊一遍贴回自身，形成「重影文字」。
@@ -468,23 +468,23 @@ internal sealed class BackdropWindow : IDisposable
                     // 设备初始化阶段玻璃窗口尚未绑定，这里仅做宿主自身的排除；
                     // 按层级扫描全部窗口的排除由帧循环每 0.5 秒复核。
                     var count = ExcludeProcessWindowsFromCapture(hostRect, IntPtr.Zero);
-                    Diagnostics.Log($"[DComp] 已排除本进程 {count} 个可见窗口（含宿主 {below}）");
+                    Diagnostics.Log($"[CAP] 排除 n={count} 宿主={below}");
                 }
             }
 
-            Diagnostics.Log("[DComp] 步骤：DCompositionCreateDevice");
+            Diagnostics.Log("[INIT] 步骤：DCompositionCreateDevice");
             using (var dxgiDevice = device.QueryInterface<IDXGIDevice>())
             {
                 dcomp = DComp.DCompositionCreateDevice<IDCompositionDevice>(dxgiDevice);
             }
-            Diagnostics.Log("[DComp] 步骤：CreateTargetForHwnd");
+            Diagnostics.Log("[INIT] 步骤：CreateTargetForHwnd");
             dcomp.CreateTargetForHwnd(hwnd, true, out target);
-            Diagnostics.Log("[DComp] 步骤：CreateVisual");
+            Diagnostics.Log("[INIT] 步骤：CreateVisual");
             visual = dcomp.CreateVisual();
             target.SetRoot(visual);
             dcomp.Commit();
 
-            Diagnostics.Log("[DComp] 步骤：编译着色器");
+            Diagnostics.Log("[INIT] 步骤：编译着色器");
             var vs = CompileVs(device, BackdropShaders.Common, BackdropShaders.VertexEntry);
             var psDown = CompilePs(device, BackdropShaders.Common, BackdropShaders.DownEntry);
             var psBlur = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurEntry);
@@ -493,7 +493,7 @@ internal sealed class BackdropWindow : IDisposable
             var psShadow = CompilePs(device, BackdropShaders.Common, BackdropShaders.ShadowEntry);
             var psInner = CompilePs(device, BackdropShaders.Common, BackdropShaders.InnerEntry);
 
-            Diagnostics.Log("[DComp] 步骤：采样器");
+            Diagnostics.Log("[INIT] 步骤：采样器");
             var sampler = device.CreateSamplerState(new SamplerDescription
             {
                 Filter = Filter.MinMagMipLinear,
@@ -504,14 +504,14 @@ internal sealed class BackdropWindow : IDisposable
                 MaxLOD = float.MaxValue
             });
 
-            Diagnostics.Log("[DComp] 步骤：常量缓冲");
+            Diagnostics.Log("[INIT] 步骤：常量缓冲");
             // 常量缓冲必须为 Dynamic + Write：每帧以 Map(WriteDiscard) 更新，
             // Default 用途的缓冲不可 Map，否则直接返回 E_INVALIDARG。
             var cbuffer = device.CreateBuffer(new BufferDescription(
                 (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Dynamic,
                 CpuAccessFlags.Write, ResourceOptionFlags.None, 0));
 
-            Diagnostics.Log("[DComp] 步骤：光栅化状态");
+            Diagnostics.Log("[INIT] 步骤：光栅化状态");
             var raster = device.CreateRasterizerState(new RasterizerDescription
             {
                 CullMode = CullMode.None,
@@ -519,7 +519,7 @@ internal sealed class BackdropWindow : IDisposable
                 ScissorEnable = false
             });
 
-            Diagnostics.Log("[DComp] 步骤：ShowWindow");
+            Diagnostics.Log("[INIT] 步骤：ShowWindow");
             // 先插到宿主下方再显示：CreateWindowEx 出来的窗口位于所属层级最前，
             // 若先显示后插入，首帧会以最前层级被合成一次，表现为启动瞬间盖住文字。
             if (below != IntPtr.Zero)
@@ -588,7 +588,7 @@ internal sealed class BackdropWindow : IDisposable
     {
         if (_paramsLogged++ == 0)
         {
-            Diagnostics.Log($"[DComp] 参数 r={parameters.CornerRadius:F1} 折射高={parameters.RefractionHeight:F1} 折射量={parameters.RefractionAmount:F1} 模糊={parameters.BlurRadius:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.ChromaticAberration} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
+            Diagnostics.Log($"[DRAW] 参数 r={parameters.CornerRadius:F1} 折射高={parameters.RefractionHeight:F1} 折射量={parameters.RefractionAmount:F1} 模糊={parameters.BlurRadius:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.ChromaticAberration} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
         }
 
         int version;
@@ -662,13 +662,13 @@ internal sealed class BackdropWindow : IDisposable
         catch (EntryPointNotFoundException)
         {
             _clockAlignOk = false;
-            Diagnostics.Log("[DComp] 本机缺少 DCompositionWaitForCompositorClock，退回睡眠配速");
+            Diagnostics.Log("[DRAW] 无合成时钟，睡眠配速");
             return false;
         }
         catch (DllNotFoundException)
         {
             _clockAlignOk = false;
-            Diagnostics.Log("[DComp] 找不到 dcomp.dll，退回睡眠配速");
+            Diagnostics.Log("[DRAW] 无 dcomp.dll，睡眠配速");
             return false;
         }
         catch
@@ -776,7 +776,7 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var released = ReleaseCaptureExclusion();
-                Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
+                Diagnostics.Log($"[CAP] 保持：解除 n={released} 冻结 {_holdSeconds:F0}s");
 
                 // 解除排除后单独抓取一帧整屏：DD 取得的是合成后的桌面，
                 // 岛屿文字（另一窗口）与玻璃均出现在该帧中，即用户实际所见画面。
@@ -796,7 +796,7 @@ internal sealed class BackdropWindow : IDisposable
                     _screenTexHeight = (int)_frozenScreen.Description.Height;
                     _holdLive = true;
                     _dirty = true;
-                    Diagnostics.Log("[DComp] 截图保持（保持合成）：背景纹理已冻结，几何与文字继续实时合成");
+                    Diagnostics.Log("[CAP] 保持合成：背景冻结");
                 }
             }
 
@@ -858,7 +858,7 @@ internal sealed class BackdropWindow : IDisposable
 
                     if (_swapChain == null || surf.Width != _swapWidth || surf.Height != _swapHeight)
                     {
-                        Diagnostics.Log($"[DComp] Resize 到 {surf.Width}×{surf.Height}（实际玻璃 {rect.Width}×{rect.Height}）");
+                        Diagnostics.Log($"[DRAW] resize {surf.Width}×{surf.Height} 玻璃 {rect.Width}×{rect.Height}");
                         Resize(surf);
                     }
                 }
@@ -979,7 +979,7 @@ internal sealed class BackdropWindow : IDisposable
                     && (DateTime.UtcNow - _startedUtc).TotalSeconds >= _testRebuildAt)
                 {
                     _testRebuilt = true;
-                    Diagnostics.Log("[DComp] 测试：强制重建桌面复制");
+                    Diagnostics.Log("[CAP] 测试：重建抓屏");
                     _capture.Rebuild();
                 }
 
@@ -988,7 +988,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 导致每轮循环（空闲时 100 次/秒以上）均向磁盘追加一行日志，渲染线程被占满。
                 if (_loopErrors > 0 && _loopErrors < 3)
                 {
-                    Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
+                    Diagnostics.Log($"[DRAW] got={gotFrame} dirty={dirty}");
                 }
                 // 几何或参数一旦变化即重画上屏，不再等待 16ms：宽度变化时玻璃必须与布局同帧，
                 // 此前的节流会使玻璃最多滞后一帧（表现为「玻璃比岛屿宽出一截」）。
@@ -1027,7 +1027,7 @@ internal sealed class BackdropWindow : IDisposable
                 {
                     // 上屏前确认层级：玻璃必须紧贴宿主下方，否则这一帧就会盖住文字。
                     ForceZOrder();
-                    if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
+                    if (_presentLogged++ < 1) Diagnostics.Log("[DRAW] present");
                     DumpBackBuffer(rect);
                     // 提交一律用 0 同步间隔：等待垂直同步会把这一帧推到下一个周期。
                     _swapChain!.Present(0, PresentFlags.None);
@@ -1115,7 +1115,7 @@ internal sealed class BackdropWindow : IDisposable
                 if (_loopErrors > 0)
                 {
                     _loopErrors = 0;
-                    Diagnostics.Log("[DComp] 帧循环已恢复");
+                    Diagnostics.Log("[DRAW] 帧循环恢复");
                 }
 
                 if (probe)
@@ -1131,10 +1131,10 @@ internal sealed class BackdropWindow : IDisposable
                 // 仅在前几次及之后每 500 次记录一行：异常可能每帧出现，不得占满磁盘。
                 if (_loopErrors <= 3 || _loopErrors % 500 == 0)
                 {
-                    Diagnostics.Log($"[DComp] 帧循环异常第 {_loopErrors} 次：" + ex.GetType().Name + " " + ex.Message);
+                    Diagnostics.Log($"[ERR] 帧循环 n={_loopErrors} " + ex.GetType().Name + " " + ex.Message);
                     if (_loopErrors <= 3)
                     {
-                        Diagnostics.Log("[DComp] 异常位置：" + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
+                        Diagnostics.Log("[ERR] 位置 " + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
                     }
                 }
 
@@ -1144,7 +1144,7 @@ internal sealed class BackdropWindow : IDisposable
                 if (_loopErrors % 60 == 0)
                 {
                     _capture.Rebuild();
-                    Diagnostics.Log($"[DComp] 连续异常 {_loopErrors} 次，已尝试重建桌面复制");
+                    Diagnostics.Log($"[ERR] 连续 {_loopErrors} 次，重建抓屏");
                 }
 
                 // 指数退避，封顶 1 秒：确属故障时不占用 CPU，恢复正常后立即继续。
@@ -1343,7 +1343,7 @@ internal sealed class BackdropWindow : IDisposable
                 using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
                 using var fs = File.Create(Path.Combine(dir, fileName));
                 data.SaveTo(fs);
-                Diagnostics.Log($"[DComp] 已导出 DD 原始帧：{fileName}");
+                Diagnostics.Log($"[REC] 导出 {fileName}");
             }
             finally
             {
@@ -1352,7 +1352,7 @@ internal sealed class BackdropWindow : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 原始帧导出失败：" + ex.Message);
+            Diagnostics.Log("[REC] 导出失败 " + ex.Message);
         }
     }
 
@@ -1446,7 +1446,7 @@ internal sealed class BackdropWindow : IDisposable
                 using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
                 using var fs = File.Create(file);
                 data.SaveTo(fs);
-                Diagnostics.Log($"[DComp] 已导出合成结果 {file}");
+                Diagnostics.Log($"[REC] 导出 {file}");
             }
             finally
             {
@@ -1458,7 +1458,7 @@ internal sealed class BackdropWindow : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 导出失败：" + ex.GetType().Name + " " + ex.Message);
+            Diagnostics.Log("[REC] 导出失败 " + ex.GetType().Name + " " + ex.Message);
             _dumped = 3;
         }
     }
@@ -1631,7 +1631,7 @@ internal sealed class BackdropWindow : IDisposable
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 40)
             {
                 // 采样区域必须落在窗口矩形之内：这条日志用于 CI 断言，防止坐标口径再次错位。
-                Diagnostics.Log($"[DComp] 采样区域=({sample.X},{sample.Y}) {sample.Width}×{sample.Height} " +
+                Diagnostics.Log($"[LUM] 区域=({sample.X},{sample.Y}) {sample.Width}×{sample.Height} " +
                                 $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height}");
             }
 
@@ -1661,7 +1661,7 @@ internal sealed class BackdropWindow : IDisposable
 
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
             {
-                Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
+                Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
             }
             _lumLogged++;
             Luminance?.Invoke(lum);
@@ -1669,7 +1669,7 @@ internal sealed class BackdropWindow : IDisposable
         catch (Exception ex)
         {
             _settingsAdaptive = false;
-            Diagnostics.Log("[DComp] 亮度采样失败，关闭自适应：" + ex.Message);
+            Diagnostics.Log("[LUM] 采样失败，关闭自适应 " + ex.Message);
         }
     }
 
@@ -1810,7 +1810,7 @@ internal sealed class BackdropWindow : IDisposable
             if (!_hostLostLogged)
             {
                 _hostLostLogged = true;
-                Diagnostics.Log("[DComp] 宿主窗口已失效，停止 z 序纠正");
+                Diagnostics.Log("[CAP] 宿主失效，停止 z 序纠正");
             }
 
             return;
@@ -1830,7 +1830,7 @@ internal sealed class BackdropWindow : IDisposable
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             if (_zOrderFixed++ < 5)
             {
-                Diagnostics.Log("[DComp] 玻璃窗口不在宿主下方，已重新插入");
+                Diagnostics.Log("[CAP] z 序纠正：重新插入");
             }
         }
         finally
@@ -1864,7 +1864,7 @@ internal sealed class BackdropWindow : IDisposable
         var timer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (timer == IntPtr.Zero)
         {
-            Diagnostics.Log("[DComp] 高精度定时器创建失败，z 序看门狗退化为帧内校验");
+            Diagnostics.Log("[CAP] 无高精度定时器，z 序退化为帧内校验");
             return;
         }
 
@@ -1895,7 +1895,7 @@ internal sealed class BackdropWindow : IDisposable
             Priority = ThreadPriority.AboveNormal
         };
         _zWatchdog.Start();
-        Diagnostics.Log("[DComp] z 序看门狗已启动（2ms）");
+        Diagnostics.Log("[CAP] z 序看门狗启动 2ms");
     }
 
     /// <summary>
@@ -1920,7 +1920,7 @@ internal sealed class BackdropWindow : IDisposable
             _reorderProc, 0, 0, WINEVENT_OUTOFCONTEXT);
         if (_reorderHook != IntPtr.Zero)
         {
-            Diagnostics.Log("[DComp] 已安装窗口重排监听");
+            Diagnostics.Log("[CAP] 窗口重排监听已装");
         }
     }
 
@@ -1954,7 +1954,7 @@ internal sealed class BackdropWindow : IDisposable
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         if (_topmostLogged++ < 2)
         {
-            Diagnostics.Log($"[DComp] 置顶同步：{(belowTopmost ? "置顶" : "普通")}（宿主 {_below}）");
+            Diagnostics.Log($"[CAP] 置顶同步 topmost={belowTopmost} 宿主={_below}");
         }
     }
 
@@ -2020,7 +2020,7 @@ internal sealed class BackdropWindow : IDisposable
 
         if (reapplied > 0 && _excludeRelogged++ < 5)
         {
-            Diagnostics.Log($"[DComp] 重新应用捕获排除：{reapplied} 个窗口");
+            Diagnostics.Log($"[CAP] 重新排除 n={reapplied}");
         }
 
         // 只有宿主（岛窗口）的排除是硬要求：它没排除就一定自抓。
@@ -2029,7 +2029,7 @@ internal sealed class BackdropWindow : IDisposable
         {
             if (childFailed && _excludeRelogged++ < 8)
             {
-                Diagnostics.Log("[DComp] 部分子窗口未能排除出捕获（不影响玻璃本体）");
+                Diagnostics.Log("[CAP] 部分子窗口排除失败");
             }
             _excludeFailures = 0;
             return true;
@@ -2041,7 +2041,7 @@ internal sealed class BackdropWindow : IDisposable
         // 期间不出图（见帧循环里的清空提交），排除恢复后自动继续。
         if (_excludeFailures % 120 == 0)
         {
-            Diagnostics.Log($"[DComp] 捕获排除连续失败 {_excludeFailures} 次，期间不出图并重试");
+            Diagnostics.Log($"[CAP] 排除失败 n={_excludeFailures}，暂停出图");
         }
 
         return false;
@@ -2130,13 +2130,13 @@ internal sealed class BackdropWindow : IDisposable
 
         _swapChain = _factory.CreateSwapChainForComposition(_device, desc, null);
         if (_swapChain == null) throw new InvalidOperationException("CreateSwapChainForComposition 返回 null");
-        Diagnostics.Log("[DComp] 交换链已创建");
+        Diagnostics.Log("[INIT] 交换链已建");
         _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
         _swapChain2.MaximumFrameLatency = 1;
         // 关键：该句柄必须缓存。GetFrameLatencyWaitableObject 每次调用均返回新句柄，
         // 此前置于帧循环内每轮获取，等同于每轮泄漏一个内核句柄（实测 1:1 增长，40 秒增长 3600 个）。
         _frameLatencyHandle = _swapChain2.FrameLatencyWaitableObject;
-        Diagnostics.Log("[DComp] 帧延迟=1 已设置");
+        Diagnostics.Log("[INIT] 帧延迟=1");
 
         using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
         {
@@ -2148,7 +2148,7 @@ internal sealed class BackdropWindow : IDisposable
         CreateHalfTextures(rect);
         _visual.SetContent(_swapChain);
         _dcomp.Commit();
-        Diagnostics.Log("[DComp] 视觉已绑定并 Commit");
+        Diagnostics.Log("[INIT] 视觉已提交");
     }
 
     /// <summary>
@@ -2238,7 +2238,7 @@ internal sealed class BackdropWindow : IDisposable
         if (_srvLogged++ < 1)
         {
             var d = tex.Description;
-            Diagnostics.Log($"[DComp] 为 DD 纹理建 SRV：{d.Width}×{d.Height}（OutputRect={_capture.OutputRect}）");
+            Diagnostics.Log($"[CAP] SRV {d.Width}×{d.Height}（OutputRect={_capture.OutputRect}）");
         }
         _screenTexWidth = (int)tex.Description.Width;
         _screenTexHeight = (int)tex.Description.Height;
@@ -2423,7 +2423,7 @@ internal sealed class BackdropWindow : IDisposable
             _context.RSSetViewport(new Viewport(0, 0, halfTexW, halfTexH));
             _context.PSSetShader(_psDown);
             _context.PSSetShaderResource(0, screenSrv);
-            if (dbg) Diagnostics.Log("[DComp] Draw：拷贝 + 色控");
+            if (dbg) Diagnostics.Log("[DRAW] 拷贝+色控");
             _context.Draw(3, 0);
 
             if (needBlur)
@@ -2492,7 +2492,7 @@ internal sealed class BackdropWindow : IDisposable
             }
 
             _shadowDirty = false;
-            if (dbg) Diagnostics.Log("[DComp] Draw：投影 + 内阴影遮罩");
+            if (dbg) Diagnostics.Log("[DRAW] 投影+内阴影");
         }
 
         // 6) 折射 + 表面 + 边光 + 内阴影 → 交换链
@@ -2506,7 +2506,7 @@ internal sealed class BackdropWindow : IDisposable
         _context.PSSetShaderResource(0, sharp || colorOnly ? screenSrv : _halfASrv);
         _context.PSSetShaderResource(1, _shadowASrv);
         _context.PSSetShaderResource(2, _innerASrv);
-        if (dbg) Diagnostics.Log("[DComp] Draw：合成");
+        if (dbg) Diagnostics.Log("[DRAW] 合成");
         _context.Draw(3, 0);
 
         // 亮度采样不再挂载于 Draw：桌面静止时 DD 不产生新帧，Draw 不会被调用，
@@ -2705,12 +2705,12 @@ internal sealed class BackdropWindow : IDisposable
         _wake.Set();
         if (_zWatchdog != null && !_zWatchdog.Join(500))
         {
-            Diagnostics.Log("[DComp] z 序看门狗未在 500ms 内退出");
+            Diagnostics.Log("[ERR] z 序看门狗未退出");
         }
 
         if (!_thread.Join(1500))
         {
-            Diagnostics.Log("[DComp] 帧循环未在 1.5s 内退出");
+            Diagnostics.Log("[ERR] 帧循环未退出");
         }
 
         ReleaseSwapChain();

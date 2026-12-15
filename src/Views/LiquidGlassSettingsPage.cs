@@ -91,6 +91,30 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(edgeReflectionRow);
         panel.Children.Add(edgeChromaticRow);
 
+        // 变色过渡：只在对应自适应生效时出现。文本自适应属于 Adaptive 及以上，
+        // 背景自适应只有 Adaptive Full 打开，因此两行的显隐条件不同。
+        var textTransitionBox = Choice(
+            new[] { "instant", "smooth" },
+            new[] { "立马变", "平滑过渡" },
+            v => _settings.AdaptiveTextTransition = v,
+            _settings.AdaptiveTextTransition);
+        var textTransitionRow = Row("文本变色",
+            "背景明暗变化时文字颜色的切换方式。立马变为判定当拍换色，平滑过渡为随亮度渐变后再换色。仅在文本自适应生效时可用。",
+            "\uE929",
+            textTransitionBox);
+        panel.Children.Add(textTransitionRow);
+
+        var backgroundTransitionBox = Choice(
+            new[] { "instant", "smooth" },
+            new[] { "立马变", "平滑过渡" },
+            v => _settings.AdaptiveBackgroundTransition = v,
+            _settings.AdaptiveBackgroundTransition);
+        var backgroundTransitionRow = Row("背景变色",
+            "玻璃材质的明暗随背景变化的方式。立马变为当拍映射，平滑过渡为随亮度渐变。仅在「Adaptive Full」预设下可用。",
+            "\uEA84",
+            backgroundTransitionBox);
+        panel.Children.Add(backgroundTransitionRow);
+
         var customSection = BuildCustomSection();
         panel.Children.Add(customSection);
 
@@ -127,6 +151,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;
             edgeChromaticRow.IsVisible = lens && _settings.EdgeRefraction;
+            textTransitionRow.IsVisible = _settings.ActiveAdaptiveForeground;
+            backgroundTransitionRow.IsVisible = _settings.ActiveAdaptiveBackground;
         }
 
         presetBox.SelectionChanged += (_, _) =>
@@ -279,11 +305,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var surface = LiquidGlassSurface.Current;
         if (surface is null)
         {
-            Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
+            Diagnostics.Log("[SPRING] 无玻璃控件");
             return Task.CompletedTask;
         }
 
-        Diagnostics.Log("[SpringDemo] 设置页触发示例");
+        Diagnostics.Log("[SPRING] 设置页触发");
         surface.TriggerSpringPreview();
         return Task.CompletedTask;
     }
@@ -476,7 +502,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var hostCheck = new CheckBox
         {
             Content = "同时上传 ClassIsland 日志",
-            IsChecked = false,
+            // 默认带上：宿主日志里的异常栈往往才是问题现场，用户不必自己判断要不要勾。
+            IsChecked = true,
             HorizontalAlignment = HorizontalAlignment.Center
         };
         panel.Children.Add(hostCheck);
@@ -566,14 +593,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
             if (!result.Ok || string.IsNullOrEmpty(result.Url))
             {
-                Diagnostics.Log("日志上传失败：" + result.Error);
+                Diagnostics.Log("[LOG] 上传失败 " + result.Error);
                 hint.Text = "上传失败：" + result.Error;
                 upload.IsEnabled = true;
                 upload.Content = "上传";
                 return;
             }
 
-            Diagnostics.Log("日志已上传：" + result.Url);
+            Diagnostics.Log("[LOG] 已上传 " + result.Url);
 
             // 换成完成态：一句结果 + 大号链接 + 确定。
             panel.Children.Clear();
@@ -584,7 +611,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 FontWeight = FontWeight.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center
             });
-            panel.Children.Add(new SelectableTextBlock
+            var urlText = new SelectableTextBlock
             {
                 Text = result.Url,
                 // 等宽字体，短码里的 O/0、l/1 一眼可分。
@@ -594,8 +621,35 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 FontWeight = FontWeight.Bold,
                 TextWrapping = TextWrapping.NoWrap,
                 TextAlignment = TextAlignment.Center,
-                HorizontalAlignment = HorizontalAlignment.Center
-            });
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var copy = new Button
+            {
+                Content = "复制",
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            copy.Click += async (_, _) =>
+            {
+                var target = TopLevel.GetTopLevel(copy);
+                if (target?.Clipboard == null)
+                {
+                    return;
+                }
+
+                await target.Clipboard.SetTextAsync(result.Url);
+                copy.Content = "已复制";
+            };
+
+            var urlRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            urlRow.Children.Add(urlText);
+            urlRow.Children.Add(copy);
+            panel.Children.Add(urlRow);
 
             var done = new Button
             {
@@ -650,7 +704,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 return;
             }
 
-            Diagnostics.Log("已从设置页打开日志");
+            Diagnostics.Log("[LOG] 打开日志目录");
 
             if (!File.Exists(path))
             {
@@ -675,7 +729,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("打开日志失败：" + ex.Message);
+            Diagnostics.Log("[LOG] 打开失败 " + ex.Message);
         }
     }
 

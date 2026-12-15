@@ -39,6 +39,8 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _excludeWindowFromCapture = true;
     private bool _forceTransparentBackground = true;
     private bool _adaptiveForeground = true;
+    private string _adaptiveTextTransition = "instant";
+    private string _adaptiveBackgroundTransition = "smooth";
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
@@ -328,6 +330,37 @@ public class GlassSettings : INotifyPropertyChanged
         get => _adaptiveForeground;
         set => Set(ref _adaptiveForeground, value);
     }
+
+    /// <summary>
+    /// 文本变色的过渡方式。instant 表示判定当拍切换，smooth 表示随 0.3 秒平滑亮度过渡。
+    /// 仅在文本自适应生效（Adaptive 及以上预设）时参与渲染。
+    /// </summary>
+    public string AdaptiveTextTransition
+    {
+        get => _adaptiveTextTransition;
+        set => Set(ref _adaptiveTextTransition, NormalizeTransition(value));
+    }
+
+    /// <summary>
+    /// 背景变色的过渡方式。instant 表示当拍映射材质，smooth 表示随 0.3 秒平滑亮度过渡。
+    /// 仅在背景自适应生效（Adaptive Full）时参与渲染。
+    /// </summary>
+    public string AdaptiveBackgroundTransition
+    {
+        get => _adaptiveBackgroundTransition;
+        set => Set(ref _adaptiveBackgroundTransition, NormalizeTransition(value));
+    }
+
+    /// <summary>文本是否跟随平滑亮度；false 表示当拍切换。</summary>
+    [JsonIgnore]
+    public bool TextTransitionSmooth => _adaptiveTextTransition == "smooth";
+
+    /// <summary>背景是否跟随平滑亮度；false 表示当拍映射。</summary>
+    [JsonIgnore]
+    public bool BackgroundTransitionSmooth => _adaptiveBackgroundTransition == "smooth";
+
+    private static string NormalizeTransition(string? value) =>
+        string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {

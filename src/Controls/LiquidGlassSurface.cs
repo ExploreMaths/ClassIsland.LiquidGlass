@@ -232,7 +232,7 @@ public sealed class LiquidGlassSurface : Control
             var top = TopLevel.GetTopLevel(this);
             if (top == null)
             {
-                Diagnostics.Log("文字导出：未取到窗口");
+                Diagnostics.Log("[TEXT] 导出失败：无窗口");
                 return;
             }
 
@@ -259,14 +259,14 @@ public sealed class LiquidGlassSurface : Control
                     var tr = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
                     where = $"({tr.X:F1},{tr.Y:F1}) {tr.Width:F1}×{tr.Height:F1}";
                 }
-                Diagnostics.Log($"文字 [{count}]「{tb.Text!.Trim()}」颜色={fg} {inherit} 透明度={tb.Opacity:0.00} 可用={(tb.IsEnabled ? "是" : "否")} 控件内={where} 父级={tb.Parent?.GetType().Name}");
+                Diagnostics.Log($"[TEXT] \"{tb.Text!.Trim()}\" 色={fg} 透明度={tb.Opacity:0.00} 启用={tb.IsEnabled}");
             }
 
-            Diagnostics.Log($"文字导出完成，共 {count} 条");
+            Diagnostics.Log($"[TEXT] 导出完成 n={count}");
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("文字导出失败：" + ex.Message);
+            Diagnostics.Log("[TEXT] 导出异常 " + ex.Message);
         }
     }
 
@@ -313,7 +313,7 @@ public sealed class LiquidGlassSurface : Control
             if ((DateTime.UtcNow - _lastTickErrorLog).TotalSeconds > 5)
             {
                 _lastTickErrorLog = DateTime.UtcNow;
-                Diagnostics.Log($"OnTick 异常（已吞，防闪退）：{ex.GetType().Name} {ex.Message}");
+                Diagnostics.Log($"[ERR] OnTick {ex.GetType().Name} {ex.Message}");
             }
         }
     }
@@ -381,7 +381,7 @@ public sealed class LiquidGlassSurface : Control
             // ignored
         }
 
-        Diagnostics.Log($"[MEM] 工作集 {before}MB 超过 1.1GiB，已回收图形缓存并强制 GC → {after}MB");
+        Diagnostics.Log($"[MEM] 超限回收 {before}MB→{after}MB");
     }
 
     private void OnTickCore(object? sender, EventArgs e)
@@ -418,7 +418,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (_backdrop != null && _backdrop.HasStopped)
         {
-            Diagnostics.Log("[DComp] 帧循环已停（捕获排除未生效等），本次运行不再绘制玻璃");
+            Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
             _backdrop.Dispose();
             _backdrop = null;
             SetTickInterval(false, idle: true);
@@ -433,7 +433,7 @@ public sealed class LiquidGlassSurface : Control
             {
                 _rects = rects;
                 _backdrop.Hide();
-                Diagnostics.Log("没有可见的行，玻璃隐藏");
+                Diagnostics.Log("[DRAW] 无可见行，隐藏玻璃");
             }
 
             SetTickInterval(false, idle: true);
@@ -474,7 +474,7 @@ public sealed class LiquidGlassSurface : Control
             if (!geometryLoggedDemo)
             {
                 geometryLoggedDemo = true;
-                Diagnostics.Log($"[DEMO] 倒计时收缩压测开启，基准面板 {panelDemo.Width:0}×{panelDemo.Height:0}");
+                Diagnostics.Log($"[DEMO] 收缩压测 基准={panelDemo.Width:0}×{panelDemo.Height:0}");
             }
 
             rects = shrunk;
@@ -591,7 +591,7 @@ public sealed class LiquidGlassSurface : Control
                 var cm = container.TransformToVisual(this);
                 var cr = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
                     .TransformToAABB(cm ?? default);
-                Diagnostics.Log($"[GEOM] 行容器 {container.GetType().Name} 局部=({container.Bounds.X:F1},{container.Bounds.Y:F1}) {container.Bounds.Width:F1}×{container.Bounds.Height:F1} 控件内=({cr.X:F1},{cr.Y:F1}) {cr.Width:F1}×{cr.Height:F1}");
+                Diagnostics.Log($"[GEOM] 行 {container.GetType().Name} 局部=({container.Bounds.X:F1},{container.Bounds.Y:F1}) {container.Bounds.Width:F1}×{container.Bounds.Height:F1} 控件内=({cr.X:F1},{cr.Y:F1}) {cr.Width:F1}×{cr.Height:F1}");
             }
 
             var matrix = container.TransformToVisual(this);
@@ -625,7 +625,7 @@ public sealed class LiquidGlassSurface : Control
                     var bm = border.TransformToVisual(this);
                     var br = new Rect(0, 0, border.Bounds.Width, border.Bounds.Height)
                         .TransformToAABB(bm ?? default);
-                    Diagnostics.Log($"[GEOM]   行底边框 局部=({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 透明度={RowOpacity(border):0.00} 背景={border.Background}");
+                    Diagnostics.Log($"[GEOM] 底边框 ({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 透明度={RowOpacity(border):0.00} 背景={border.Background}");
                 }
                 if (!border.IsEffectivelyVisible || border.Bounds.Width < 8 || border.Bounds.Height < 4)
                 {
@@ -768,8 +768,8 @@ public sealed class LiquidGlassSurface : Control
 
         var parentBounds = (Parent as Visual)?.Bounds ?? default;
         Diagnostics.Log(
-            $"玻璃范围 位置=({Bounds.X:F0},{Bounds.Y:F0}) 尺寸={Bounds.Width:F0}×{Bounds.Height:F0} " +
-            $"父级={parentBounds.Width:F0}×{parentBounds.Height:F0} 各行矩形={builder.ToString().TrimEnd('；')}");
+            $"[GEOM] 玻璃 ({Bounds.X:F0},{Bounds.Y:F0}) {Bounds.Width:F0}×{Bounds.Height:F0} " +
+            $"父={parentBounds.Width:F0}×{parentBounds.Height:F0} 行={builder.ToString().TrimEnd('；')}");
     }
 
     private static PanelRect Union(List<GlassRect> rects)
@@ -831,7 +831,7 @@ public sealed class LiquidGlassSurface : Control
                 // 只改当前几何，不改目标：Reset 会把目标一起写成最短宽度，
                 // 随后 SetTarget 的差值越过吸附阈值 → 直接吸附回布局宽度，示例等于什么都没做。
                 _wobble.SetCurrent(shortWidth, panel.Height);
-                Diagnostics.Log($"[SpringDemo] 示例开始：{panel.Width:0} → {shortWidth:0}");
+                Diagnostics.Log($"[SPRING] 示例 {panel.Width:0}→{shortWidth:0}");
             }
             else if (elapsed > 2.0)
             {
@@ -861,7 +861,7 @@ public sealed class LiquidGlassSurface : Control
         // 结果示例里想缩到 55% 的玻璃只能缩到 77%（560 宽的主界面）。
         if (Environment.GetEnvironmentVariable("LG_SPRING_TRACE") == "1")
         {
-            Diagnostics.Log($"[SpringTrace] wobbleW={_wobble.Width:F1} panelW={panel.Width:F1} strength={strength:F2} factor={factor:F3}");
+            Diagnostics.Log($"[SPRING] w={_wobble.Width:F1} panel={panel.Width:F1} k={strength:F2} f={factor:F3}");
         }
         var headroom = SpringMarginDip * 2.0 / panel.Width;
         factor = Math.Clamp(factor, 0.5, Math.Min(1.6, 1.0 + headroom));
@@ -959,8 +959,7 @@ public sealed class LiquidGlassSurface : Control
                         registered = "枚举异常 " + ex.GetType().Name;
                     }
 
-                    Diagnostics.Log($"提醒探测：svcType={serviceType?.FullName ?? "未找到"} svc={(svc != null)} " +
-                                    $"services={services?.GetType().FullName ?? "null"} 已注册=[{registered}]");
+                    Diagnostics.Log($"[NOTIFY] svc={serviceType?.Name ?? "未找到"} 已找到={svc != null} 已注册={registered}");
                 }
 
                 if (svc == null)
@@ -1022,8 +1021,8 @@ public sealed class LiquidGlassSurface : Control
         _lastTextSync = DateTime.MinValue;
         _lastTextSyncGray = -1;
         Diagnostics.Log(open
-            ? "主题色遮罩：铺开（遮罩上的行用对比色，其余仍自适应）"
-            : "主题色遮罩：收回（岛上文字回自适应）");
+            ? "[MASK] 铺开"
+            : "[MASK] 收回");
     }
 
     private long _lastMaskProbe;
@@ -1091,7 +1090,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (active != _maskActive && _maskLogged++ < 40)
         {
-            Diagnostics.Log($"主题色遮罩：{(active ? "铺开中（文字用对比色）" : "已收回（文字回自适应）")}");
+            Diagnostics.Log($"[MASK] {(active ? "铺开" : "收回")}");
         }
 
         _maskActive = active;
@@ -1138,8 +1137,8 @@ public sealed class LiquidGlassSurface : Control
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
             Diagnostics.Log(AccentMaskActive()
-                ? "提醒开始：遮罩铺开，文字交还宿主原生画刷"
-                : "提醒开始：无遮罩，文字继续按背景自适应");
+                ? "[NOTIFY] 开始：遮罩"
+                : "[NOTIFY] 开始：无遮罩");
         }
         else
         {
@@ -1147,7 +1146,7 @@ public sealed class LiquidGlassSurface : Control
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
             _freezeLifted = false;
-            Diagnostics.Log("波纹提醒结束：恢复自适应前景色");
+            Diagnostics.Log("[NOTIFY] 结束");
         }
     }
 
@@ -1211,7 +1210,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _lastTextSync = DateTime.MinValue;
-        Diagnostics.Log("提醒冻结窗口结束（提醒仍在播放）：恢复自适应前景色");
+        Diagnostics.Log("[NOTIFY] 冻结窗口结束");
     }
 
     private bool _freezeLifted = true;
@@ -1262,10 +1261,12 @@ public sealed class LiquidGlassSurface : Control
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
             Math.Abs(_luminanceTarget - before) > 0.05)
         {
-            Diagnostics.Log($"[SYNC] 亮度目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}（原 {before:F3}）");
+            Diagnostics.Log($"[LUM] 目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}");
         }
 
-        var lum = _luminanceTarget;
+        // 文本颜色取哪个亮度由设置决定：instant 用本帧原始采样（当拍切换），
+        // smooth 用 0.3 秒平滑值（跨过阈值带后才换色，观感更缓和）。
+        var lum = _settings.TextTransitionSmooth ? _luminanceCurrent : _luminanceTarget;
 
         // 仅取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：当前为白字时，需明显变亮才转为黑字；当前为黑字时，需明显变暗才转为白字。
@@ -1357,8 +1358,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (_backdrop != null)
         {
-            Diagnostics.Log($"[SYNC] 文字反色→{(_pendingGray >= 0.5 ? "白" : "黑")} " +
-                            $"挂起 {waited:F0}ms 玻璃版本 v={_pendingAckVersion} 已上屏={_backdrop.PresentedVersion}");
+            Diagnostics.Log($"[FG] 挂起 {waited:F0}ms 档位={(_pendingGray >= 0.5 ? "白" : "黑")} 版本={_pendingAckVersion} 上屏={_backdrop.PresentedVersion}");
         }
 
         ApplyForegroundLevel(_pendingGray);
@@ -1470,7 +1470,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (grayChanged)
         {
-            Diagnostics.Log($"文本跟色（档位切换）灰度={_appliedGray:0.000}");
+            Diagnostics.Log($"[FG] 档位 {_appliedGray:0.000}");
         }
 
         var top = TopLevel.GetTopLevel(this);
@@ -1575,7 +1575,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (layoutDirty && !grayChanged && repainted > 0)
         {
-            Diagnostics.Log($"[TEXT] 布局变化后补色 {repainted} 个文本（原来要等 1 秒兜底）");
+            Diagnostics.Log($"[TEXT] 布局补色 n={repainted}");
         }
     }
 
@@ -1600,7 +1600,7 @@ public sealed class LiquidGlassSurface : Control
             node = node.GetVisualParent();
         }
 
-        Diagnostics.Log($"[TEXT] 抓到白字（档位要黑）：\"{tb.Text}\" 类={string.Join(">", tb.Classes)} 祖先={string.Join("<", chain)}");
+        Diagnostics.Log($"[TEXT] 白字异常 \"{tb.Text}\" 类={string.Join(">", tb.Classes)}");
     }
 
     /// <summary>
@@ -1688,7 +1688,7 @@ public sealed class LiquidGlassSurface : Control
         if (text.Length > 16) text = text[..16];
         if (_textSkipLogged.Add(reason + "|" + text))
         {
-            Diagnostics.Log($"文字跳过（{reason}）：{text}");
+            Diagnostics.Log($"[TEXT] 跳过 {reason} \"{text}\"");
         }
     }
 
@@ -1745,7 +1745,7 @@ public sealed class LiquidGlassSurface : Control
 
         _lastAdaptiveLog = now;
         _lastAdaptiveLevel = level;
-        Diagnostics.Log($"前景色 背景亮度={_luminanceCurrent:0.000}，档位={level:0.00}，取白色={(level >= 0.5 ? "是" : "否")}");
+        Diagnostics.Log($"[FG] 亮度={_luminanceCurrent:0.000} 档位={level:0.00}");
     }
 
     /// <summary>
@@ -1769,7 +1769,9 @@ public sealed class LiquidGlassSurface : Control
         // 整条玻璃糊成一片，与上游大尺寸卡片在同一张壁纸上的表现差异极大。
         // 上游以整块玻璃取平均，实际很难到达 1，因此这里把映射输入封顶到 0.85：
         // 常规浅色背景（约 0.6~0.8）不受影响，纯白窗口背后保留可辨认的材质。
-        var lum = Math.Clamp(_luminanceCurrent, 0f, 0.85f);
+        // 材质映射的输入亮度同样由设置决定：instant 用原始采样，smooth 用 0.3 秒平滑值。
+        var lum = Math.Clamp(
+            _settings.BackgroundTransitionSmooth ? _luminanceCurrent : _luminanceTarget, 0f, 0.85f);
         var x = lum * 2f - 1f;
         var l = MathF.Sign(x) * x * x;
 
@@ -1892,12 +1894,12 @@ public sealed class LiquidGlassSurface : Control
                     }
                 };
                 LastCompositionError = null;
-                Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
+                Diagnostics.Log("[INIT] 玻璃已启用");
             }
             else
             {
                 LastCompositionError = error;
-                Diagnostics.Log("[DComp] 启动失败，本次不绘制玻璃：" + error);
+                Diagnostics.Log("[ERR] 启动失败 " + error);
             }
         }
         catch (Exception ex)
@@ -1905,7 +1907,7 @@ public sealed class LiquidGlassSurface : Control
             // 典型情形：cipx 中缺少 Vortice.*.dll，JIT 执行至此才抛出 FileNotFoundException。
             // 必须捕获并处理，否则控件挂载流程将中断，玻璃完全不显示。
             LastCompositionError = ex.GetType().Name + " " + ex.Message;
-            Diagnostics.Log("[DComp] 初始化异常，本次不绘制玻璃：" + ex.GetType().Name + " " + ex.Message);
+            Diagnostics.Log("[ERR] 初始化异常 " + ex.GetType().Name + " " + ex.Message);
         }
     }
 
@@ -1970,7 +1972,7 @@ public sealed class LiquidGlassSurface : Control
             {
                 var sb = new System.Text.StringBuilder();
                 foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}；");
-                Diagnostics.Log($"[GEOM] 控件=({Bounds.Width:F0}×{Bounds.Height:F0}) pxI={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 玻璃带={sb.ToString().TrimEnd('；')}");
+                Diagnostics.Log($"[GEOM] 控件={Bounds.Width:F0}×{Bounds.Height:F0} 像素={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 带={sb.ToString().TrimEnd('；')}");
             }
 
             return _backdrop!.Update(pxI, bands, new BackdropStyle(
@@ -1992,7 +1994,7 @@ public sealed class LiquidGlassSurface : Control
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 转发参数失败：" + ex.Message);
+            Diagnostics.Log("[ERR] 转发参数 " + ex.Message);
         }
 
         return 0;
@@ -2021,7 +2023,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
         {
-            Diagnostics.Log($"[GEOM] 窗口={wrc.Left},{wrc.Top} {wrc.Right - wrc.Left}×{wrc.Bottom - wrc.Top} top={top.Bounds.Width:F1}×{top.Bounds.Height:F1} 控件原点=({tl0.X:F1},{tl0.Y:F1}) winScale=({winX:F2},{winY:F2})");
+            Diagnostics.Log($"[GEOM] 窗口={wrc.Left},{wrc.Top} {wrc.Right - wrc.Left}×{wrc.Bottom - wrc.Top} top={top.Bounds.Width:F1}×{top.Bounds.Height:F1} 原点=({tl0.X:F1},{tl0.Y:F1}) scale=({winX:F2},{winY:F2})");
         }
         var x = wrc.Left + tl0.X * winX;
         var y = wrc.Top + tl0.Y * winY;

@@ -23,7 +23,7 @@ internal static class ThemeInstaller
             if (service != null && service.EnabledThemes.Contains(ThemeId))
             {
                 service.EnabledThemes.Remove(ThemeId);
-                Diagnostics.Log("已移除旧版 LiquidGlass 主题（玻璃改由插件自身承载，下次启动生效）");
+                Diagnostics.Log("[INIT] 移除旧主题，下次启动生效");
             }
         }
         catch (Exception)
@@ -37,12 +37,12 @@ internal static class ThemeInstaller
             if (Directory.Exists(dir))
             {
                 Directory.Delete(dir, recursive: true);
-                Diagnostics.Log($"已删除旧主题文件：{dir}");
+                Diagnostics.Log($"[INIT] 删除旧主题 {dir}");
             }
         }
         catch (Exception ex)
         {
-            Diagnostics.Log($"旧主题文件删除失败（不影响使用）：{ex.GetType().Name} {ex.Message}");
+            Diagnostics.Log($"[INIT] 删除旧主题失败 {ex.GetType().Name} {ex.Message}");
         }
     }
 }
