@@ -1221,17 +1221,25 @@ public sealed class LiquidGlassSurface : Control
             _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
         }
 
-        // 主题色遮罩（波纹/整岛刷色）期间，行文字必须取「主题色上的对比色」，
-        // 不能再按玻璃背后的壁纸亮度判黑/白：浅色主题下壁纸亮 → 判黑字，压在深蓝主题色上不可辨。
-        // 遮罩阶段的颜色由宿主自己的 TextOnAccentFillColorPrimaryBrush 决定，与其他提醒一致。
-        if (AccentMaskActive())
+        // 分区赋值的边界：插件只对「岛行文本」负责，提醒自己的文字一律不碰。
+        //   遮罩正文（波纹）  → 宿主 TextOnAccentFillColorPrimaryBrush
+        //   提醒 overlay 正文 → 宿主 TextFillColorPrimaryBrush（下课提醒 10~20s 就是这一段）
+        //   岛行文本          → 本插件按背景亮度自适应
+        // 提醒播放期间宿主把 GridContentRoot 的 Opacity 置 0，岛行根本不可见，
+        // 因此这段时间插件不写任何颜色；尤其不能写 CustomForegroundColor ——
+        // 它整体替换 TextFillColor*，会把下课 overlay 的「本节…长…/下节课是…」一起染黑
+        // （Issue #2 Bug 1：课间波纹结束后文本一直是黑色）。
+        if (_notificationPlaying || AccentMaskActive())
         {
-            var tier = AccentForegroundTier();
-            if (Math.Abs(tier - _appliedGray) >= 0.001)
+            if (_foregroundSaved)
             {
-                ApplyForegroundLevel(tier);
+                // 把此前写入的全局前景色还给宿主，overlay 正文即回到主题自身的颜色。
+                RestoreForeground();
             }
 
+            _appliedGray = -1;
+            _pendingGray = -1;
+            _pendingAckVersion = 0;
             return;
         }
 
