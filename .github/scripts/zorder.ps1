@@ -10,8 +10,8 @@ $log = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction Sile
 if (-not $log) { throw "找不到诊断日志：$diagDir\liquidglass-diag-*.log" }
 $log = $log.FullName
 $lines = Get-Content $log -Encoding UTF8
-$excludeAt = ($lines | Select-String -Pattern '玻璃窗口自身已排除出捕获' | Select-Object -First 1).LineNumber
-$firstDrawAt = ($lines | Select-String -Pattern 'Draw：合成' | Select-Object -First 1).LineNumber
+$excludeAt = ($lines | Select-String -Pattern '\[CAP\] 自身已排除' | Select-Object -First 1).LineNumber
+$firstDrawAt = ($lines | Select-String -Pattern '\[DRAW\] 合成' | Select-Object -First 1).LineNumber
 if (-not $excludeAt) { throw "日志里没有捕获排除生效记录" }
 if (-not $firstDrawAt) { throw "日志里没有首次绘制记录" }
 Write-Host "启动顺序：排除生效在第 $excludeAt 行，首次绘制在第 $firstDrawAt 行"

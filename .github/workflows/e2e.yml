@@ -613,7 +613,7 @@ jobs:
                 # 日志按天分文件：每轮重新取当天最新写入的那一个，避免跨天时盯住旧文件。
                 $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
                     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($diag -and (Select-String -Path $diag.FullName -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern '\[DRAW\] 合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
                 Start-Sleep -Milliseconds 500
               }
               Write-Host "玻璃首帧检测：$(if ($readyAt) { '已合成' } else { '超时（继续）' })"
@@ -654,7 +654,7 @@ jobs:
               for ($w = 0; $w -lt 120; $w++) {
                 $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
                     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($diag -and (Select-String -Path $diag.FullName -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { break }
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern '\[DRAW\] 合成' -Quiet -ErrorAction SilentlyContinue)) { break }
                 Start-Sleep -Milliseconds 500
               }
               Start-Sleep -Milliseconds 1500
@@ -735,7 +735,7 @@ jobs:
             $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if (-not $diag) { throw '没有诊断日志，无法确认行设置注入' }
-            if (-not (Select-String -Path $diag.FullName -Pattern '已向主界面行设置注入' -Quiet -ErrorAction SilentlyContinue)) {
+            if (-not (Select-String -Path $diag.FullName -Pattern '已向行设置注入' -Quiet -ErrorAction SilentlyContinue)) {
               throw '行设置抽屉里没有出现「液态玻璃」开关'
             }
             Write-Host 'PASS: 行设置抽屉已出现「液态玻璃」开关（截图 line-settings.png）'
@@ -816,7 +816,7 @@ jobs:
           $log = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($log) {
-            $dcomp = Select-String -Path $log.FullName -Pattern '\[DComp\]'
+            $dcomp = Select-String -Path $log.FullName -Pattern '\[(INIT|CAP|DRAW|LUM)\]'
             if ($dcomp) { $dcomp | ForEach-Object { Write-Host $_.Line } } else { Write-Host '没有 [DComp] 日志' }
             if ($dcomp | Where-Object { $_.Line -match '启动失败|帧循环异常' }) {
               throw "DComp 路径报错，见上面的 [DComp] 行"
@@ -940,7 +940,7 @@ jobs:
 
           # 采样区域必须是屏幕坐标下的岛屿区域：曾因把窗口局部坐标当屏幕坐标用，
           # 采样点落到屏幕左上角，前方有深色窗口时玻璃底下是亮桌面、文字却反白。
-          $geo = @(Select-String -Path $log.FullName -Pattern '采样区域=\((-?\d+),(-?\d+)\) (\d+)×(\d+) 窗口=\((-?\d+),(-?\d+)\) (\d+)×(\d+)')
+          $geo = @(Select-String -Path $log.FullName -Pattern '\[LUM\] 区域=\((-?\d+),(-?\d+)\) (\d+)×(\d+) 窗口=\((-?\d+),(-?\d+)\) (\d+)×(\d+)')
           if ($geo.Count -lt 3) { throw ("采样区域日志过少：{0} 条" -f $geo.Count) }
           foreach ($g in $geo) {
             $v = $g.Matches[0].Groups
