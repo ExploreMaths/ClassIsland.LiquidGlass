@@ -85,9 +85,9 @@ for ($i = 0; $i -lt $wins2.Count; $i++) {
 }
 Write-Host "强制置顶后 z 序：玻璃=$glass2 岛屿=$island2"
 if ($glass2 -lt $island2) { throw "玻璃被提到上层后没有自动回到岛屿下方" }
-if (-not (($lines -join "`n") -match '已安装窗口重排监听')) { throw "没有安装窗口重排监听" }
+if (-not (($lines -join "`n") -match '\[CAP\] 窗口重排监听已装')) { throw "没有安装窗口重排监听" }
 Write-Host "[ZOrder] 重排监听已安装"
-if (-not (($lines -join "`n") -match 'z 序看门狗已启动')) { throw "没有启动 z 序看门狗" }
+if (-not (($lines -join "`n") -match '\[CAP\] z 序看门狗启动')) { throw "没有启动 z 序看门狗" }
 Write-Host "[ZOrder] z 序看门狗已启动"
 
 Write-Host "PASS: 玻璃窗口在岛屿之下，且被提到上层后 100ms 内自动回到下方"
