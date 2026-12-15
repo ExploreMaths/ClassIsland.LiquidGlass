@@ -1345,12 +1345,11 @@ internal sealed class BackdropWindow : IDisposable
         try
         {
             var released = ReleaseCaptureExclusion();
-            Thread.Sleep(180);
-            if (_capture.TryAcquire(out var live, out _, 8) && live != null)
-            {
-                try { DumpRawScreen(live, $"liquidglass-dcomp-pulse-{_pulseIndex:000}.png"); }
-                finally { _capture.Release(); live.Dispose(); }
-            }
+            // 等合成器把「玻璃 + 岛屿文字」一起画上屏；DD 在可见性变化后会重建输出、
+            // 首帧为黑，因此存档改用 GDI 屏幕 DC——它抓的是合成后的前台缓冲，
+            // 正是别人截图时看到的东西。
+            Thread.Sleep(220);
+            DumpScreenGdi($"liquidglass-dcomp-pulse-{_pulseIndex:000}.png");
 
             _lastExcludeCheck = 0;
             _exclusionReady = EnsureCaptureExclusion();
@@ -1362,6 +1361,72 @@ internal sealed class BackdropWindow : IDisposable
         catch (Exception ex)
         {
             Diagnostics.Log("[DComp] 取景脉冲失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 用 GDI 屏幕 DC 抓一张整屏（仅保留顶部 400 行），存到 ClassIsland 数据目录。
+    /// 与桌面复制不同，这条通道抓到的是 DWM 合成后的画面：玻璃（已解除排除）
+    /// 与岛屿文字都在其中，正是「截图能截到」的那一份。
+    /// </summary>
+    private unsafe void DumpScreenGdi(string fileName)
+    {
+        IntPtr hdc = IntPtr.Zero, mem = IntPtr.Zero, bmp = IntPtr.Zero, oldObj = IntPtr.Zero, buf = IntPtr.Zero;
+        try
+        {
+            var w = Win32.GetSystemMetrics(Win32.SmCxVirtualScreen);
+            var h = Win32.GetSystemMetrics(Win32.SmCyVirtualScreen);
+            var x = Win32.GetSystemMetrics(Win32.SmXVirtualScreen);
+            var y = Win32.GetSystemMetrics(Win32.SmYVirtualScreen);
+            if (w <= 0 || h <= 0) return;
+
+            hdc = Win32.GetDC(IntPtr.Zero);
+            mem = Win32.CreateCompatibleDC(hdc);
+            bmp = Win32.CreateCompatibleBitmap(hdc, w, h);
+            oldObj = Win32.SelectObject(mem, bmp);
+            Win32.BitBlt(mem, 0, 0, w, h, hdc, x, y, Win32.SrcCopy | Win32.CaptureBlt);
+            Win32.SelectObject(mem, oldObj);
+            oldObj = IntPtr.Zero;
+
+            var rows = Math.Min(h, 400);
+            var info = new Win32.BitmapInfo();
+            info.Header.Size = 40;
+            info.Header.Width = w;
+            info.Header.Height = -rows;
+            info.Header.Planes = 1;
+            info.Header.BitCount = 32;
+            info.Header.Compression = 0;
+            info.Colors = 0;
+
+            var bytes = w * rows * 4;
+            buf = Marshal.AllocHGlobal(bytes);
+            if (Win32.GetDIBits(mem, bmp, 0, (uint)rows, buf, ref info, 0) == 0)
+            {
+                Diagnostics.Log("[DComp] GDI 抓屏失败：GetDIBits 返回 0");
+                return;
+            }
+
+            using var sk = new SkiaSharp.SKBitmap(w, rows, SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
+            Buffer.MemoryCopy((void*)buf, sk.GetPixels().ToPointer(), bytes, bytes);
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClassIsland");
+            Directory.CreateDirectory(dir);
+            using var image = SkiaSharp.SKImage.FromBitmap(sk);
+            using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+            using var fs = File.Create(Path.Combine(dir, fileName));
+            data.SaveTo(fs);
+            Diagnostics.Log($"[DComp] 已导出 GDI 整屏（玻璃+文字）：{fileName}");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DComp] GDI 抓屏失败：" + ex.Message);
+        }
+        finally
+        {
+            if (oldObj != IntPtr.Zero) Win32.SelectObject(mem, oldObj);
+            if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf);
+            if (bmp != IntPtr.Zero) Win32.DeleteObject(bmp);
+            if (mem != IntPtr.Zero) Win32.DeleteDC(mem);
+            if (hdc != IntPtr.Zero) Win32.ReleaseDC(IntPtr.Zero, hdc);
         }
     }
 
