@@ -324,6 +324,15 @@ internal sealed class BackdropWindow : IDisposable
     private readonly double _holdSeconds = ParseHoldSeconds();
     private readonly string _holdFlagPath = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD_FLAG") ?? "";
     private volatile bool _hold;
+
+    /// <summary>取景脉冲周期（秒）：0 表示关闭。E2E 用它周期性导出一帧「玻璃+文字」的真实整屏。</summary>
+    private readonly double _pulseSec = double.TryParse(
+        Environment.GetEnvironmentVariable("LG_DCOMP_PULSE_SEC"), out var pulseSec) ? pulseSec : 0;
+    private double _lastPulseAt = -1;
+    private int _pulseIndex;
+
+    /// <summary>脉冲结束后需丢弃的桌面复制帧数：解除排除那几帧里 DD 含玻璃自身，不能用于采样。</summary>
+    private int _discardAfterPulse;
     // 截图保持的另一种形态：解除排除后仅冻结背景纹理，几何与文字照常合成。
     // 如此长录像中岛屿宽度变化与文字均可实时跟随，不会出现冻结的玻璃宽于或窄于岛屿。
     private readonly bool _holdLiveRequested = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD_LIVE") == "1";
@@ -800,6 +809,19 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
+            // 取景脉冲：每 N 秒一次「排除生效时抓干净背景 → 解除排除 → 整屏存档 → 立即恢复排除」。
+            // 采样只发生在排除生效期间，所以玻璃永远抓不到自己；而存档那一帧里
+            // 玻璃与岛屿文字都在，正是「外部截图能看到、玻璃自己看不到」的画面。
+            if (_pulseSec > 0 && !_hold)
+            {
+                var pt = _loopClock.Elapsed.TotalSeconds;
+                if (_lastPulseAt < 0 || pt - _lastPulseAt >= _pulseSec)
+                {
+                    _lastPulseAt = pt;
+                    DoCapturePulse();
+                }
+            }
+
             // 保持阶段不再抓帧、不再提交：屏幕上保留最后一帧玻璃，截图即可拍到「玻璃与文字」。
             // 保持合成模式除外——该模式仅停止抓屏，仍按最新几何上屏。
             if (_hold && !_holdLive) { Thread.Sleep(20); continue; }
@@ -937,6 +959,16 @@ internal sealed class BackdropWindow : IDisposable
                     // 玻璃就会以鼠标事件频率反复重新呈现，合成器始终拿不到稳定缓冲，
                     // 岛屿区域表现为「鼠标一动就闪」。像素没有变化时只保留已上屏的画面，
                     // 仅在几何或参数变化（dirty）时才用该帧重画一次。
+                    if (_discardAfterPulse > 0)
+                    {
+                        // 解除排除期间合成器上屏的帧里含玻璃自身：恢复排除后 DD 可能仍给出它们，
+                        // 一旦进入采样，玻璃内部就会出现自己的倒影（自捕获）。
+                        _discardAfterPulse--;
+                        _capture.Release();
+                        tex.Dispose();
+                        goto afterAcquire;
+                    }
+
                     var pointerOnly = frameInfo.AccumulatedFrames == 0;
                     if (pointerOnly && !dirty && _frameCount > 0)
                     {
@@ -974,6 +1006,7 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
+                afterAcquire:
                 // 测试钩子：到点强制重建一次桌面复制，验证「重建后首帧为黑帧」的丢弃逻辑。
                 if (_testRebuildAt > 0 && !_testRebuilt
                     && (DateTime.UtcNow - _startedUtc).TotalSeconds >= _testRebuildAt)
@@ -1300,6 +1333,35 @@ internal sealed class BackdropWindow : IDisposable
             Diagnostics.Log("[REC] 玻璃帧失败：" + ex.Message);
             _recordBgPending = false;
             _record = false;
+        }
+    }
+
+    /// <summary>
+    /// 取景脉冲：解除捕获排除、等合成器把玻璃与文字一起画上屏、整屏存一张，
+    /// 随后立刻恢复排除并丢弃接下来两帧桌面复制结果（那两帧含玻璃自身，不能进采样）。
+    /// </summary>
+    private void DoCapturePulse()
+    {
+        try
+        {
+            var released = ReleaseCaptureExclusion();
+            Thread.Sleep(180);
+            if (_capture.TryAcquire(out var live, out _, 8) && live != null)
+            {
+                try { DumpRawScreen(live, $"liquidglass-dcomp-pulse-{_pulseIndex:000}.png"); }
+                finally { _capture.Release(); live.Dispose(); }
+            }
+
+            _lastExcludeCheck = 0;
+            _exclusionReady = EnsureCaptureExclusion();
+            _discardAfterPulse = 2;
+            _pulseIndex++;
+            Diagnostics.Log($"[DComp] 取景脉冲 #{_pulseIndex}：解除 {released} 个窗口，" +
+                            $"存档 liquidglass-dcomp-pulse-{_pulseIndex - 1:000}.png，恢复排除并丢弃 2 帧");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DComp] 取景脉冲失败：" + ex.Message);
         }
     }
 
