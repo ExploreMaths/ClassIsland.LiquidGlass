@@ -65,7 +65,19 @@ internal static class BlurSelfTest
             // 写文件失败不应影响插件运行。
         }
 
-        Diagnostics.Log("[BlurTest] " + json);
+        // 完整结果已写入 blur-selftest.json，日志只留结论，避免一坨 JSON 淹没别的线索。
+        Diagnostics.Log("[BlurTest] " + Summarize(json));
+    }
+
+    /// <summary>把自检 JSON 压成一行结论：通过与否，以及各档 sigma。</summary>
+    private static string Summarize(string json)
+    {
+        var pass = json.Contains("\"pass\":true", StringComparison.Ordinal);
+        var sigmas = System.Text.RegularExpressions.Regex
+            .Matches(json, "\"sigma\":([0-9.]+)")
+            .Select(m => m.Groups[1].Value)
+            .ToArray();
+        return $"pass={pass} sigma={string.Join('/', sigmas)}";
     }
 
     private static unsafe string Run()
