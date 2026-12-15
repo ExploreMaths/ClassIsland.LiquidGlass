@@ -984,7 +984,8 @@ internal sealed class BackdropWindow : IDisposable
                         _acquires++;
                         try
                         {
-                            BindOwnedScreen(tex, p);
+                            BindScreenTexture(tex);
+                            CopyScreenToOwned(tex);
                             if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
                             {
                                 DumpRawScreen(tex);
@@ -1038,7 +1039,8 @@ internal sealed class BackdropWindow : IDisposable
                     {
                         try
                         {
-                            BindOwnedScreen(retryTex, p);
+                            BindScreenTexture(retryTex);
+                            CopyScreenToOwned(retryTex);
                             Draw(rect, bands, p);
                             _statDraw++;
                             gotFrame = true;
@@ -2397,48 +2399,31 @@ internal sealed class BackdropWindow : IDisposable
         _lastScreenTexture = ptr;
     }
 
-    // —— 折射采样副本 ——
-    // 折射带在玻璃左右两端的位移等于 RefractionAmount（色散时再翻倍）。若直接采样
-    // DD 整屏纹理，只要采样点越出纹理，该次取样返回透明：背后经过的小方块因此在
-    // 玻璃左/右侧被削去一块，缺口沿 circleMap 的斜率收成从侧面插入的尖三角。
-    // 这里把本帧桌面拷进一张四周各扩 pad 的私有纹理，边距由边缘行/列外推填满，
-    // 等价于上游折射内容图的 pad。合成趟按新的原点与范围采样，越界取到的是真实内容。
+    // —— 采样副本 ——
+    // DD 表面在 ReleaseFrame 之后归还给 DWM，内容随时会被改写；几何变化时的补画与
+    // 「桌面静止时用上一帧画面重画」都不能再引用它。这里每抓到一帧就整屏拷进私有纹理，
+    // 之后所有采样（直通 / 色控 / 模糊 / 合成 / 补画）都只读这张副本。
+    // 不扩边距：折射只能取到玻璃带自身覆盖的内容，带外由着色器夹到玻璃带边缘。
     private ID3D11Texture2D? _ownedTex;
     private ID3D11ShaderResourceView? _ownedSrv;
-    private ID3D11RenderTargetView? _ownedRtv;
-    private ID3D11PixelShader? _psPad;
-    private ID3D11Buffer? _padCbuffer;
     private int _ownedW;
     private int _ownedH;
-    private int _ownedPad = -1;
 
-    /// <summary>当前合成趟可用的采样副本；无（创建失败）时退回 DD 原纹理。</summary>
-    private ID3D11ShaderResourceView? CompositeSource =>
-        _ownedPad > 0 && _ownedSrv != null ? _ownedSrv : _screenSrv;
+    /// <summary>当前可用的桌面采样源：私有副本优先，创建失败时退回 DD 原纹理。</summary>
+    private ID3D11ShaderResourceView? CompositeSource => _ownedSrv ?? _screenSrv;
 
-    /// <summary>折射采样需要外扩的像素数：位移（色散翻倍）加模糊尾部。</summary>
-    private int SamplePad(BackdropStyle p)
+    /// <summary>把本帧桌面纹理整屏拷进私有副本。每帧都拷：DD 会复用同一张表面，不能按指针跳过。</summary>
+    private void CopyScreenToOwned(ID3D11Texture2D tex)
     {
-        var reach = Math.Abs(p.RefractionAmount) * (p.ChromaticAberration ? 2.0 : 1.0)
-                    + Math.Max(0, p.BlurRadius) * 3.0 + 2.0;
-        return Math.Clamp((int)Math.Ceiling(reach), 2, 128);
-    }
-
-    /// <summary>把本帧桌面纹理拷进带边距的私有副本，并切换合成趟的采样坐标。</summary>
-    private void BindOwnedScreen(ID3D11Texture2D tex, BackdropStyle p)
-    {
-        BindScreenTexture(tex);
-        var pad = SamplePad(p);
         try
         {
             var d = tex.Description;
-            var w = (int)d.Width + pad * 2;
-            var h = (int)d.Height + pad * 2;
+            var w = (int)d.Width;
+            var h = (int)d.Height;
             if (_ownedTex == null || _ownedW != w || _ownedH != h)
             {
                 _ownedTex?.Dispose();
                 _ownedSrv?.Dispose();
-                _ownedRtv?.Dispose();
                 _ownedTex = _device.CreateTexture2D(new Texture2DDescription
                 {
                     Width = (uint)w,
@@ -2448,67 +2433,40 @@ internal sealed class BackdropWindow : IDisposable
                     Format = d.Format,
                     SampleDescription = new SampleDescription(1, 0),
                     Usage = ResourceUsage.Default,
-                    BindFlags = BindFlags.ShaderResource | BindFlags.RenderTarget,
+                    BindFlags = BindFlags.ShaderResource,
                 });
                 _ownedSrv = _device.CreateShaderResourceView(_ownedTex);
-                _ownedRtv = _device.CreateRenderTargetView(_ownedTex);
                 _ownedW = w;
                 _ownedH = h;
-                _ownedPad = pad;
-                Diagnostics.Log($"[DRAW] 折射采样副本 {w}×{h} pad={pad}");
+                Diagnostics.Log($"[DRAW] 采样副本 {w}×{h}");
             }
 
-            _psPad ??= CompilePs(_device, BackdropShaders.PadSource, BackdropShaders.PadEntry);
-            if (_padCbuffer == null)
-            {
-                _padCbuffer = _device.CreateBuffer(new BufferDescription(16, BindFlags.ConstantBuffer,
-                    ResourceUsage.Dynamic, CpuAccessFlags.Write, ResourceOptionFlags.None, 0));
-            }
-
-            // 常量只需 4 个 float：边距、源纹理尺寸。采样器为 Clamp，负坐标自然取边缘。
-            var constants = new Vector4(pad, pad, d.Width, d.Height);
-            _context.UpdateSubresource(constants, _padCbuffer);
-            using var srv = _device.CreateShaderResourceView(tex);
-            _context.RSSetState(_raster);
-            _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-            _context.VSSetShader(_vs);
-            _context.PSSetShader(_psPad);
-            _context.PSSetConstantBuffer(0, _padCbuffer);
-            _context.PSSetSampler(0, _sampler);
-            _context.PSSetShaderResource(0, srv);
-            _context.OMSetRenderTargets(_ownedRtv);
-            _context.RSSetViewport(new Viewport(0, 0, w, h));
-            _context.Draw(3, 0);
-            _context.PSSetShaderResource(0, null);
-            _context.PSSetConstantBuffer(0, _cbuffer);
-            _context.OMSetRenderTargets((ID3D11RenderTargetView?)null);
+            _context.CopyResource(_ownedTex, tex);
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DRAW] 折射采样副本失败 " + ex.Message);
-            _ownedPad = -1;
+            Diagnostics.Log("[DRAW] 采样副本失败 " + ex.Message);
+            _ownedSrv?.Dispose();
+            _ownedSrv = null;
+            _ownedW = 0;
+            _ownedH = 0;
         }
     }
 
     private unsafe void SetConstants(Rectangle rect, GlassLayer[] bands, BackdropStyle p, Vector2 blurDir,
         float fullRes = 0, bool applyColor = false,
         float blurTaps = 0, float blurStepTex = 0, float blurSigmaTex = 0,
-        float pointerX = 0, float pointerY = 0, float pointerR = 0, float pointerOn = 0,
-        bool useOwned = false)
+        float pointerX = 0, float pointerY = 0, float pointerR = 0, float pointerOn = 0)
     {
         var screen = _capture.OutputRect;
-        // 合成趟采样的是「四周外扩 pad 的私有副本」：源纹理尺寸与原点都要跟着平移，
-        // 否则整幅背景会朝左上偏移 pad 像素。
-        var owned = useOwned && _ownedPad > 0;
-        var pad = owned ? _ownedPad : 0;
         var cb = new CbParams
         {
             BX = rect.Width,
             BY = rect.Height,
-            SX = (owned ? _ownedW : _screenTexWidth > 0 ? _screenTexWidth : screen.Width),
-            SY = (owned ? _ownedH : _screenTexHeight > 0 ? _screenTexHeight : screen.Height),
-            OX = rect.X - screen.X + pad,
-            OY = rect.Y - screen.Y + pad,
+            SX = _ownedW > 0 ? _ownedW : _screenTexWidth > 0 ? _screenTexWidth : screen.Width,
+            SY = _ownedH > 0 ? _ownedH : _screenTexHeight > 0 ? _screenTexHeight : screen.Height,
+            OX = rect.X - screen.X,
+            OY = rect.Y - screen.Y,
             // 窗口纹理（降采样、投影、内阴影）覆盖的整分辨率范围：半分辨率纹理由交换链尺寸折半而来。
             TX = _swapWidth > 0 ? _swapWidth : rect.Width,
             TY = _swapHeight > 0 ? _swapHeight : rect.Height,
@@ -2584,7 +2542,7 @@ internal sealed class BackdropWindow : IDisposable
 
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
-        var screenSrv = _screenSrv;
+        var screenSrv = CompositeSource;
         if (_swapChain == null || _backBufferRtv == null || screenSrv == null) return;
         if (bands.Length == 0) return;
 
@@ -2745,15 +2703,12 @@ internal sealed class BackdropWindow : IDisposable
         // 6) 折射 + 表面 + 边光 + 内阴影 → 交换链
         // 仅色控（无模糊）时 Src 仍是全分辨率屏幕纹理，必须按屏幕坐标取样。
         // 背景纹理已与交换链同尺寸，两种来源都按屏幕坐标取样（FullRes 恒为 1）。
-        // 直通原图（transparent / adaptive / adaptivefull）时使用带边距的私有副本：
-        // 折射带越出玻璃窗口的采样会落到边距内，读到的是边缘外推的真实内容而不是透明。
-        var ownedReady = sharp && _ownedPad > 0 && _ownedSrv != null;
         SetConstants(rect, bands, p, Vector2.Zero, 1f, colorOnly,
-            0f, 0f, 0f, ptrX, ptrY, ptrR, ptrOn, ownedReady);
+            0f, 0f, 0f, ptrX, ptrY, ptrR, ptrOn);
         _context.OMSetRenderTargets(_backBufferRtv);
         _context.RSSetViewport(new Viewport(0, 0, fullW, fullH));
         _context.PSSetShader(_psComposite);
-        _context.PSSetShaderResource(0, sharp ? CompositeSource : colorOnly ? screenSrv : _halfASrv);
+        _context.PSSetShaderResource(0, needBlur ? _halfASrv : screenSrv);
         _context.PSSetShaderResource(1, _shadowASrv);
         _context.PSSetShaderResource(2, _innerASrv);
         if (dbg) Diagnostics.Log("[DRAW] 合成");
@@ -2965,6 +2920,8 @@ internal sealed class BackdropWindow : IDisposable
 
         ReleaseSwapChain();
         _screenSrv?.Dispose();
+        _ownedSrv?.Dispose();
+        _ownedTex?.Dispose();
         _visual.Dispose();
         _target.Dispose();
         _dcomp.Dispose();
