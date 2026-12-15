@@ -472,7 +472,29 @@ internal static class BackdropShaders
         }
         """;
 
-    public const string VertexEntry = "VSMain";
+    /// <summary>
+    /// 把桌面纹理拷进「四周各扩 Pad 像素」的副本。边距内填入边缘行/列的内容：
+    /// 折射带在玻璃左右两端的位移等于 RefractionAmount，色散时再翻倍，
+    /// 没有这圈边距时越界那次采样返回透明，背后经过的方块被削去一块并收成尖三角。
+    /// 使用 Common 的 cbuffer：OX/OY 作边距，SX/SY 作源纹理尺寸。
+    /// </summary>
+    public const string PadSource = """
+        cbuffer PadParams : register(b0)
+        {
+            float4 PadInfo;   // x,y = 边距；z,w = 源纹理像素尺寸
+        };
+
+        Texture2D<float4> PadSrc : register(t0);
+        SamplerState PadSamp : register(s0);
+
+        float4 PSPad(float4 pos : SV_POSITION) : SV_TARGET
+        {
+            float2 src = pos.xy - PadInfo.xy;
+            return PadSrc.Load(int3(clamp((int2)src, int2(0, 0), (int2)PadInfo.zw - 1), 0));
+        }
+        """;
+
+    public const string VertexEntry = "VSMain";    public const string PadEntry = "PSPad";
     public const string DownEntry = "PSDown";
     public const string BlurEntry = "PSBlur";
     public const string BlurDenseEntry = "PSBlurDense";
