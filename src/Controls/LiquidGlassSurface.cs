@@ -1054,8 +1054,10 @@ public sealed class LiquidGlassSurface : Control
                 {
                     if (v.GetType().Name != "SlantedMaskControl") continue;
                     if (v is not Control c || !c.IsVisible || c.Bounds.Height < 8) continue;
-                    var op = v.GetType().GetProperty("IsOpened")?.GetValue(v);
-                    if (op is not true) continue;
+                    // 不收 IsOpened：收拢动画一开始 IsOpened 就变 false，但遮罩还要盖着整岛动画几百毫秒。
+                    // 只认 IsOpened 会让收拢期间回落到「按壁纸亮度取色」，于是波纹收尾时文字突然变黑
+                    // （Issue #2 Bug 1 的「某些情况下是在波纹结束动画开始时才变黑」）。
+                    // 判据改为「遮罩仍然可见且有一定高度」：铺开、驻留、收拢三个阶段都算遮罩存在。
                     active = true;
                     // 遮罩自身矩形（换算至控件坐标）：位于其中的文字使用主题色上的对比色，
                     // 露在玻璃上的行仍按背景亮度自适应——波纹收拢时两者同屏，不可整岛统一颜色。
@@ -1217,6 +1219,20 @@ public sealed class LiquidGlassSurface : Control
         if (Environment.GetEnvironmentVariable("LG_FAKE_LUM_SWING") == "1" && _backdrop != null)
         {
             _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
+        }
+
+        // 主题色遮罩（波纹/整岛刷色）期间，行文字必须取「主题色上的对比色」，
+        // 不能再按玻璃背后的壁纸亮度判黑/白：浅色主题下壁纸亮 → 判黑字，压在深蓝主题色上不可辨。
+        // 遮罩阶段的颜色由宿主自己的 TextOnAccentFillColorPrimaryBrush 决定，与其他提醒一致。
+        if (AccentMaskActive())
+        {
+            var tier = AccentForegroundTier();
+            if (Math.Abs(tier - _appliedGray) >= 0.001)
+            {
+                ApplyForegroundLevel(tier);
+            }
+
+            return;
         }
 
         // 平滑值仅用于材质（Adaptive Full 的 brightness/contrast/blur）；文字取色使用本帧原始采样，
