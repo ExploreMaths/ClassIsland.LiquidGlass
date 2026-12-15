@@ -56,9 +56,9 @@ on:
         type: string
         default: '600'
       wallmode:
-        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗，flash=底窗中暗↔中亮交替（真实背景变化，验文字反色用）'
+        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗（runner 上壁纸不生效时用）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark', 'grad', 'flash']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark', 'grad']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -66,9 +66,9 @@ on:
         options: ['off', 'on']
         default: 'off'
       glassshot:
-        description: '取景档：on=只让玻璃进截图；pulse=每 2 秒解除排除抓一张「玻璃+文字」整屏，采样仍只取排除期干净帧'
+        description: '取景档：只让玻璃自己能进截图，宿主照常排除（截图里玻璃+一层文字，不自抓）'
         type: choice
-        options: ['off', 'on', 'pulse']
+        options: ['off', 'on']
         default: 'off'
       recsec:
         description: '连续录屏秒数（截图循环，配合 hold 冻结玻璃+解除排除，才拍得到遮罩）'
@@ -390,9 +390,8 @@ jobs:
 
           # grad：runner 的桌面壁纸不生效（SystemParametersInfo 在无 explorer 的会话里没用），
           # 桌面永远是纯白，玻璃在白底上等于看不见。放一个整屏最底层窗口当背景，DD 与截屏都能抓到。
-          if ('${{ github.event.inputs.wallmode }}' -eq 'grad' -or '${{ github.event.inputs.wallmode }}' -eq 'flash') {
+          if ('${{ github.event.inputs.wallmode }}' -eq 'grad') {
             $bgArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/bgwall.ps1").Path)
-            if ('${{ github.event.inputs.wallmode }}' -eq 'flash') { $bgArgs += '-Flash' }
             $bgProc = Start-Process pwsh -ArgumentList $bgArgs -PassThru -WindowStyle Hidden
             Write-Host "渐变底窗 pid=$($bgProc.Id)"
             Start-Sleep -Milliseconds 1200
@@ -479,9 +478,6 @@ jobs:
           if ('${{ github.event.inputs.glassshot }}' -eq 'on') {
             $env:LG_DCOMP_NO_EXCLUDE = '0'
             $env:LG_DCOMP_KEEP_GLASS_CAPTURABLE = '1'
-          }
-          if ('${{ github.event.inputs.glassshot }}' -eq 'pulse') {
-            $env:LG_DCOMP_PULSE_SEC = '2'
           }
           if ('${{ github.event.inputs.holdlive }}' -eq 'on') {
             $env:LG_DCOMP_HOLD_LIVE = '1'
