@@ -301,12 +301,16 @@ internal static class BackdropShaders
             return (p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y) ? 0.0 : 1.0;
         }
 
+        // 越界的那一次采样不能丢色：角落上 intensity 最大（= c.x*c.y/(half²)），
+        // 色散七个 tap 的位移彼此相差一倍，越界后只有部分通道有值，
+        // 背后经过的小方块在该角上就被削掉一块，形状正好沿反对角线成三角。
+        // 上游的折射内容图本身外扩了 pad，越界处取到的是图外缘的内容；
+        // 这里用「夹到可采样边界」等价替代，视觉上是边缘像素的延续。
         float4 SampleTap(float2 coord, float2 gradNorm, float d, float factor, float intensity,
                          float2 lo, float2 hi, float2 winSize)
         {
             float2 p = TapCoord(coord, gradNorm, d, factor, intensity);
-            if (TapIn(p, lo, hi) < 0.5) return float4(0, 0, 0, 0);
-            return SampleSrc(p);
+            return SampleSrc(clamp(p, lo, hi));
         }
 
         // 折射（refraction.sksl 逐行移植）+ 表面 + 边光 + 内阴影
