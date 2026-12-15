@@ -1311,9 +1311,12 @@ public sealed class LiquidGlassSurface : Control
             // 遮罩内文字使用 TextOnAccentFillColorPrimaryBrush，不在此资源范围内，不受影响。
             SyncTextForeground();
 
-            var v = (byte)Math.Round(level * 255);
-            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
-            WriteAppSetting("IsCustomForegroundColorEnabled", true);
+            // 不再写宿主的 CustomForegroundColor：
+            // 那是全局资源替换，一次写入要让整个应用重解析 DynamicResource，
+            // 表现为「文字比玻璃晚 200ms 才变色」且「换色时玻璃消失再重绘」。
+            // 改为只在本窗口覆盖同名画刷：作用域限于岛屿窗口，图标、分隔线仍能跟随，
+            // 但不产生全局重绘，也不必等设置落盘。
+            ApplyWindowForegroundResources(level);
         }
         catch
         {
@@ -1362,6 +1365,61 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _layoutTextDirty = true;
+    }
+
+    /// <summary>本窗口内被插件覆盖的前景色资源；值为原 alpha，撤销时按原键移除。</summary>
+    private static readonly (string Key, double Alpha)[] ForegroundResourceKeys =
+    {
+        ("TextFillColorPrimaryBrush", 1.00),
+        ("TextFillColorSecondaryBrush", 0.78),
+        ("TextFillColorTertiaryBrush", 0.55),
+        ("TextFillColorDisabledBrush", 0.40)
+    };
+
+    private bool _windowForegroundApplied;
+
+    /// <summary>
+    /// 在岛屿窗口的资源字典里覆盖 TextFillColor* 画刷。
+    /// 只影响本窗口（资源查找先窗口后应用），因此既能让 PathIcon、课表分隔线等
+    /// 非 TextBlock 元素一并反色，又不会触发全局资源重解析导致整窗重绘。
+    /// </summary>
+    private void ApplyWindowForegroundResources(double level)
+    {
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null)
+        {
+            return;
+        }
+
+        var c = level >= 0.5 ? Avalonia.Media.Colors.White : Avalonia.Media.Colors.Black;
+        foreach (var (key, alpha) in ForegroundResourceKeys)
+        {
+            top.Resources[key] = new SolidColorBrush(
+                Avalonia.Media.Color.FromArgb((byte)Math.Round(alpha * 255), c.R, c.G, c.B));
+        }
+
+        _windowForegroundApplied = true;
+    }
+
+    /// <summary>撤销窗口级画刷覆盖，回到宿主自己的主题颜色。</summary>
+    private void ClearWindowForegroundResources()
+    {
+        if (!_windowForegroundApplied)
+        {
+            return;
+        }
+
+        _windowForegroundApplied = false;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null)
+        {
+            return;
+        }
+
+        foreach (var (key, _) in ForegroundResourceKeys)
+        {
+            top.Resources.Remove(key);
+        }
     }
 
     private void SyncTextForeground()
@@ -2068,6 +2126,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _foregroundSaved = false;
+        ClearWindowForegroundResources();
         try
         {
             if (_originalForeground != null)
