@@ -114,6 +114,10 @@ public sealed class LiquidGlassSurface : Control
     private bool _layoutTextDirty;
     private bool _syncingText;
     private double _appliedGray = -1;
+
+    /// <summary>本帧序号与本次判定所用的原始采样亮度，仅用于「同帧」诊断日志。</summary>
+    private long _tick;
+    private float _lastSampleLum;
     private object? _originalForeground;
     private object? _originalForegroundEnabled;
     private bool _foregroundSaved;
@@ -1266,6 +1270,8 @@ public sealed class LiquidGlassSurface : Control
         }
 
         var lum = _luminanceTarget;
+        _tick++;
+        _lastSampleLum = lum;
 
         // 仅取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：当前为白字时，需明显变亮才转为黑字；当前为黑字时，需明显变暗才转为白字。
@@ -1321,7 +1327,9 @@ public sealed class LiquidGlassSurface : Control
             // 天气图标（PathIcon）、课表分隔线（Border 背景）、「距上课还剩…秒」等
             // 非 TextBlock 元素只有通过该资源才会一并反色，仅刷新 TextBlock 会遗漏这些元素。
             // 遮罩内文字使用 TextOnAccentFillColorPrimaryBrush，不在此资源范围内，不受影响。
-            SyncTextForeground();
+            var sameFrameRepaint = SyncTextForeground();
+            Diagnostics.Log($"[SYNC] tick={_tick} 采样={_lastSampleLum:F3} " +
+                            $"档位={(level >= 0.5 ? "白字" : "黑字")} 同帧刷新={sameFrameRepaint} 个文本");
 
             // 不再写宿主的 CustomForegroundColor：
             // 那是全局资源替换，一次写入要让整个应用重解析 DynamicResource，
@@ -1434,22 +1442,22 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    private void SyncTextForeground()
+    private int SyncTextForeground()
     {
         if (!_settings.ActiveAdaptiveForeground)
         {
             RestorePatchedText();
-            return;
+            return 0;
         }
 
         if (ForegroundFrozen)
         {
-            return;
+            return 0;
         }
 
         if (_appliedGray < 0)
         {
-            return;
+            return 0;
         }
 
         var now = DateTime.UtcNow;
@@ -1462,7 +1470,7 @@ public sealed class LiquidGlassSurface : Control
         _layoutTextDirty = false;
         if (!grayChanged && !layoutDirty && (now - _lastTextSync).TotalSeconds < 1)
         {
-            return;
+            return 0;
         }
 
         _lastTextSync = now;
@@ -1476,7 +1484,7 @@ public sealed class LiquidGlassSurface : Control
         var top = TopLevel.GetTopLevel(this);
         if (top == null)
         {
-            return;
+            return 0;
         }
 
         var wantWhite = _appliedGray >= 0.5;
@@ -1577,6 +1585,8 @@ public sealed class LiquidGlassSurface : Control
         {
             Diagnostics.Log($"[TEXT] 布局变化后补色 {repainted} 个文本（原来要等 1 秒兜底）");
         }
+
+        return repainted;
     }
 
     private DateTime _lastWhiteFlashLog;
