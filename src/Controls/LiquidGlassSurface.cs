@@ -1027,6 +1027,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     private long _lastMaskProbe;
+    /// <summary>上一次观察到 SlantedMaskControl.IsOpened 为 true 的时刻，用于覆盖收拢动画窗口。</summary>
+    private long _maskLastOpenedAt;
     private bool _maskActive;
     /// <summary>遮罩矩形（控件坐标）。非空表示有文字压在主题色上，需使用对比色。</summary>
     private Rect _maskRect;
@@ -1054,10 +1056,20 @@ public sealed class LiquidGlassSurface : Control
                 {
                     if (v.GetType().Name != "SlantedMaskControl") continue;
                     if (v is not Control c || !c.IsVisible || c.Bounds.Height < 8) continue;
-                    // 不收 IsOpened：收拢动画一开始 IsOpened 就变 false，但遮罩还要盖着整岛动画几百毫秒。
-                    // 只认 IsOpened 会让收拢期间回落到「按壁纸亮度取色」，于是波纹收尾时文字突然变黑
-                    // （Issue #2 Bug 1 的「某些情况下是在波纹结束动画开始时才变黑」）。
-                    // 判据改为「遮罩仍然可见且有一定高度」：铺开、驻留、收拢三个阶段都算遮罩存在。
+                    // 判据 = IsOpened，或「刚刚才关掉」：
+                    // 只认 IsOpened 会让收拢动画那几百毫秒回落到按壁纸亮度取色，波纹收尾时文字突然变黑；
+                    // 但也不能只看「可见且高度足够」——模板里的 SlantedMaskControl 是常驻控件，
+                    // 那样会永久判定遮罩铺开，自适应取色整体失效（文字冻在宿主默认色）。
+                    var op = v.GetType().GetProperty("IsOpened")?.GetValue(v);
+                    if (op is true)
+                    {
+                        _maskLastOpenedAt = now;
+                    }
+                    else if (now - _maskLastOpenedAt > 700)
+                    {
+                        continue;
+                    }
+
                     active = true;
                     // 遮罩自身矩形（换算至控件坐标）：位于其中的文字使用主题色上的对比色，
                     // 露在玻璃上的行仍按背景亮度自适应——波纹收拢时两者同屏，不可整岛统一颜色。
