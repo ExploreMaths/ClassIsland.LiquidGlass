@@ -867,17 +867,35 @@ internal sealed class BackdropWindow : IDisposable
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
                 SyncTopmost();
 
-                // 每拍先做一次廉价复核：只要玻璃自身或宿主失去了排除，就立刻判定「不可出图」。
-                // 2.1.x 里这里 500ms 才复核一次，而宿主换布局/文字自适应重建窗口时会瞬间丢掉排除，
-                // 于是那几百毫秒内抓到的画面里带着上一帧的玻璃，表现为「玻璃捕获到自己」。
-                if (_exclusionReady && !IsExcluded(_hwnd))
+                // 逐帧复核：玻璃自身、宿主或本进程任一窗口一旦丢了排除，立刻当场补上并丢弃本帧，
+                // 不等 EnsureCaptureExclusion 的周期扫描（丢失到补上之间抓到的那一帧就是「玻璃截到自己」）。
+                // GetWindowDisplayAffinity 只是一次 API 调用，逐帧做代价可忽略。
+                if (!_hold)
                 {
-                    _exclusionReady = false;
-                }
+                    var lost = false;
+                    if (_hwnd != IntPtr.Zero && !IsExcluded(_hwnd))
+                    {
+                        SetWindowDisplayAffinity(_hwnd, WDA_EXCLUDEFROMCAPTURE);
+                        lost = true;
+                    }
 
-                if (_exclusionReady && _below != IntPtr.Zero && !IsExcluded(_below))
-                {
-                    _exclusionReady = false;
+                    if (_below != IntPtr.Zero && !IsExcluded(_below))
+                    {
+                        SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
+                        lost = true;
+                    }
+
+                    if (lost)
+                    {
+                        _exclusionReady = IsExcluded(_hwnd) && (_below == IntPtr.Zero || IsExcluded(_below));
+                        if (_excludeRelogged++ < 8)
+                        {
+                            Diagnostics.Log("[CAP] 排除丢失，当场补并丢帧");
+                        }
+
+                        PresentTransparent();
+                        continue;
+                    }
                 }
 
                 _exclusionReady |= EnsureCaptureExclusion();
@@ -890,19 +908,11 @@ internal sealed class BackdropWindow : IDisposable
                     continue;
                 }
 
-                // 逐帧校验宿主的排除状态：EnsureCaptureExclusion 每 500ms 才轮询一次，
-                // 而宿主更换布局/应用设置会重建岛屿窗口，新 HWND 的排除至少空窗到下一次轮询。
-                // 这段时间 DD 会把岛屿自身抓进玻璃（偶发「玻璃截到自己」，约一秒后自愈）。
-                // GetWindowDisplayAffinity 只是一次 API 调用，逐帧做代价可忽略；一旦发现丢失，
-                // 立刻补上并丢弃本帧，宁可少出一帧也不把自身画进背景。
-                if (!_hold && _below != IntPtr.Zero && !IsExcluded(_below))
+                // 本进程其它窗口（提醒、遮罩、文字窗等）在周期扫描里被补排除时，手上这一帧可能刚抓到它：
+                // 丢弃随后两帧，等桌面复制给出补排除之后的画面再出图。
+                if (_dropAfterReapply > 0)
                 {
-                    SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
-                    if (_excludeRelogged++ < 8)
-                    {
-                        Diagnostics.Log("[CAP] 宿主排除丢失，立即补并丢帧");
-                    }
-
+                    _dropAfterReapply--;
                     PresentTransparent();
                     continue;
                 }
@@ -2015,7 +2025,9 @@ internal sealed class BackdropWindow : IDisposable
             : IntPtr.Zero;
         // 截图保持阶段已经主动解除排除，不能再重新加上去。
         if (_hold) return _exclusionReady;
-        if (Environment.TickCount64 - _lastExcludeCheck < 500) return _exclusionReady;
+        // 每 150ms 扫一次本进程窗口：新出现的窗口（提醒、遮罩、自建文字窗）在两次扫描之间
+        // 会被桌面复制抓到玻璃里，间隔越短空窗越小。
+        if (Environment.TickCount64 - _lastExcludeCheck < 150) return _exclusionReady;
         _lastExcludeCheck = Environment.TickCount64;
 
         // 仅识别启动时的单一窗口句柄并不充分：ClassIsland 更换布局或应用设置时会重建岛屿窗口，
@@ -2035,9 +2047,14 @@ internal sealed class BackdropWindow : IDisposable
             return true;
         }, IntPtr.Zero);
 
-        if (reapplied > 0 && _excludeRelogged++ < 5)
+        if (reapplied > 0)
         {
-            Diagnostics.Log($"[CAP] 重新排除 n={reapplied}");
+            // 被补排除的窗口刚刚还在抓屏里，随后两帧一律丢弃。
+            _dropAfterReapply = 2;
+            if (_excludeRelogged++ < 8)
+            {
+                Diagnostics.Log($"[CAP] 重新排除 n={reapplied}");
+            }
         }
 
         // 只有宿主（岛窗口）的排除是硬要求：它没排除就一定自抓。
@@ -2070,6 +2087,7 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private long _lastExcludeCheck;
+    private int _dropAfterReapply;
     private int _excludeRelogged;
     private int _excludeFailures;
     private bool _excludeReported;
