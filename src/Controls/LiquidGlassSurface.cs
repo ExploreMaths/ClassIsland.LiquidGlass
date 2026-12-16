@@ -1880,7 +1880,6 @@ public sealed class LiquidGlassSurface : Control
     // 本控件只负责量矩形与转发参数，不再烘焙、不再回读。
     private BackdropWindow? _backdrop;
     private bool _backdropTried;
-    private bool _backdropStarting;
 
     /// <summary>最近一次 DComp 启动失败的原因；设置页将显示该信息，避免误认为正在运行 2.0。</summary>
     public static string? LastCompositionError { get; private set; }
@@ -1926,78 +1925,50 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>
     /// 创建 DirectComposition 玻璃窗口。
-    /// 初始化（DD 抓屏、DComp 设备、编译 7 个着色器）较耗时，全部放到后台线程，
-    /// 主界面文本不等玻璃、先行绘制；玻璃就绪后再回到 UI 线程挂接并上屏。
     /// </summary>
     private void StartBackdrop()
     {
-        if (_backdrop != null || _backdropStarting)
+        if (_backdrop != null)
         {
             return;
         }
 
-        _backdropStarting = true;
-        // 宿主窗口句柄必须在 UI 线程取好再传给后台。
-        var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
-
-        Task.Run(() =>
+        try
         {
-            try
+            var hwnd = TopLevel.GetTopLevel(this)?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (BackdropWindow.TryStart(hwnd, out var window, out var error) && window != null)
             {
-                if (BackdropWindow.TryStart(hwnd, out var window, out var error) && window != null)
+                _backdrop = window;
+                // DComp 路径不读取 _frame（该字段属旧抓屏烘焙路径），亮度必须取自交换链的
+                // 8×8 降采样回读；否则自适应前景与背景将始终停留在 0.5，文字不会反色。
+                _backdrop.Luminance += v =>
                 {
-                    // DComp 路径不读取 _frame，亮度取自交换链的 8×8 降采样回读；
-                    // 否则自适应前景/背景始终停在 0.5，文字不会反色。
-                    window.Luminance += v => _luminanceTarget = (float)v;
-                    // 上屏回执到达后把挂起的文字反色投递回 UI 线程。
-                    window.Presented += v =>
-                    {
-                        if (_pendingGray >= 0 && _pendingAckVersion > 0 && v >= _pendingAckVersion)
-                        {
-                            Avalonia.Threading.Dispatcher.UIThread.Post(ApplyPendingForegroundIfPresented);
-                        }
-                    };
-
-                    var ready = window;
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-                    {
-                        // 初始化期间控件被卸载（如快速切换启用开关）时，释放玻璃窗口避免泄漏。
-                        if (!ReferenceEquals(Current, this))
-                        {
-                            ready.Dispose();
-                        }
-                        else
-                        {
-                            _backdrop = ready;
-                            LastCompositionError = null;
-                        }
-
-                        _backdropStarting = false;
-                    });
-                    Diagnostics.Log("[INIT] 玻璃已启用（后台初始化）");
-                }
-                else
+                    _luminanceTarget = (float)v;
+                };
+                // 上屏回执到达后即将挂起的文字反色投递回 UI 线程，不再等待下一个 16ms tick。
+                _backdrop.Presented += v =>
                 {
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    if (_pendingGray >= 0 && _pendingAckVersion > 0 && v >= _pendingAckVersion)
                     {
-                        LastCompositionError = error;
-                        _backdropStarting = false;
-                    });
-                    Diagnostics.Log("[ERR] 启动失败 " + error);
-                }
+                        Avalonia.Threading.Dispatcher.UIThread.Post(ApplyPendingForegroundIfPresented);
+                    }
+                };
+                LastCompositionError = null;
+                Diagnostics.Log("[INIT] 玻璃已启用");
             }
-            catch (Exception ex)
+            else
             {
-                // 典型情形：cipx 缺少 Vortice.*.dll，JIT 执行至此才抛 FileNotFoundException。
-                var msg = ex.GetType().Name + " " + ex.Message;
-                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-                {
-                    LastCompositionError = msg;
-                    _backdropStarting = false;
-                });
-                Diagnostics.Log("[ERR] 初始化异常 " + msg);
+                LastCompositionError = error;
+                Diagnostics.Log("[ERR] 启动失败 " + error);
             }
-        });
+        }
+        catch (Exception ex)
+        {
+            // 典型情形：cipx 中缺少 Vortice.*.dll，JIT 执行至此才抛出 FileNotFoundException。
+            // 必须捕获并处理，否则控件挂载流程将中断，玻璃完全不显示。
+            LastCompositionError = ex.GetType().Name + " " + ex.Message;
+            Diagnostics.Log("[ERR] 初始化异常 " + ex.GetType().Name + " " + ex.Message);
+        }
     }
 
     /// <summary>玻璃窗口句柄，遮挡判定需要从它沿 Z 序向上枚举。</summary>
