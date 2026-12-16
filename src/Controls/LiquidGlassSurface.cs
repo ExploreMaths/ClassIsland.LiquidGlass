@@ -1437,16 +1437,23 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private void ApplyWindowForegroundResources(double level)
     {
-        var top = TopLevel.GetTopLevel(this);
-        if (top == null)
+        // 作用域必须限于岛行容器子树，不能写顶层窗口：
+        // 波纹铺开/收拢的约一秒内，遮罩文字与岛行文字同屏可见，
+        // 顶层覆盖会把遮罩/overlay 里引用 TextFillColor* 的文字一并染成岛行的自适应色。
+        // 岛行容器之外（SlantedMaskControl、提醒 overlay）因此完全不受影响。
+        var scope = (StyledElement?)_itemsControl ?? TopLevel.GetTopLevel(this) as StyledElement;
+        if (scope == null || _notificationPlaying || AccentMaskActive())
         {
+            // 提醒/遮罩期间干脆不做资源覆盖：岛行的直接刷文本仍在工作，
+            // 资源级覆盖只是为 PathIcon/分隔线服务，这一秒让位于正确性。
+            ClearWindowForegroundResources();
             return;
         }
 
         var c = level >= 0.5 ? Avalonia.Media.Colors.White : Avalonia.Media.Colors.Black;
         foreach (var (key, alpha) in ForegroundResourceKeys)
         {
-            top.Resources[key] = new SolidColorBrush(
+            scope.Resources[key] = new SolidColorBrush(
                 Avalonia.Media.Color.FromArgb((byte)Math.Round(alpha * 255), c.R, c.G, c.B));
         }
 
@@ -1462,15 +1469,15 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _windowForegroundApplied = false;
-        var top = TopLevel.GetTopLevel(this);
-        if (top == null)
+        var scope = (StyledElement?)_itemsControl ?? TopLevel.GetTopLevel(this) as StyledElement;
+        if (scope == null)
         {
             return;
         }
 
         foreach (var (key, _) in ForegroundResourceKeys)
         {
-            top.Resources.Remove(key);
+            scope.Resources.Remove(key);
         }
     }
 
