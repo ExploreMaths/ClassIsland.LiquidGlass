@@ -924,12 +924,13 @@ internal sealed class BackdropWindow : IDisposable
                     continue;
                 }
 
-                // 本进程其它窗口（提醒、遮罩、文字窗等）在周期扫描里被补排除时，手上这一帧可能刚抓到它：
-                // 丢弃随后两帧，等桌面复制给出补排除之后的画面再出图。
+                // 本进程其它窗口（提醒、遮罩、文字窗、下拉框 Popup 等）在周期扫描里被补排除时，手上这一帧
+                // 可能刚抓到它：丢弃随后两帧，等桌面复制给出补排除之后的画面再出图。
+                // 丢帧 = 这一轮不抓不画、直接跳过，交换链保留上一帧画面；绝不能清空提交，
+                // 否则下拉框展开这类补排除会让玻璃凭空消失一两帧（闪），而正确行为只是画面停顿一下。
                 if (_dropAfterReapply > 0)
                 {
                     _dropAfterReapply--;
-                    PresentTransparent();
                     continue;
                 }
 
@@ -1661,9 +1662,7 @@ internal sealed class BackdropWindow : IDisposable
     private static Rectangle OffsetRect(Rectangle r, int dx, int dy)
         => new(r.X + dx, r.Y + dy, r.Width, r.Height);
 
-    private readonly double[] _lumHistory = new double[3];
-    private int _lumHistoryIndex;
-    private int _lumHistoryFilled;
+    private readonly Stopwatch _sampleClock = Stopwatch.StartNew();
 
     // 采样失败的连续计数与上次记日志时刻：GPU 正忙等暂时性失败只跳过本次、保留上次亮度，
     // 不再关闭自适应（否则亮度停在最后值，天气图标/文字卡在白色），日志按秒节流避免刷屏。
@@ -1821,18 +1820,9 @@ internal sealed class BackdropWindow : IDisposable
             var surface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
             var lum = raw * (1.0 - surface) + surface;
 
-            // 三点中位数：DD 帧偶发含自身计数或半帧，单点抖动不应改变文字颜色。
-            _lumHistory[_lumHistoryIndex] = lum;
-            _lumHistoryIndex = (_lumHistoryIndex + 1) % _lumHistory.Length;
-            if (_lumHistoryFilled < _lumHistory.Length) _lumHistoryFilled++;
-            if (_lumHistoryFilled == _lumHistory.Length)
-            {
-                var a = _lumHistory[0];
-                var b = _lumHistory[1];
-                var c = _lumHistory[2];
-                lum = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
-            }
-
+            // 文本反色必须紧跟画面：这里直接输出叠加表面后的原始采样，不再做三点中位数滤波。
+            // 中位数会让亮度比玻璃画面晚两拍，文本因此明显跟不上；抖动改由各消费端自行抑制
+            // （文本 instant 走 0.42/0.60 双阈值迟滞、smooth 与材质走 0.3s 指数平滑），不需要在此统一拖慢。
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
             {
                 Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
