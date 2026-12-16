@@ -625,10 +625,13 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             };
             var copy = new Button
             {
-                Content = "复制",
+                // 图标按钮：复制用 Copy 字形，已复制用对勾，悬停有文字提示。
+                Content = GlyphIcon("\uE8C8"),
                 Margin = new Thickness(8, 0, 0, 0),
+                Padding = new Thickness(9, 5),
                 VerticalAlignment = VerticalAlignment.Center
             };
+            ToolTip.SetTip(copy, "复制");
             copy.Click += async (_, _) =>
             {
                 var target = TopLevel.GetTopLevel(copy);
@@ -638,7 +641,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 }
 
                 await target.Clipboard.SetTextAsync(result.Url);
-                copy.Content = "已复制";
+                copy.Content = GlyphIcon("\uE73E");
+                ToolTip.SetTip(copy, "已复制");
             };
 
             var urlRow = new StackPanel
@@ -671,6 +675,16 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             window.Show();
         }
     }
+
+    /// <summary>Segoe Fluent Icons 字形图标（复制 E8C8、对勾 E73E 等）。</summary>
+    private static TextBlock GlyphIcon(string glyph) => new()
+    {
+        Text = glyph,
+        FontFamily = new FontFamily("Segoe Fluent Icons"),
+        FontSize = 15,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center
+    };
 
     /// <summary>没有对话框可用时的兜底提示。</summary>
     private static void ShowTip(Control anchor, string message)
