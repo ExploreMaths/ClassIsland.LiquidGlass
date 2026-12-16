@@ -1944,6 +1944,10 @@ public sealed class LiquidGlassSurface : Control
                 _backdrop.Luminance += v =>
                 {
                     _luminanceTarget = (float)v;
+                    // 采样一到就立即在 UI 线程做一次反色判断，不再等下一个 33ms tick。
+                    // dt=0 表示不推进材质/背景的指数平滑（_luminanceCurrent 原地不动），
+                    // 只用刚到的采样即时换文字色；中位数与阈值数值一律不动，仅把反色时机提前。
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => StepAdaptiveForeground(0));
                 };
                 // 上屏回执到达后即将挂起的文字反色投递回 UI 线程，不再等待下一个 16ms tick。
                 _backdrop.Presented += v =>
