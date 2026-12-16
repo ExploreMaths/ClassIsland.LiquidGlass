@@ -53,6 +53,7 @@ internal static class MagRec
     private static int _minIntervalMs = 50;
     private static MagImageScalingCallback _cb;
 
+    [STAThread]
     private static int Main(string[] args)
     {
         // 参数：outDir frames cropY cropH minIntervalMs
@@ -77,7 +78,17 @@ internal static class MagRec
             return 3;
         }
 
-        var hostWnd = CreateHiddenWindow();
+        var form = new System.Windows.Forms.Form
+        {
+            Width = 64,
+            Height = 64,
+            ShowInTaskbar = false,
+            FormBorderStyle = System.Windows.Forms.FormBorderStyle.None,
+            StartPosition = System.Windows.Forms.FormStartPosition.Manual,
+            Location = new Point(-2000, -2000)
+        };
+        form.Show();
+        var hostWnd = form.Handle;
         Console.WriteLine($"MAG host={hostWnd}");
         _cb = OnFrame;
         if (!MagSetImageScalingCallback(hostWnd, _cb))
@@ -88,16 +99,11 @@ internal static class MagRec
         }
         Console.WriteLine("MAG ready");
 
-        // 回调由消息循环驱动；空转 PeekMessage 即可，不需要可见窗口。
+        // 回调由消息循环驱动。
         var sw = DateTime.UtcNow;
         while (_index < _maxFrames && (DateTime.UtcNow - sw).TotalSeconds < 90)
         {
-            var msg = new NativeMessage();
-            while (PeekMessage(out msg, IntPtr.Zero, 0, 0, 1))
-            {
-                TranslateMessage(ref msg);
-                DispatchMessage(ref msg);
-            }
+            System.Windows.Forms.Application.DoEvents();
             Thread.Sleep(4);
         }
 
