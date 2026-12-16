@@ -542,7 +542,7 @@ jobs:
           Start-Sleep -Milliseconds 800
 
           $outPath = (Resolve-Path "out").Path
-          $doRecord = '${{ github.event.inputs.record }}' -eq '1'
+          $doRecord = '${{ github.event.inputs.record }}' -in @('1','2')
           $moverProc = $null
           if ($doRecord) {
             $env:LG_RECORD = '1'
@@ -560,7 +560,8 @@ jobs:
             }
             Remove-Item $env:LG_RECORD_DIR -Recurse -Force -ErrorAction SilentlyContinue
             New-Item -ItemType Directory -Force $env:LG_RECORD_DIR | Out-Null
-            $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/mover.ps1").Path) -PassThru -WindowStyle Hidden
+            $moverScript = if ('${{ github.event.inputs.record }}' -eq '2') { 'triprobe.ps1' } else { 'mover.ps1' }
+            $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/$moverScript").Path) -PassThru -WindowStyle Hidden
             Write-Host "滑窗进程 pid=$($moverProc.Id)"
             Start-Sleep -Milliseconds 600
           }
