@@ -1069,6 +1069,14 @@ internal sealed class BackdropWindow : IDisposable
                         _statDraw++;
                         gotFrame = true;
                         _redrawFromOwned++;
+                        // 玻璃带移动/变宽后，同一背景在新区域的亮度可能不同（倒计时结束布局切换时
+                        // 桌面往往没有新帧，只能走副本重画）。不采样就要等下一次桌面更新才反色。
+                        var lumOwned = Environment.TickCount64;
+                        if (_settingsAdaptive && lumOwned - _lastLumAt >= LumIntervalMs)
+                        {
+                            _lastLumAt = lumOwned;
+                            SampleLuminance(rect, bands, p);
+                        }
                     }
                 }
 

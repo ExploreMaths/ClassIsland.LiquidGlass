@@ -702,6 +702,7 @@ public sealed class LiquidGlassSurface : Control
         // 合并整岛时仅剔除完全不透明的行（Opacity=0）：其余行的淡出只影响 alpha，
         // 不得影响并集几何，否则悬停淡出会让岛屿集合增删、玻璃宽度跳变。
         var visible = list.FindAll(r => r.Opacity > 0.0);
+        _anyIslandRowVisible = visible.Count > 0;
         if (visible.Count == 0)
         {
             return new List<GlassRect>();
@@ -1014,6 +1015,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     private bool _notificationPlaying;
+    /// <summary>当前是否存在可见岛行（Opacity&gt;0）。全屏提醒时为 false，倒计时期间为 true。</summary>
+    private bool _anyIslandRowVisible = true;
     private long _lastNotifProbe;
 
     /// <summary>提醒开始时刻。冻结仅在波纹动画期间生效，见 <see cref="ForegroundFrozen"/>。</summary>
@@ -1273,7 +1276,11 @@ public sealed class LiquidGlassSurface : Control
         // 因此这段时间插件不写任何颜色；尤其不能写 CustomForegroundColor ——
         // 它整体替换 TextFillColor*，会把下课 overlay 的「本节…长…/下节课是…」一起染黑
         // （Issue #2 Bug 1：课间波纹结束后文本一直是黑色）。
-        if (_notificationPlaying || AccentMaskActive())
+        // 仅当「提醒播放且岛行不可见」才整体跳过：此时画面只剩提醒 overlay 正文，
+        // 写入颜色会把 overlay 染黑（Issue #2 Bug 1）。
+        // 上课/下课倒计时同样计入 IsNotificationsPlaying，但岛行仍然可见、必须随背景反色；
+        // 2.1.47 把这段时间也一并跳过，导致倒计时期间不反色、结束后要数秒才恢复（Issue #3 第2条）。
+        if ((_notificationPlaying || AccentMaskActive()) && !_anyIslandRowVisible)
         {
             if (_foregroundSaved)
             {
