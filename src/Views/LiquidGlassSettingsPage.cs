@@ -518,49 +518,35 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         };
         panel.Children.Add(upload);
 
-        // 范围最多三天：起点或终点一变就校正，并把日期顺序反过来时自动交换。
-        var adjusting = false;
+        // 校验：日期顺序反过来时提示起始晚于结束并禁用上传；
+        // 天数按区间内「实际有日志的天数」计（13、16 两天即便隔着 14、15 也只算 2 天），
+        // 超过 3 天禁用上传，由用户自己缩小范围，不再自动改动其选择。
         void Validate()
         {
-            if (adjusting || fromBox.SelectedIndex < 0 || toBox.SelectedIndex < 0)
+            if (fromBox.SelectedIndex < 0 || toBox.SelectedIndex < 0)
             {
                 return;
             }
 
-            adjusting = true;
-            try
+            var from = days[fromBox.SelectedIndex];
+            var to = days[toBox.SelectedIndex];
+            if (from > to)
             {
-                var from = days[fromBox.SelectedIndex];
-                var to = days[toBox.SelectedIndex];
-                if (from > to)
-                {
-                    (fromBox.SelectedIndex, toBox.SelectedIndex) = (toBox.SelectedIndex, fromBox.SelectedIndex);
-                    from = days[fromBox.SelectedIndex];
-                    to = days[toBox.SelectedIndex];
-                }
-
-                var span = to.DayNumber - from.DayNumber + 1;
-                if (span > 3)
-                {
-                    // 超过三天就把起点收到「终点往前两天」里最近的可用日期，用户不必再自己调。
-                    var candidates = days.Where(d => d >= to.AddDays(-2)).ToList();
-                    if (candidates.Count > 0)
-                    {
-                        fromBox.SelectedIndex = days.IndexOf(candidates.Min());
-                    }
-
-                    hint.Text = "最多三天，已调整到最近三天。";
-                    span = 3;
-                }
-                else
-                {
-                    hint.Text = $"共 {span} 天。";
-                }
+                hint.Text = "起始日期不能晚于结束日期。";
+                upload.IsEnabled = false;
+                return;
             }
-            finally
+
+            var count = days.Count(d => d >= from && d <= to);
+            if (count > 3)
             {
-                adjusting = false;
+                hint.Text = "最多上传 3 天的日志，请缩小日期范围。";
+                upload.IsEnabled = false;
+                return;
             }
+
+            hint.Text = $"共 {count} 天。";
+            upload.IsEnabled = true;
         }
 
         fromBox.SelectionChanged += (_, _) => Validate();
@@ -625,10 +611,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             };
             var copy = new Button
             {
-                // 图标按钮：复制用 Copy 字形，已复制用对勾，悬停有文字提示。
+                // 正方形图标按钮：复制用 Copy 字形，已复制用对勾（1 秒后恢复），悬停有文字提示。
                 Content = GlyphIcon("\uE8C8"),
+                Width = 34,
+                Height = 34,
+                Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(8, 0, 0, 0),
-                Padding = new Thickness(9, 5),
                 VerticalAlignment = VerticalAlignment.Center
             };
             ToolTip.SetTip(copy, "复制");
@@ -643,6 +633,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 await target.Clipboard.SetTextAsync(result.Url);
                 copy.Content = GlyphIcon("\uE73E");
                 ToolTip.SetTip(copy, "已复制");
+
+                // 一秒后恢复复制图标。
+                await Task.Delay(1000);
+                copy.Content = GlyphIcon("\uE8C8");
+                ToolTip.SetTip(copy, "复制");
             };
 
             var urlRow = new StackPanel
