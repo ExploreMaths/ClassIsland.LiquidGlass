@@ -80,6 +80,8 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>窗口重排事件：z 序变化时投递。</summary>
     private const uint EVENT_OBJECT_REORDER = 0x8004;
+    private const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
 
     /// <summary>事件在本线程消息队列中投递，不注入目标进程。</summary>
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
@@ -873,6 +875,7 @@ internal sealed class BackdropWindow : IDisposable
 
                 // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
+                // 每帧先同步再绘制：UIA 置顶多发生在两帧之间，不同步就会出现文本已升、玻璃未升。
                 SyncTopmost();
 
                 // 逐帧复核：玻璃自身、宿主或本进程任一窗口一旦丢了排除，立刻当场补上并丢弃本帧，
@@ -1959,11 +1962,11 @@ internal sealed class BackdropWindow : IDisposable
             return;
         }
 
-        // 只要求「宿主在玻璃之上」，不要求两者严格相邻。
-        // 旧判据是 GetWindow(GW_HWNDPREV) == _below，即必须紧邻；一旦有别的窗口插在中间
-        // （悬停提示、输入法候选、宿主自己在动画期间重排），判据即告失败，
-        // 2ms 看门狗于是每轮都重插一次，表现为鼠标一动玻璃就连续闪。
-        if (IsGlassBelowHost()) return;
+        // 玻璃必须紧贴宿主正下方（GetWindow(GW_HWNDPREV) == _below）。
+        // 允许中间夹窗口时，若那个窗口是普通置顶窗口，文本（更高）在其上、玻璃（更低）在其下，
+        // 用户看到的就是「文本浮在某窗口上、玻璃却没了」（Issue #3 第4条）。
+        // 紧贴插入可保证文本与玻璃始终共享同一段 z 序。重插后记录一次，避免抖动刷屏。
+        if (IsGlassDirectlyBelowHost()) return;
         // 重插本身会再触发一次重排事件，用该标记避免回调里互相递归。
         if (_fixingZOrder) return;
         _fixingZOrder = true;
@@ -1982,18 +1985,10 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>沿 z 序向上回溯，判断宿主是否确实位于玻璃之上（中间允许夹着别的窗口）。</summary>
-    private bool IsGlassBelowHost()
+    /// <summary>玻璃是否紧贴宿主正下方（中间不允许夹任何窗口）。</summary>
+    private bool IsGlassDirectlyBelowHost()
     {
-        var w = GetWindow(_hwnd, GW_HWNDPREV);
-        var guard = 0;
-        while (w != IntPtr.Zero && guard++ < 512)
-        {
-            if (w == _below) return true;
-            w = GetWindow(w, GW_HWNDPREV);
-        }
-
-        return false;
+        return GetWindow(_hwnd, GW_HWNDPREV) == _below;
     }
 
     /// <summary>
@@ -2052,6 +2047,10 @@ internal sealed class BackdropWindow : IDisposable
         {
             try
             {
+                // 宿主被 UIA/其它程序置顶、移动或重排时，玻璃的 TOPMOST 位必须当拍跟上，
+                // 否则文本已经升到普通窗口之上、玻璃还压在下面（Issue #3 第4条）。
+                // 事件回调里立即同步并重插，不等帧循环（帧循环可能正停在抓帧/合成等待上）。
+                SyncTopmost();
                 ForceZOrder();
             }
             catch
@@ -2059,7 +2058,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 回调内不得抛异常，否则会打断消息派发。
             }
         };
-        _reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero,
+        _reorderHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero,
             _reorderProc, 0, 0, WINEVENT_OUTOFCONTEXT);
         if (_reorderHook != IntPtr.Zero)
         {
