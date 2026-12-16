@@ -189,6 +189,11 @@ internal sealed class BackdropWindow : IDisposable
     }
     [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
+    // window band：UIAccess 置顶插件把宿主抬进 ZBID_UIACCESS 等更高层级带，
+    // 普通 TOPMOST 位压不过那些带（Win11 搜索、任务视图等都在更高带）。
+    // 玻璃必须跟随宿主所在带，否则文本上去了、玻璃还留在下面。
+    [DllImport("user32.dll")] private static extern bool GetWindowBand(IntPtr hwnd, out uint band);
+    [DllImport("user32.dll")] private static extern bool SetWindowBand(IntPtr hwnd, IntPtr hwndInsertAfter, uint band);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -2093,6 +2098,7 @@ internal sealed class BackdropWindow : IDisposable
     private void SyncTopmost()
     {
         if (_below == IntPtr.Zero) return;
+        SyncWindowBand();
         var belowTopmost = (GetWindowLong(_below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         var mineTopmost = (GetWindowLong(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         if (belowTopmost == mineTopmost) return;
@@ -2105,6 +2111,29 @@ internal sealed class BackdropWindow : IDisposable
         if (_topmostLogged++ < 2)
         {
             Diagnostics.Log($"[CAP] 置顶同步 topmost={belowTopmost} 宿主={_below}");
+        }
+    }
+
+    private int _bandLogged;
+
+    /// <summary>让玻璃与宿主处于同一 window band（含 UIAccess 置顶插件抬入的高层带）。</summary>
+    private void SyncWindowBand()
+    {
+        if (!GetWindowBand(_below, out var hostBand) || !GetWindowBand(_hwnd, out var myBand))
+        {
+            return;
+        }
+        if (hostBand == myBand) return;
+        // 同进程同权限：UIAccess 置顶插件能把宿主抬进高带，本插件就能把玻璃抬进同一带。
+        // hwndInsertAfter 传宿主，玻璃随之插到宿主下方，保持「文本在前、玻璃在后」。
+        if (SetWindowBand(_hwnd, _below, hostBand))
+        {
+            SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            if (_bandLogged++ < 5)
+            {
+                Diagnostics.Log($"[CAP] band 同步 {myBand}→{hostBand}");
+            }
         }
     }
 
