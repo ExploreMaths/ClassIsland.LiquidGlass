@@ -77,8 +77,10 @@ internal static class MagRec
             return 3;
         }
 
+        var hostWnd = CreateHiddenWindow();
+        Console.WriteLine($"MAG host={hostWnd}");
         _cb = OnFrame;
-        if (!MagSetImageScalingCallback(IntPtr.Zero, _cb))
+        if (!MagSetImageScalingCallback(hostWnd, _cb))
         {
             Console.WriteLine("MAG callback failed");
             MagUninitialize();
@@ -149,6 +151,39 @@ internal static class MagRec
     {
         if (_buf == null || _buf.Length < n) _buf = new byte[n];
         return _buf;
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr CreateWindowExW(uint exStyle, string className, string title,
+        uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr instance, IntPtr param);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern ushort RegisterClassW(ref WndClass wc);
+    [DllImport("user32.dll")]
+    private static extern IntPtr DefWindowProcW(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+    private delegate IntPtr WndProc(IntPtr hwnd, uint msg, IntPtr wparam, IntPtr lparam);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WndClass
+    {
+        public uint Style;
+        public WndProc Proc;
+        public int ClsExtra;
+        public int WndExtra;
+        public IntPtr Instance;
+        public IntPtr Icon;
+        public IntPtr Cursor;
+        public IntPtr Background;
+        public string MenuName;
+        public string ClassName;
+    }
+
+    private static WndProc _wndProc;
+    private static IntPtr CreateHiddenWindow()
+    {
+        _wndProc = (h, m, w, l) => DefWindowProcW(h, m, w, l);
+        var wc = new WndClass { Proc = _wndProc, ClassName = "LgMagRecHost" };
+        RegisterClassW(ref wc);
+        return CreateWindowExW(0, "LgMagRecHost", "LgMagRec", 0, 0, 0, 64, 64,
+            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
     }
 
     [StructLayout(LayoutKind.Sequential)]

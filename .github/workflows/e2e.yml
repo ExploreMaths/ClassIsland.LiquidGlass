@@ -549,7 +549,7 @@ jobs:
             & dotnet build .github/tools/magrec/magrec.csproj -c Release --nologo -v q
             $magExe = Resolve-Path '.github/tools/magrec/bin/Release/net8.0-windows/magrec.exe'
             New-Item -ItemType Directory -Force (Join-Path $outPath 'mag') | Out-Null
-            $magProc = Start-Process $magExe -ArgumentList @((Join-Path $outPath 'mag'), '700', '100', '200', '50') -PassThru -WindowStyle Hidden
+            $magProc = Start-Process $magExe -ArgumentList @((Join-Path $outPath 'mag'), '700', '100', '200', '50') -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $outPath 'mag.log') -RedirectStandardError (Join-Path $outPath 'mag.err')
             Write-Host "放大镜录制 pid=$($magProc.Id)"
             Start-Sleep -Milliseconds 800
             $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/triprobe.ps1").Path) -PassThru -WindowStyle Hidden
@@ -787,6 +787,8 @@ jobs:
           if ($doMag) {
             $n = (Get-ChildItem "$outPath/mag" -Filter 'm_*.jpg' -ErrorAction SilentlyContinue).Count
             Write-Host "放大镜整屏帧数 m=$n"
+            Get-Content (Join-Path $outPath 'mag.log') -ErrorAction SilentlyContinue | Select-Object -First 5
+            Get-Content (Join-Path $outPath 'mag.err') -ErrorAction SilentlyContinue | Select-Object -First 5
             Compress-Archive -Path "$outPath/mag/*" -DestinationPath "out/mag-raw.zip" -Force
             Remove-Item "$outPath/mag" -Recurse -Force -ErrorAction SilentlyContinue
           }
