@@ -232,8 +232,8 @@ jobs:
           New-Item -ItemType Directory -Force $dst | Out-Null
           # Vortice.*.dll 必须一起进 cipx：插件引用了 Direct3D11/DXGI/DirectComposition，
           # 少了任何一个，JIT 到 DComp 路径时才会抛 FileNotFoundException。
-          # manifest 的 readme 指向 page.md；QRCoder 供上传日志时生成二维码。
-          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/page.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
+          # manifest 的 readme 指向根 README.md；QRCoder 供上传日志时生成二维码。
+          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
           Copy-Item "$src/Vortice.*.dll" $dst -Force
           Copy-Item "$src/SharpGen.Runtime*.dll" $dst -Force
           Copy-Item "$src/QRCoder.dll" $dst -Force

@@ -54,8 +54,6 @@
     <None Update="manifest.yml"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <!-- 插件内说明：直接引用仓库根 README.md（唯一源，图片用 GitHub 绝对地址），链接进包，不维护第二份。 -->
     <None Include="..\README.md" Link="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
-    <!-- 市场/备用简介页，保留进包。 -->
-    <None Update="page.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="icon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="Licenses/**/*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
   </ItemGroup>

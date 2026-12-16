@@ -1,10 +1,8 @@
 # ClassIsland.LiquidGlass
 
-为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面提供液态玻璃材质。
+**完美复刻 Apple 液态玻璃（Liquid Glass）**：为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面换上一块会流动的玻璃——桌面壁纸原样透过，不模糊、不着色，只在边缘实时泛起折射与色散的彩虹光；主界面长度一变，玻璃就像液体一样弹簧拉伸、过冲回弹。**有折射、有弹簧**，与 iOS、macOS 上的液态玻璃一个质感。
 
-桌面背景原样透过玻璃层，仅在边缘发生折射与色散；
-
-主界面长度变化时，玻璃以弹簧形变跟随。
+文字随背景自动反色（雨天等彩色图标原样保留），材质随亮度自适应，五档预设加全参数自定义，逐行开关。
 
 渲染基于 DirectComposition：玻璃绘制在独立的分层窗口中，由 Desktop Duplication 抓取桌面纹理、GPU 着色后直接交由合成器提交，主界面线程只负责测量矩形与转发参数。
 
