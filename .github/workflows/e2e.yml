@@ -543,6 +543,18 @@ jobs:
 
           $outPath = (Resolve-Path "out").Path
           $doRecord = '${{ github.event.inputs.record }}' -in @('1','2')
+          $doMag = '${{ github.event.inputs.record }}' -eq '3'
+          if ($doMag) {
+            # Magnification 整屏录制：唯一能拍到被排除的 DComp 玻璃的方式。
+            & dotnet build .github/tools/magrec/magrec.csproj -c Release --nologo -v q
+            $magExe = Resolve-Path '.github/tools/magrec/bin/Release/net8.0-windows/magrec.exe'
+            New-Item -ItemType Directory -Force (Join-Path $outPath 'mag') | Out-Null
+            $magProc = Start-Process $magExe -ArgumentList @((Join-Path $outPath 'mag'), '700', '100', '200', '50') -PassThru -WindowStyle Hidden
+            Write-Host "放大镜录制 pid=$($magProc.Id)"
+            Start-Sleep -Milliseconds 800
+            $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/triprobe.ps1").Path) -PassThru -WindowStyle Hidden
+            Write-Host "三角滑窗 pid=$($moverProc.Id)"
+          }
           $moverProc = $null
           if ($doRecord) {
             $env:LG_RECORD = '1'
@@ -771,6 +783,12 @@ jobs:
           if ($doRecord) {
             $n = (Get-ChildItem "$outPath/rec" -Filter 'g_*.bin' -ErrorAction SilentlyContinue).Count
             Write-Host "录制帧数 g=$n"
+          }
+          if ($doMag) {
+            $n = (Get-ChildItem "$outPath/mag" -Filter 'm_*.jpg' -ErrorAction SilentlyContinue).Count
+            Write-Host "放大镜整屏帧数 m=$n"
+            Compress-Archive -Path "$outPath/mag/*" -DestinationPath "out/mag-raw.zip" -Force
+            Remove-Item "$outPath/mag" -Recurse -Force -ErrorAction SilentlyContinue
           }
           # 移动方块经过玻璃的原始录制：玻璃帧为原始 BGRA，离线合成视频用
           if (Test-Path "$outPath/rec") {
