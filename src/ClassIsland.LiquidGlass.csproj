@@ -52,8 +52,9 @@
 
   <ItemGroup>
     <None Update="manifest.yml"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <!-- 插件内说明：manifest 的 readme 指向 README.md（由 tools/sync-readme.py 从根 README 生成），必须进包。 -->
     <None Update="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
-    <!-- 说明页：manifest 的 readme 指向它，必须进包，否则插件说明加载失败。 -->
+    <!-- 市场/备用简介页，保留进包。 -->
     <None Update="page.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="icon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="Licenses/**/*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
@@ -61,14 +62,5 @@
 
   <ItemGroup>
   </ItemGroup>
-
-  <Target Name="CopyDocAssets" AfterTargets="Build">
-    <ItemGroup>
-      <DocFiles Include="$(MSBuildProjectDirectory)/Docs/**/*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(DocFiles)"
-          DestinationFolder="$(OutDir)Docs/%(RecursiveDir)"
-          SkipUnchangedFiles="true" />
-  </Target>
 
 </Project>

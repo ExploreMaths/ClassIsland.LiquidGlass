@@ -4,8 +4,9 @@ description: 使用 kyant0/AndroidLiquidGlass 的折射与色散逻辑重绘主�
 entranceAssembly: "ClassIsland.LiquidGlass.dll"
 url: https://github.com/ExploreMaths/ClassIsland.LiquidGlass
 apiVersion: 2.0.0.0
-readme: page.md
-version: 2.1.60
+# 插件内打开说明 = 本仓库根 README 的内容（src/README.md 由 tools/sync-readme.py 从根 README 自动生成，图片走 GitHub 绝对链接）。
+readme: README.md
+version: 2.1.61
 author: Explore Maths
 repoOwner: ExploreMaths
 repoName: ClassIsland.LiquidGlass
