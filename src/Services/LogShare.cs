@@ -23,8 +23,8 @@ internal sealed record UploadResult(bool Ok, string? Url, string? Error);
 /// 2. 链接短码，在学校那台电脑上抄下来或拍张照就行，回家在任意设备打开即可下载，
 ///    两个网络之间不需要任何关系；
 /// 3. 上传与下载都是普通 HTTPS，日志不经过本项目或任何开发者控制的服务器。
-/// 通道按网络可达性依次尝试 file.io → 0x0.st → gofile（部分网络会 TLS 重置 gofile），
-/// 任一成功即返回链接；链接有时效、应尽快用掉。
+/// 通道按网络可达性依次尝试 filebin → qu.ax → gofile（部分网络会 TLS 重置 gofile，
+/// file.io 已改版、0x0.st 已关站），任一成功即返回链接；链接有时效、应尽快用掉。
 /// </remarks>
 internal static class LogUploader
 {
@@ -35,7 +35,7 @@ internal static class LogUploader
     private static HttpClient CreateClient()
     {
         var client = new HttpClient { Timeout = TimeSpan.FromSeconds(40) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ClassIsland-LiquidGlass/2.1.54");
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("ClassIsland-LiquidGlass/2.1.55");
         return client;
     }
 
@@ -163,8 +163,8 @@ internal static class LogUploader
 
     /// <summary>上传并返回下载页链接。依次尝试多条匿名通道，任一成功即返回；全部失败时汇总各通道的真实原因。</summary>
     /// <remarks>
-    /// 通道顺序按当前网络可达性排列：gofile、tmpfiles 在部分网络会被 TLS 重置（握手被远端强制关闭），
-    /// file.io 可直连、链接默认下载一次后失效（学校上传、回家下载一次恰好够用），故列首选。
+    /// 通道顺序按当前网络可达性排列：gofile 在部分网络会被 TLS 重置（握手被远端强制关闭），
+    /// file.io 已改为网页不再返回 JSON、0x0.st 已关闭上传；filebin 可直连、文件保留约 6 天，列首选。
     /// </remarks>
     public static async Task<UploadResult> UploadAsync(byte[] zip)
     {
@@ -192,47 +192,50 @@ internal static class LogUploader
 
     private static IEnumerable<(string Name, Func<byte[], Task<UploadResult>> Run)> Channels()
     {
-        yield return ("file.io", UploadFileIo);
-        yield return ("0x0.st", Upload0x0);
+        yield return ("filebin", UploadFileBin);
+        yield return ("qu.ax", UploadQuAx);
         yield return ("gofile", UploadGofile);
     }
 
-    /// <summary>file.io：匿名、无需令牌，返回 JSON 的 link 字段；链接默认一次性下载。</summary>
-    private static async Task<UploadResult> UploadFileIo(byte[] zip)
+    /// <summary>filebin：匿名、无需令牌，POST 原始字节到 /{bin}/{文件名}，返回 201。
+    /// 链接打开后点一次「Proceed to download」即下载；文件约保留 6 天。</summary>
+    private static async Task<UploadResult> UploadFileBin(byte[] zip)
+    {
+        var bin = "lg" + DateTime.UtcNow.ToString("yyyyMMdd") + "-" + Guid.NewGuid().ToString("N")[..6];
+        var url = $"https://filebin.net/{bin}/liquidglass-log.zip";
+        using var content = new ByteArrayContent(zip);
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
+
+        using var response = await Http.PostAsync(url, content).ConfigureAwait(false);
+        if ((int)response.StatusCode is 200 or 201)
+        {
+            return new UploadResult(true, url, null);
+        }
+
+        var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+        return new UploadResult(false, null, $"HTTP {(int)response.StatusCode} {Shorten(body)}");
+    }
+
+    /// <summary>qu.ax：匿名，multipart 字段 files[]，返回 JSON 的 files[0].url。</summary>
+    private static async Task<UploadResult> UploadQuAx(byte[] zip)
     {
         using var content = new MultipartFormDataContent();
         var file = new ByteArrayContent(zip);
         file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        content.Add(file, "file", "liquidglass-log.zip");
+        content.Add(file, "files[]", "liquidglass-log.zip");
 
-        using var response = await Http.PostAsync("https://file.io/?expires=1d", content).ConfigureAwait(false);
+        using var response = await Http.PostAsync("https://qu.ax/upload.php", content).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
         if (response.IsSuccessStatusCode)
         {
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.TryGetProperty("link", out var link)
-                && link.GetString() is { Length: > 0 } url)
+            if (doc.RootElement.TryGetProperty("files", out var files)
+                && files.GetArrayLength() > 0
+                && files[0].TryGetProperty("url", out var u)
+                && u.GetString() is { Length: > 0 } url)
             {
                 return new UploadResult(true, url, null);
             }
-        }
-
-        return new UploadResult(false, null, $"HTTP {(int)response.StatusCode} {Shorten(body)}");
-    }
-
-    /// <summary>0x0.st：匿名，响应正文即下载链接（纯文本）。</summary>
-    private static async Task<UploadResult> Upload0x0(byte[] zip)
-    {
-        using var content = new MultipartFormDataContent();
-        var file = new ByteArrayContent(zip);
-        file.Headers.ContentType = new MediaTypeHeaderValue("application/zip");
-        content.Add(file, "file", "liquidglass-log.zip");
-
-        using var response = await Http.PostAsync("https://0x0.st", content).ConfigureAwait(false);
-        var body = (await response.Content.ReadAsStringAsync().ConfigureAwait(false)).Trim();
-        if (response.IsSuccessStatusCode && body.StartsWith("http", StringComparison.OrdinalIgnoreCase))
-        {
-            return new UploadResult(true, body, null);
         }
 
         return new UploadResult(false, null, $"HTTP {(int)response.StatusCode} {Shorten(body)}");
