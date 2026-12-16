@@ -544,6 +544,14 @@ jobs:
           $outPath = (Resolve-Path "out").Path
           $doRecord = '${{ github.event.inputs.record }}' -in @('1','2')
           $doMag = '${{ github.event.inputs.record }}' -eq '3'
+          $doTri = '${{ github.event.inputs.record }}' -eq '4'
+          if ($doTri) {
+            # 三角诊断：插件自己解除排除抓真实整屏（含玻璃+文本+移动方块）
+            $env:LG_TRI_REC = (Join-Path $outPath 'tri')
+            New-Item -ItemType Directory -Force $env:LG_TRI_REC | Out-Null
+            $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/triprobe.ps1").Path) -PassThru -WindowStyle Hidden
+            Write-Host "三角滑窗 pid=$($moverProc.Id)"
+          }
           if ($doMag) {
             # Magnification 整屏录制：唯一能拍到被排除的 DComp 玻璃的方式。
             & dotnet build .github/tools/magrec/magrec.csproj -c Release --nologo -v q
@@ -791,6 +799,14 @@ jobs:
             Get-Content (Join-Path $outPath 'mag.err') -ErrorAction SilentlyContinue | Select-Object -First 5
             Compress-Archive -Path "$outPath/mag/*" -DestinationPath "out/mag-raw.zip" -Force
             Remove-Item "$outPath/mag" -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          if ($doTri) {
+            $n = (Get-ChildItem "$outPath/tri" -Filter 'tri_*.jpg' -ErrorAction SilentlyContinue).Count
+            Write-Host "三角整屏帧数 tri=$n"
+            if (Test-Path "$outPath/tri") {
+              Compress-Archive -Path "$outPath/tri/*" -DestinationPath "out/tri-raw.zip" -Force
+              Remove-Item "$outPath/tri" -Recurse -Force -ErrorAction SilentlyContinue
+            }
           }
           # 移动方块经过玻璃的原始录制：玻璃帧为原始 BGRA，离线合成视频用
           if (Test-Path "$outPath/rec") {

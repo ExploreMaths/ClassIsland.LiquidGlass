@@ -952,6 +952,16 @@ internal sealed class BackdropWindow : IDisposable
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
                 }
 
+                // 三角诊断（LG_TRI_REC）：与正常绘制交替，临时解除玻璃与宿主的捕获排除，
+                // 让桌面复制拍到「真实屏幕」（含玻璃、文本、移动方块），抓完立即恢复。
+                // 抓到的帧只写盘、绝不用于 Draw，因此不会形成自捕获反馈。
+                // 本轮跳过重画，玻璃保留上一帧；下一轮正常抓排除帧继续绘制。
+                if (_triDir != null && _exclusionReady && (_triTick++ & 1) == 1)
+                {
+                    CaptureTriFrame();
+                    continue;
+                }
+
                 // 节拍锚定：先等合成拍，再抓帧、绘制、提交。
                 // 这样每一轮的工作都从拍点开始，提交必然落在本拍之后的同一个区间内；
                 // 若让帧循环盲跑，抓帧可能落在区间末尾，绘制一慢就跨过下一拍，整帧被推迟一个周期。
@@ -2115,6 +2125,78 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private int _bandLogged;
+
+    private string? _triDir = Environment.GetEnvironmentVariable("LG_TRI_REC");
+    private int _triTick;
+    private int _triIndex;
+    private long _triLastAt;
+
+    /// <summary>抓一帧「含玻璃与文本的真实整屏」，顶部 400 行存 JPEG。</summary>
+    private unsafe void CaptureTriFrame()
+    {
+        try
+        {
+            var now = Environment.TickCount64;
+            if (now - _triLastAt < 30) return;
+            if (_triIndex >= 400) return;
+
+            SetWindowDisplayAffinity(_hwnd, WDA_NONE);
+            SetWindowDisplayAffinity(_below, WDA_NONE);
+            try
+            {
+                // 排除状态改变后，桌面复制要过一两帧才拍到玻璃；丢弃前两帧，存第三帧。
+                for (var i = 0; i < 3; i++)
+                {
+                    if (!_capture.TryAcquire(out var tex, out _, 12) || tex == null) return;
+                    try
+                    {
+                        if (i < 2) continue;
+                        var desc = tex.Description;
+                        using var staging = _device.CreateTexture2D(new Texture2DDescription
+                        {
+                            Width = desc.Width, Height = desc.Height, MipLevels = 1, ArraySize = 1,
+                            Format = desc.Format, SampleDescription = new SampleDescription(1, 0),
+                            Usage = ResourceUsage.Staging, CPUAccessFlags = CpuAccessFlags.Read,
+                            BindFlags = BindFlags.None, MiscFlags = ResourceOptionFlags.None
+                        });
+                        _context.CopyResource(staging, tex);
+                        var mapped = _context.Map(staging, 0, MapMode.Read);
+                        try
+                        {
+                            var rows = Math.Min((int)desc.Height, 400);
+                            using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, rows,
+                                SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
+                            var dst = (byte*)bmp.GetPixels().ToPointer();
+                            for (var y = 0; y < rows; y++)
+                            {
+                                var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                                Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, desc.Width * 4);
+                            }
+                            Directory.CreateDirectory(_triDir);
+                            using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                            using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 92);
+                            using var fs = File.Create(Path.Combine(_triDir, $"tri_{_triIndex:D4}.jpg"));
+                            data.SaveTo(fs);
+                            _triIndex++;
+                            _triLastAt = now;
+                        }
+                        finally { _context.Unmap(staging, 0); }
+                    }
+                    finally { _capture.Release(); tex.Dispose(); }
+                }
+            }
+            finally
+            {
+                SetWindowDisplayAffinity(_hwnd, WDA_EXCLUDEFROMCAPTURE);
+                SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[TRI] 抓帧失败：" + ex.Message);
+            _triDir = null;
+        }
+    }
 
     /// <summary>让玻璃与宿主处于同一 window band（含 UIAccess 置顶插件抬入的高层带）。</summary>
     private void SyncWindowBand()
