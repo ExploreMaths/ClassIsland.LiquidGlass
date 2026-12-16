@@ -1665,6 +1665,11 @@ internal sealed class BackdropWindow : IDisposable
     private int _lumHistoryIndex;
     private int _lumHistoryFilled;
 
+    // 采样失败的连续计数与上次记日志时刻：GPU 正忙等暂时性失败只跳过本次、保留上次亮度，
+    // 不再关闭自适应（否则亮度停在最后值，天气图标/文字卡在白色），日志按秒节流避免刷屏。
+    private int _lumFailStreak;
+    private long _lastLumFailLogAt;
+
     /// <summary>按区域将 DD 帧降采样至 5×5 后求平均亮度；区域越界或未绑定纹理时返回 -1。</summary>
     private unsafe double SampleRegionOnce(Rectangle region, BackdropStyle p)
     {
@@ -1833,12 +1838,20 @@ internal sealed class BackdropWindow : IDisposable
                 Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
             }
             _lumLogged++;
+            _lumFailStreak = 0;
             Luminance?.Invoke(lum);
         }
         catch (Exception ex)
         {
-            _settingsAdaptive = false;
-            Diagnostics.Log("[LUM] 采样失败，关闭自适应 " + ex.Message);
+            // GPU 正忙（WAS_STILL_DRAWING）等暂时性失败：跳过本次采样、保留上次亮度，下一拍再试。
+            // 绝不因此永久关闭自适应——那会让亮度停在最后值，天气图标/文字卡在白色。
+            _lumFailStreak++;
+            var now = Environment.TickCount64;
+            if (now - _lastLumFailLogAt >= 1000)
+            {
+                _lastLumFailLogAt = now;
+                Diagnostics.Log($"[LUM] 采样失败，保留上次亮度（连续 {_lumFailStreak} 次）{ex.Message}");
+            }
         }
     }
 
