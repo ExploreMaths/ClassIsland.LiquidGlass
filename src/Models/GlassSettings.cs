@@ -41,6 +41,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _adaptiveForeground = true;
     private string _adaptiveTextTransition = "instant";
     private string _adaptiveBackgroundTransition = "smooth";
+    private string _logShareRoute = "auto";
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
@@ -351,16 +352,28 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _adaptiveBackgroundTransition, NormalizeTransition(value));
     }
 
+    /// <summary>
+    /// 日志上传路线：auto 按网络可达性依次尝试各匿名通道，
+    /// 或固定为 filebin、qu.ax、gofile 之一。上传弹窗每次打开保留上次选择。
+    /// </summary>
+    public string LogShareRoute
+    {
+        get => _logShareRoute;
+        set => Set(ref _logShareRoute, NormalizeLogRoute(value));
+    }
+
     /// <summary>文本是否跟随平滑亮度；false 表示当拍切换。</summary>
     [JsonIgnore]
     public bool TextTransitionSmooth => _adaptiveTextTransition == "smooth";
-
     /// <summary>背景是否跟随平滑亮度；false 表示当拍映射。</summary>
     [JsonIgnore]
     public bool BackgroundTransitionSmooth => _adaptiveBackgroundTransition == "smooth";
 
     private static string NormalizeTransition(string? value) =>
         string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
+
+    private static string NormalizeLogRoute(string? value) =>
+        value is "filebin" or "qu.ax" or "gofile" ? value : "auto";
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {

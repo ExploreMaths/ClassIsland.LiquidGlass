@@ -1,12 +1,12 @@
 id: classisland.liquidglass
 name: 液态玻璃
-description: 使用 kyant0/AndroidLiquidGlass 的折射与色散逻辑重绘主界面背景：桌面原样透过玻璃层，边缘实时产生色散折射，主界面行长度变化时玻璃呈现类似液体的波动。
+description: 完美复刻 Android 液态玻璃：桌面原样透过玻璃、边缘折射色散，主界面长度变化弹簧回弹，文字随背景自动反色，五档预设可自定义。
 entranceAssembly: "ClassIsland.LiquidGlass.dll"
 url: https://github.com/ExploreMaths/ClassIsland.LiquidGlass
 apiVersion: 2.0.0.0
 # 插件内打开说明 = 本仓库根 README 的内容（src/README.md 由 tools/sync-readme.py 从根 README 自动生成，图片走 GitHub 绝对链接）。
 readme: README.md
-version: 2.1.61
+version: 2.1.62
 author: Explore Maths
 repoOwner: ExploreMaths
 repoName: ClassIsland.LiquidGlass

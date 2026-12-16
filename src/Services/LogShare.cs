@@ -166,10 +166,12 @@ internal static class LogUploader
     /// 通道顺序按当前网络可达性排列：gofile 在部分网络会被 TLS 重置（握手被远端强制关闭），
     /// file.io 已改为网页不再返回 JSON、0x0.st 已关闭上传；filebin 可直连、文件保留约 6 天，列首选。
     /// </remarks>
-    public static async Task<UploadResult> UploadAsync(byte[] zip)
+    /// <param name="zip">待上传的压缩包字节。</param>
+    /// <param name="route">上传路线：auto 依次尝试全部通道；filebin / qu.ax / gofile 只用指定通道。</param>
+    public static async Task<UploadResult> UploadAsync(byte[] zip, string route = "auto")
     {
         var errors = new List<string>();
-        foreach (var (name, run) in Channels())
+        foreach (var (name, run) in Channels(route))
         {
             try
             {
@@ -190,11 +192,12 @@ internal static class LogUploader
         return new UploadResult(false, null, string.Join("；", errors));
     }
 
-    private static IEnumerable<(string Name, Func<byte[], Task<UploadResult>> Run)> Channels()
+    private static IEnumerable<(string Name, Func<byte[], Task<UploadResult>> Run)> Channels(string route)
     {
-        yield return ("filebin", UploadFileBin);
-        yield return ("qu.ax", UploadQuAx);
-        yield return ("gofile", UploadGofile);
+        // auto 时按可达性顺序全部尝试；指定路线时只保留该通道。
+        if (route is "auto" or "filebin") yield return ("filebin", UploadFileBin);
+        if (route is "auto" or "qu.ax") yield return ("qu.ax", UploadQuAx);
+        if (route is "auto" or "gofile") yield return ("gofile", UploadGofile);
     }
 
     /// <summary>filebin：匿名、无需令牌，POST 原始字节到 /{bin}/{文件名}，返回 201。

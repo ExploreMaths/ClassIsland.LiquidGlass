@@ -507,6 +507,33 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             HorizontalAlignment = HorizontalAlignment.Center
         };
         panel.Children.Add(hostCheck);
+
+        // 上传路线：自动依次尝试各匿名通道，或固定某条；选择写入设置，下次打开保留上次。
+        var routeKeys = new[] { "auto", "filebin", "qu.ax", "gofile" };
+        var routeBox = new ComboBox
+        {
+            Width = 160,
+            ItemsSource = new[] { "自动（依次尝试）", "filebin", "qu.ax", "gofile" },
+            SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, _settings.LogShareRoute)),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        routeBox.SelectionChanged += (_, _) =>
+        {
+            if (routeBox.SelectedIndex >= 0)
+            {
+                _settings.LogShareRoute = routeKeys[routeBox.SelectedIndex];
+            }
+        };
+        var routePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        routePanel.Children.Add(new TextBlock { Text = "上传路线", VerticalAlignment = VerticalAlignment.Center });
+        routePanel.Children.Add(routeBox);
+        panel.Children.Add(routePanel);
+
         panel.Children.Add(hint);
 
         // 与完成态「确定」同款：通栏、文字居中。
@@ -575,7 +602,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             var to = days[toBox.SelectedIndex];
             var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip(
                 from, to, hostCheck.IsChecked == true);
-            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip).ConfigureAwait(true);
+            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip, _settings.LogShareRoute).ConfigureAwait(true);
 
             if (!result.Ok || string.IsNullOrEmpty(result.Url))
             {
