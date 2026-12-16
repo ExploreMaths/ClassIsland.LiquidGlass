@@ -52,8 +52,8 @@
 
   <ItemGroup>
     <None Update="manifest.yml"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
-    <!-- 插件内说明：manifest 的 readme 指向 README.md（由 tools/sync-readme.py 从根 README 生成），必须进包。 -->
-    <None Update="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <!-- 插件内说明：直接引用仓库根 README.md（唯一源，图片用 GitHub 绝对地址），链接进包，不维护第二份。 -->
+    <None Include="..\README.md" Link="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <!-- 市场/备用简介页，保留进包。 -->
     <None Update="page.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="icon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>

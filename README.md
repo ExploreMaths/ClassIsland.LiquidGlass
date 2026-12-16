@@ -12,7 +12,7 @@
 
 ### 主界面
 
-![主界面](docs/screenshot.png)
+![主界面](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/screenshot.png)
 
 桌面内容不经模糊、不着色地透过玻璃，只有边缘约 12dp 的带状区域发生折射。
 
@@ -20,19 +20,19 @@
 
 ### 边缘细节
 
-![边缘折射与色散](docs/detail.png)
+![边缘折射与色散](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/detail.png)
 
 放大后的边缘：折射带内可见桌面内容被向内弯折，色散产生轻微的彩虹纹，边光沿轮廓高亮。
 
 ### 预设对比
 
-![Transparent 与 Surface 对比](docs/presets.png)
+![Transparent 与 Surface 对比](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/presets.png)
 
 上半为 Transparent（墙面光影原样透过），下半为 Surface（同一区域被磨平并整体提亮）。
 
 ### 文字颜色自适应
 
-![浅色与深色背景下的文字颜色](docs/adaptive-foreground.png)
+![浅色与深色背景下的文字颜色](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/adaptive-foreground.png)
 
 同一玻璃层置于两种背景之上：浅色背景下文字转为黑色，深色背景下转为白色。
 
@@ -40,7 +40,7 @@
 
 ### 材质随亮度自适应
 
-![Adaptive Full](docs/adaptive-full.png)
+![Adaptive Full](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/adaptive-full.png)
 
 Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使玻璃压暗、边缘变清晰、文字转白；
 
@@ -48,7 +48,7 @@ Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使
 
 ### 弹簧形变
 
-![弹簧形变](docs/wobble.gif)
+![弹簧形变](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/wobble.gif)
 
 行内新增组件时（布局宽度 647 → 723 DIP），玻璃先滞后，随后轻微过冲并回正。
 
@@ -276,4 +276,4 @@ SDK 位于其他位置时，使用 `-p:ClassIslandSdkPath=<路径>` 指向 `Clas
 
 ## 许可
 
-Apache License 2.0，见 [LICENSE](LICENSE)。
+Apache License 2.0，见 [LICENSE](https://github.com/ExploreMaths/ClassIsland.LiquidGlass/blob/main/LICENSE)。

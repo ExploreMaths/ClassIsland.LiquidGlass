@@ -1076,7 +1076,7 @@ jobs:
           # 标题的固定高度、正文字号都与真机一致。
           dotnet build tools/readme-check -c Release -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
           if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
-          dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/src/README.md
+          dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/README.md
           if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
 
       - name: Upload artifacts (staged in out/)
