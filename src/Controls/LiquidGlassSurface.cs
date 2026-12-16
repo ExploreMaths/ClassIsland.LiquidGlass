@@ -121,6 +121,10 @@ public sealed class LiquidGlassSurface : Control
     // 主界面中有少量文本将颜色写为本地值（如「无作业日」与课表汇总），
     // 宿主切换前景色时不会一并更新，此处单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
+
+    // 天气等单色 PathIcon 与文字同帧刷色：它们未必在岛行容器内、资源覆盖够不到，
+    // 只靠 ApplyWindowForegroundResources 会一直停在默认白（浅色背景下天气图标发白的根因）。
+    private readonly List<(WeakReference<PathIcon> Target, IBrush? Original)> _patchedIcons = new();
     private DateTime _lastTextSync;
     // 上一次文本跟色所用档位。档位变化时立即重刷，不再等待 2 秒节流（实测文字变色明显滞后于画面）。
 
@@ -1614,6 +1618,43 @@ public sealed class LiquidGlassSurface : Control
                 tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
                 repainted++;
             }
+
+            // 单色 PathIcon（天气图标等）随档位同帧刷色：跳过遮罩内与彩色图标，
+            // 判定与文字一致，但不依赖其是否落在岛行容器的资源覆盖范围内。
+            foreach (var icon in top.GetVisualDescendants().OfType<PathIcon>())
+            {
+                if (IsInsideAccentMask(icon))
+                {
+                    continue;
+                }
+
+                if (icon.Foreground is not ISolidColorBrush ib)
+                {
+                    continue;
+                }
+
+                var ic = ib.Color;
+                if (ic.A == 0)
+                {
+                    continue;
+                }
+
+                var imax = Math.Max(ic.R, Math.Max(ic.G, ic.B));
+                var imin = Math.Min(ic.R, Math.Min(ic.G, ic.B));
+                if (imax - imin > 24)
+                {
+                    continue;
+                }
+
+                var ilum = (0.2126 * ic.R + 0.7152 * ic.G + 0.0722 * ic.B) / 255.0;
+                if (Math.Abs(ilum - adaptiveLum) < 0.12 && ic.A >= 240)
+                {
+                    continue;
+                }
+
+                RememberIcon(icon, icon.Foreground);
+                icon.Foreground = new SolidColorBrush(Color.FromRgb(adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
+            }
         }
         finally
         {
@@ -1759,10 +1800,28 @@ public sealed class LiquidGlassSurface : Control
         _patchedText.Add((new WeakReference<TextBlock>(tb), original));
     }
 
+    private void RememberIcon(PathIcon icon, IBrush? original)
+    {
+        if (_patchedIcons.Count > 64)
+        {
+            _patchedIcons.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
+        foreach (var entry in _patchedIcons)
+        {
+            if (entry.Target.TryGetTarget(out var t) && ReferenceEquals(t, icon))
+            {
+                return;
+            }
+        }
+
+        _patchedIcons.Add((new WeakReference<PathIcon>(icon), original));
+    }
+
     /// <summary>关闭自适应时将修改过的文字颜色还原。</summary>
     private void RestorePatchedText()
     {
-        if (_patchedText.Count == 0)
+        if (_patchedText.Count == 0 && _patchedIcons.Count == 0)
         {
             return;
         }
@@ -1776,6 +1835,16 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _patchedText.Clear();
+
+        foreach (var (target, original) in _patchedIcons)
+        {
+            if (target.TryGetTarget(out var icon))
+            {
+                icon.Foreground = original;
+            }
+        }
+
+        _patchedIcons.Clear();
     }
 
     private DateTime _lastAdaptiveLog;

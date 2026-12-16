@@ -572,9 +572,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             Title = "上传诊断日志",
             Content = panel,
             // 宽高都跟着内容走：完成态的短链接有多长，窗口就多宽。
+            // 不限制最大宽度，避免长链接把「复制」按钮挤出去。
             SizeToContent = SizeToContent.WidthAndHeight,
             MinWidth = 300,
-            MaxWidth = 560,
             CanResize = false,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
@@ -583,7 +583,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             upload.IsEnabled = false;
             upload.Content = "正在上传…";
-            hint.Text = "";
+            // 上传期间保留「共 X 天」的范围提示，只在失败/完成时才改写。
 
             var from = days[fromBox.SelectedIndex];
             var to = days[toBox.SelectedIndex];
