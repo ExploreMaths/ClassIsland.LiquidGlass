@@ -289,12 +289,6 @@ public sealed class LiquidGlassSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _settings.PropertyChanged -= OnSettingsChanged;
-        if (_itemsControl != null && _previewTransform != null)
-        {
-            _itemsControl.RenderTransform = null;
-            _previewTransform = null;
-            _previewScale = 1.0;
-        }
         if (ReferenceEquals(Current, this))
         {
             Current = null;
@@ -684,7 +678,6 @@ public sealed class LiquidGlassSurface : Control
                     null => "null",
                     _ => bg.ToString()
                 };
-                shape = UnscalePreview(shape);
                 shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, alpha));
             }
 
@@ -701,8 +694,8 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
-            var rect = UnscalePreview(new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
-                .TransformToAABB(matrix.Value));
+            var rect = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
+                .TransformToAABB(matrix.Value);
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
         }
 
@@ -875,62 +868,9 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Step(dt);
         _panel = panel;
 
-        var scaled = ApplySpringWidth(rects, panel, previewing, out var appliedFactor);
-        // 示例是给眼睛看的：只缩玻璃时，透明预设下几乎看不出变化，
-        // 主界面的文字内容也跟着同一个弹簧因子收放，才看得到「变短再展开」。
-        ApplyPreviewScale(previewing ? appliedFactor : 1.0);
+        // 示例只作用于玻璃：主界面文字与组件保持原位，不参与拉伸。
+        var scaled = ApplySpringWidth(rects, panel, previewing, out _);
         return scaled;
-    }
-
-    /// <summary>示例期间内容层沿 X 轴的缩放：与玻璃同一因子、以同一中心收放。</summary>
-    private ScaleTransform? _previewTransform;
-    private double _previewScale = 1.0;
-
-    private void ApplyPreviewScale(double factor)
-    {
-        if (_itemsControl == null)
-        {
-            return;
-        }
-
-        if (Math.Abs(factor - 1.0) < 0.0005)
-        {
-            if (_previewTransform != null)
-            {
-                _itemsControl.RenderTransform = null;
-                _previewTransform = null;
-                _previewScale = 1.0;
-            }
-            return;
-        }
-
-        _previewTransform ??= new ScaleTransform(1, 1);
-        _previewTransform.ScaleX = factor;
-        if (!ReferenceEquals(_itemsControl.RenderTransform, _previewTransform))
-        {
-            _itemsControl.RenderTransformOrigin = RelativePoint.Center;
-            _itemsControl.RenderTransform = _previewTransform;
-        }
-        _previewScale = factor;
-    }
-
-    /// <summary>内容层被示例缩放时，把测到的矩形还原成布局真实矩形，避免弹簧二次缩放。</summary>
-    private Rect UnscalePreview(Rect r)
-    {
-        if (Math.Abs(_previewScale - 1.0) < 0.0005 || _itemsControl == null)
-        {
-            return r;
-        }
-
-        var m = _itemsControl.TransformToVisual(this);
-        if (m == null)
-        {
-            return r;
-        }
-
-        var c = new Rect(0, 0, _itemsControl.Bounds.Width, _itemsControl.Bounds.Height).TransformToAABB(m.Value).Center;
-        var f = _previewScale;
-        return new Rect(c.X + (r.X - c.X) / f, r.Y, r.Width / f, r.Height);
     }
 
     private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel, bool forceSpring, out double factorApplied)
