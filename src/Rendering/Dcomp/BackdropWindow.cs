@@ -2727,16 +2727,9 @@ internal sealed class BackdropWindow : IDisposable
         var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texW;
         var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texH;
 
-        // 拖动外部窗口时画面里带着光标：给出光标位置与屏蔽半径，采样时绕开这一小块。
-        // 半径取 48 像素，覆盖 150% 缩放下最大号指针的整块精灵。
+        // 不再做光标遮蔽：AvoidPointer 的「绕开采样」会把鼠标周围物体外推成缺口（Issue #3 三角），
+        // 用户确认不需要排除鼠标——玻璃正常采样，光标副本随模糊自然淡化，ptrOn 恒为 0。
         float ptrX = 0, ptrY = 0, ptrR = 0, ptrOn = 0;
-        if (PointerInFrame() && Win32.GetCursorPos(out var cur) && _capture.OutputRect.Width > 0)
-        {
-            ptrX = (float)(cur.X - screen.X);
-            ptrY = (float)(cur.Y - screen.Y);
-            ptrR = 48f;
-            ptrOn = 1f;
-        }
 
         if (needColor || needBlur)
         {

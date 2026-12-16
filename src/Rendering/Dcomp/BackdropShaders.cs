@@ -103,10 +103,12 @@ internal static class BackdropShaders
             if (PointerOn < 0.5) return px;
             float r = max(PointerR, 1.0);
             float2 d = px - float2(PointerX, PointerY);
-            if (abs(d.x) > r || abs(d.y) > r) return px;
             float len = length(d);
-            if (len < 1e-3) return px + float2(r + 2.0, 0);
-            return float2(PointerX, PointerY) + d / len * (r + 2.0);
+            // 圆形判定：只覆盖光标头部，不再把 96×96 方框内的物体一并外推。
+            // 旧实现的方形判定 + 大半径会把经过的窗口边缘整片推成缺口（Issue #3 三角）。
+            if (len > r) return px;
+            if (len < 1e-3) return px + float2(r + 1.0, 0);
+            return float2(PointerX, PointerY) + d / len * (r + 1.0);
         }
 
         float4 BandOf(int i)
