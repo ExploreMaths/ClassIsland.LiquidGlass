@@ -177,13 +177,20 @@ internal static class MagRec
     }
 
     private static WndProc _wndProc;
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string name);
+
     private static IntPtr CreateHiddenWindow()
     {
         _wndProc = (h, m, w, l) => DefWindowProcW(h, m, w, l);
-        var wc = new WndClass { Proc = _wndProc, ClassName = "LgMagRecHost" };
-        RegisterClassW(ref wc);
-        return CreateWindowExW(0, "LgMagRecHost", "LgMagRec", 0, 0, 0, 64, 64,
-            IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        var instance = GetModuleHandleW(null);
+        var wc = new WndClass { Proc = _wndProc, ClassName = "LgMagRecHost", Instance = instance };
+        var atom = RegisterClassW(ref wc);
+        Console.WriteLine($"MAG register atom={atom} err={Marshal.GetLastWin32Error()} inst={instance}");
+        var hwnd = CreateWindowExW(0x00000008, "LgMagRecHost", "LgMagRec", 0x80000000, 0, 0, 64, 64,
+            IntPtr.Zero, IntPtr.Zero, instance, IntPtr.Zero);
+        Console.WriteLine($"MAG create hwnd={hwnd} err={Marshal.GetLastWin32Error()}");
+        return hwnd;
     }
 
     [StructLayout(LayoutKind.Sequential)]
