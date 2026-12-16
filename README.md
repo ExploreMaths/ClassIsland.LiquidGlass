@@ -109,9 +109,12 @@ data/
 - `Preset`（默认 `adaptive`）：材质预设，
 - 可选 `transparent`、`surface`、`adaptive`、`adaptivefull`、`custom`
 - `ForceTransparentBackground`（默认 `true`）：将主界面行背景置为透明
+- `WobbleEnabled`（默认 `true`）：是否启用弹簧形变；关闭后玻璃宽度即时贴合布局，不再形变回弹
 - `WobbleStrength`（默认 1）：弹簧形变幅度
 - `WobbleFrequency`（默认 2.5）：弹簧刚度，单位 Hz
 - `WobbleDamping`（默认 0.6）：阻尼比，0.4 至 0.6 时保留一次可见余摆
+- `AdaptiveTextTransition`（默认 `instant`）：文本变色方式，`instant` 当拍切换、`smooth` 随 0.3 秒平滑亮度过渡；Adaptive 及以上预设生效
+- `AdaptiveBackgroundTransition`（默认 `smooth`）：背景（材质）变色方式，取值同上；仅 Adaptive Full 生效
 
 ### 材质
 
