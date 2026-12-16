@@ -771,6 +771,11 @@ jobs:
             $n = (Get-ChildItem "$outPath/rec" -Filter 'g_*.bin' -ErrorAction SilentlyContinue).Count
             Write-Host "录制帧数 g=$n"
           }
+          # 移动方块经过玻璃的原始录制：玻璃帧为原始 BGRA，离线合成视频用
+          if (Test-Path "$outPath/rec") {
+            Compress-Archive -Path "$outPath/rec/*" -DestinationPath "out/rec-raw.zip" -Force
+            Remove-Item "$outPath/rec" -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
           # 诊断日志与 CI 日志归拢到 out/
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" out/ -ErrorAction SilentlyContinue
