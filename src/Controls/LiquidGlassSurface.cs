@@ -2254,7 +2254,7 @@ public sealed class LiquidGlassSurface : Control
 
         _dwmWatchFrame = 0;
 
-        var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
+        var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick(_dwmWriterStartAt.AddSeconds(-2));
         var now = DateTime.UtcNow;
         if (tick != 0)
         {
@@ -2322,7 +2322,7 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private void PollDwmLuminance()
     {
-        var raw = Services.DwmParamsWriter.ReadReaderLuminance();
+        var raw = Services.DwmParamsWriter.ReadReaderLuminance(_dwmWriterStartAt.AddSeconds(-2));
         if (raw <= 0f || raw > 1.001f)
         {
             return;

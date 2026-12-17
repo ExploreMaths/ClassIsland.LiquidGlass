@@ -1294,6 +1294,7 @@ jobs:
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
           $ptext = Get-Content $pass -Raw -Encoding UTF8
           if ($ptext -notmatch '首帧写入完成') { throw '载荷没有完成首帧绘制' }
+          if ($ptext -notmatch '首帧取证区域还原一致') { throw '载荷首帧测试色带没有正确还原' }
           if ($ptext -notmatch '已接上宿主的参数文件') { throw '载荷没有读到宿主的参数' }
           # 第 N 帧的条带数应与宿主写入的一致，用来区分"读了参数"与"还在用默认布置"。
           $bandLine = ($ptext -split "`n" | Where-Object { $_ -match '玻璃管线：第 \d+ 帧' } | Select-Object -Last 1)
@@ -1829,6 +1830,7 @@ jobs:
           if (-not [regex]::IsMatch($text, '(?m)^rt=\d+x\d+ fmt=')) { throw '没有取到 dwm 的渲染目标' }
           if ($text -notmatch '色带创建 hr=0x00000000') { throw '测试色带创建失败' }
           if ($text -notmatch '首帧写入完成') { throw '没有完成首帧写入' }
+          if ($text -notmatch '首帧取证区域还原一致') { throw '首帧测试色带没有正确还原：会把画面左上角贴到色带位置' }
           if ($text -notmatch 'readback bgra=FF00FFFF') {
             throw '回读像素不是测试色带颜色，写入未落到合成画面'
           }

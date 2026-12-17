@@ -275,13 +275,19 @@ internal sealed class DwmParamsWriter : IDisposable
     /// 读取载荷的心跳帧计数；返回 0 表示载荷尚未连过（共享内存不存在或还没写）。
     /// 每帧都会增长，所以「连续两次取到不同的非零值」才是真的在线。
     /// </summary>
-    public static uint ReadReaderTick()
+    public static uint ReadReaderTick(DateTime notBefore = default)
     {
         // 优先读文件里的心跳（载荷与宿主走文件通道时只有这里有值）。
         try
         {
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
                 "Temp", ReaderFileName);
+            // 上一次运行遗留的回传文件不能当成在线证据：写入时间早于本次写出器建立时刻的一律忽略。
+            if (notBefore != default && File.GetLastWriteTimeUtc(path) < notBefore)
+            {
+                return 0;
+            }
+
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite, 64, FileOptions.None);
             var buf = new byte[16];
@@ -332,12 +338,17 @@ internal sealed class DwmParamsWriter : IDisposable
     /// 读取载荷回传的背景原始亮度（0..1）；尚未回传或无效时返回负数。
     /// 载荷每约 70ms 把玻璃带中心 70% 区域的平均亮度写进回传文件（偏移 8，float）。
     /// </summary>
-    public static float ReadReaderLuminance()
+    public static float ReadReaderLuminance(DateTime notBefore = default)
     {
         try
         {
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
                 "Temp", ReaderFileName);
+            if (notBefore != default && File.GetLastWriteTimeUtc(path) < notBefore)
+            {
+                return -1f;
+            }
+
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite, 64, FileOptions.None);
             var buf = new byte[16];

@@ -464,8 +464,8 @@ static bool prepare(ID3D11RenderTargetView* bound)
     return true;
 }
 
-/// 从渲染目标回读 4×4 像素，确认刚才那次拷贝确实写进去了。
-static void verify_readback()
+/// 从指定纹理回读取色带中心 4×4 的左上像素（BGRA）。
+static bool read_band_pixel(ID3D11Texture2D* tex, unsigned char out[4])
 {
     D3D11_TEXTURE2D_DESC sd = g_rtDesc;
     sd.Width = 4;
@@ -484,7 +484,7 @@ static void verify_readback()
     if (FAILED(hr) || !stage)
     {
         logf("回读缓冲创建失败 hr=0x%08lX", (unsigned long)hr);
-        return;
+        return false;
     }
 
     D3D11_BOX box = {};
@@ -494,7 +494,7 @@ static void verify_readback()
     box.right = box.left + 4;
     box.bottom = box.top + 4;
     box.back = 1;
-    g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, g_rtTex, 0, &box);
+    g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
     g_ctx->Flush();
 
     D3D11_MAPPED_SUBRESOURCE m = {};
@@ -503,13 +503,36 @@ static void verify_readback()
     {
         logf("回读映射失败 hr=0x%08lX", (unsigned long)hr);
         stage->Release();
-        return;
+        return false;
     }
 
     const unsigned char* row = (const unsigned char*)m.pData;
-    logf("readback bgra=%02X%02X%02X%02X", row[0], row[1], row[2], row[3]);
+    out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
     g_ctx->Unmap(stage, 0);
     stage->Release();
+    return true;
+}
+
+/// 回读渲染目标 4×4 像素，确认刚才那次拷贝确实写进去了。
+static void verify_readback()
+{
+    unsigned char px[4] = {};
+    if (read_band_pixel(g_rtTex, px))
+    {
+        logf("readback bgra=%02X%02X%02X%02X", px[0], px[1], px[2], px[3]);
+    }
+}
+
+/// 还原后校验：渲染目标该处必须与备份前的 source.tex 原始像素一致。
+static void verify_restore_equal()
+{
+    unsigned char now[4] = {}, orig[4] = {};
+    if (read_band_pixel(g_rtTex, now) && read_band_pixel(g_pipe.source.tex, orig))
+    {
+        const bool same = now[0] == orig[0] && now[1] == orig[1] && now[2] == orig[2] && now[3] == orig[3];
+        logf("首帧取证区域还原%s now=%02X%02X%02X%02X orig=%02X%02X%02X%02X",
+             same ? "一致" : "不一致", now[0], now[1], now[2], now[3], orig[0], orig[1], orig[2], orig[3]);
+    }
 }
 
 
@@ -2634,9 +2657,19 @@ extern "C" void DwmPassTick(void* self)
 
         if (bandBacked)
         {
+            // 备份时整帧拷进了 source.tex，还原必须取同一屏幕区域（色带所在矩形），
+            // 不能复用指向 g_band 的 640×96 源盒，否则会把画面左上角一块贴到色带位置留在画面上。
+            D3D11_BOX restore = {};
+            restore.left = (UINT)g_bandX;
+            restore.top = (UINT)g_bandY;
+            restore.front = 0;
+            restore.right = (UINT)g_bandX + 640;
+            restore.bottom = (UINT)g_bandY + 96;
+            restore.back = 1;
             g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0,
-                                         g_pipe.source.tex, 0, &src);
+                                         g_pipe.source.tex, 0, &restore);
             g_ctx->Flush();
+            verify_restore_equal();
             logf("首帧取证区域已还原");
         }
     }
