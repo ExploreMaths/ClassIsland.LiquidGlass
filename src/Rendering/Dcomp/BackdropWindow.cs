@@ -727,6 +727,10 @@ internal sealed class BackdropWindow : IDisposable
             // 每轮把队列抽空，代价是几次 PeekMessage。
             PumpMessages();
 
+            // 上一轮提交的亮度回读在此非阻塞取回并发布；与是否抓到新帧无关，
+            // 保证玻璃展示新背景后的下一轮循环就能把亮度送给 UI 线程换字色。
+            TryDrainLuminanceAndPublish();
+
             _iterations++;
             if (++loopTick >= memEvery)
             {
@@ -1009,14 +1013,8 @@ internal sealed class BackdropWindow : IDisposable
                                 DumpRawScreen(tex);
                                 _rawDumped++;
                             }
+                            // Draw 内部会用当前桌面副本提交亮度采样（每帧最多一笔，在途时不重复提交）。
                             Draw(rect, bands, p);
-                            // 亮度必须在纹理有效期内测量（见 SampleLuminance 注释）。
-                            var lumNow = Environment.TickCount64;
-                            if (_settingsAdaptive && lumNow - _lastLumAt >= LumIntervalMs)
-                            {
-                                _lastLumAt = lumNow;
-                                SampleLuminance(rect, bands, p);
-                            }
                             if (_record) TryRecordBackground(tex);
                             gotFrame = true;
                         }
@@ -1062,12 +1060,6 @@ internal sealed class BackdropWindow : IDisposable
                             Draw(rect, bands, p);
                             _statDraw++;
                             gotFrame = true;
-                            var lumRetry = Environment.TickCount64;
-                            if (_settingsAdaptive && lumRetry - _lastLumAt >= LumIntervalMs)
-                            {
-                                _lastLumAt = lumRetry;
-                                SampleLuminance(rect, bands, p);
-                            }
                         }
                         finally
                         {
@@ -1080,19 +1072,20 @@ internal sealed class BackdropWindow : IDisposable
                         // 桌面完全没有新帧（弹簧示例期间桌面静止时最常见）：
                         // 用私有副本重画。副本的内容不受 ReleaseFrame 影响，
                         // 玻璃形变因此不依赖桌面是否有人动过。
+                        // 玻璃带移动/变宽后，同一背景在新区域的亮度可能不同；
+                        // Draw 会在当前副本上重新提交采样，不必等下一次桌面更新。
                         Draw(rect, bands, p);
                         _statDraw++;
                         gotFrame = true;
                         _redrawFromOwned++;
-                        // 玻璃带移动/变宽后，同一背景在新区域的亮度可能不同（倒计时结束布局切换时
-                        // 桌面往往没有新帧，只能走副本重画）。不采样就要等下一次桌面更新才反色。
-                        var lumOwned = Environment.TickCount64;
-                        if (_settingsAdaptive && lumOwned - _lastLumAt >= LumIntervalMs)
-                        {
-                            _lastLumAt = lumOwned;
-                            SampleLuminance(rect, bands, p);
-                        }
                     }
+                }
+
+                // 亮度采样每轮最多提交一笔：用当前桌面副本（无新帧时即上一帧私有副本），
+                // 上一笔在下一轮循环开头取回；桌面静止时也能凑齐中位数并发布结果。
+                if (_settingsAdaptive && !_lumPending && bands.Length > 0 && CompositeSource != null)
+                {
+                    TrySubmitLuminance(rect, bands, p);
                 }
 
                 // 未抓到帧就不提交：宁可让上一帧画面多留一拍，也不提交一张缺内容的帧。
@@ -1640,24 +1633,8 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private bool _settingsAdaptive;
-    private long _lastLumAt;
-    // 亮度采样间隔直接决定文字反色的发现延迟：原来 150ms 意味着背景已经变了，
-    // 文字最坏要等一个采样周期才开始判断，再加上两连击确认，用户能明显感到「字比背景慢半拍」。
-    private const int LumIntervalMs = 70;
     private int _lumLogged;
 
-    /// <summary>按固定节拍测量亮度（默认 150ms 一次），与是否抓取到新帧无关。</summary>
-    private void MaybeSampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
-    {
-        if (!_settingsAdaptive || _screenSrv == null) return;
-        var now = Environment.TickCount64;
-        if (now - _lastLumAt < LumIntervalMs) return;
-        _lastLumAt = now;
-        SampleLuminance(rect, bands, p);
-    }
-
-    private double _precomputedLum = -1;
-    private double _lastLum = -1;
     private static Rectangle OffsetRect(Rectangle r, int dx, int dy)
         => new(r.X + dx, r.Y + dy, r.Width, r.Height);
 
@@ -1670,13 +1647,12 @@ internal sealed class BackdropWindow : IDisposable
     private int _lumFailStreak;
     private long _lastLumFailLogAt;
 
-    /// <summary>按区域将 DD 帧降采样至 5×5 后求平均亮度；区域越界或未绑定纹理时返回 -1。</summary>
-    private unsafe double SampleRegionOnce(Rectangle region, BackdropStyle p)
+    /// <summary>把当前桌面副本的指定区域降采样到 5×5 并拷入暂存纹理，结果留待下一轮帧循环非阻塞取回。</summary>
+    private unsafe void SampleRegionOnce(Rectangle region, BackdropStyle p, ID3D11ShaderResourceView source)
     {
-        if (_screenSrv == null) return -1;
-        if (region.Width < 2 || region.Height < 2) return -1;
+        if (region.Width < 2 || region.Height < 2) return;
         var outRect = _capture.OutputRect;
-        if (!region.IntersectsWith(outRect)) return -1;
+        if (!region.IntersectsWith(outRect)) return;
 
         if (_lumTex == null)
         {
@@ -1714,7 +1690,7 @@ internal sealed class BackdropWindow : IDisposable
         _context.OMSetRenderTargets(_lumRtv!);
         _context.RSSetViewport(new Viewport(0, 0, 5, 5));
         _context.PSSetShader(_psDown);
-        _context.PSSetShaderResource(0, _screenSrv);
+        _context.PSSetShaderResource(0, source);
         _context.Draw(3, 0);
 
         // 只把 5×5 结果拷进 staging 就返回，读回放到下一次调用再取。
@@ -1722,10 +1698,11 @@ internal sealed class BackdropWindow : IDisposable
         // 恰好压在合成拍附近，把提交整体推后（实测平均拍后相位从 14ms 涨到 22ms）。
         _context.CopyResource(_lumStaging!, _lumTex);
         _lumPending = true;
-        return -1;
     }
 
     private bool _lumPending;
+    private long _lumPendingSince;
+    private double _lumSurface;
 
     /// <summary>非阻塞地取出上一次采样结果；未就绪返回 -1。GPU 还没算完时不得阻塞等待。</summary>
     private unsafe double DrainLuminance()
@@ -1759,16 +1736,28 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    private unsafe void SampleLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
+    /// <summary>
+    /// 提交一次亮度采样：用当前桌面副本渲染 5×5 降采样并拷入暂存纹理。
+    /// 同一时刻只允许一笔在途；上一笔未取回时跳过本轮，等帧循环开头取回后再提交。
+    /// </summary>
+    private void TrySubmitLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
+        if (!_settingsAdaptive) return;
+        var source = CompositeSource;
+        if (source == null) return;
+        if (_lumPending)
+        {
+            // 回读长时间未就绪时放弃这一次，避免流水线永久停住。
+            if (Environment.TickCount64 - _lumPendingSince < 250) return;
+            _lumPending = false;
+        }
+
         try
         {
-            // 必须在 DD 纹理仍然有效的帧内测量：Release 之后再采样，DD 可能已回收或清空该表面，
-            // 读回结果为纯黑，亮壁纸因此被判定为「该用白字」，亮度在 0 与真实值之间抖动，文字黑白反复切换。
             // 取法与 1.3 一致：测量玻璃带中间 70%，避开折射边缘与边光。
             // bands 的坐标是玻璃窗口局部坐标（已含投影 margin 偏移），采样接口要的是屏幕坐标。
             // 早期实现直接把局部坐标当屏幕坐标用：岛屿在 (300, 40) 时采样点落在 (32, 32)，
-            // 即屏幕左上角。只要那里恰好有深色窗口，玻璃底下明明是亮的桌面，文字也会反白。
+            // 即屏幕左上角。只要那里恰好是深色窗口，玻璃底下明明是亮的桌面，文字也会反白。
             var focus = rect;
             if (bands.Length > 0)
             {
@@ -1809,51 +1798,83 @@ internal sealed class BackdropWindow : IDisposable
                                 $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height}");
             }
 
-            // 先用上一次已经算完的结果（不阻塞），再提交这一次的采样。
-            var raw = DrainLuminance();
-            SampleRegionOnce(sample, p);
-            if (raw < 0) return;
-
-            // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
-            // 若按背景原色判定文字颜色，则「前台窗口全黑」时即便玻璃本身相当白，也会判成暗背景
-            // 而把文字反白——白字浮在白玻璃上，正是反馈里「太敏感」的来源。
-            // 判定必须使用叠加表面之后的等效亮度。
-            var surface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
-            var lum = raw * (1.0 - surface) + surface;
-
-            // 三点中位数：DD 帧偶发含自身计数或半帧，单点抖动不应改变文字颜色。
-            // 注意：不能为「紧跟画面」而直接输出原始采样——实测原始亮度会在阈值两侧高频跳动，
-            // 文本因此每帧黑白翻转。滤波必须保留；「紧跟」只能靠降低采样噪声/读回延迟实现。
-            _lumHistory[_lumHistoryIndex] = lum;
-            _lumHistoryIndex = (_lumHistoryIndex + 1) % _lumHistory.Length;
-            if (_lumHistoryFilled < _lumHistory.Length) _lumHistoryFilled++;
-            if (_lumHistoryFilled == _lumHistory.Length)
-            {
-                var a = _lumHistory[0];
-                var b = _lumHistory[1];
-                var c = _lumHistory[2];
-                lum = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
-            }
-
-            if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
-            {
-                Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
-            }
-            _lumLogged++;
-            _lumFailStreak = 0;
-            Luminance?.Invoke(lum);
+            _lumSurface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
+            _lumPendingSince = Environment.TickCount64;
+            SampleRegionOnce(sample, p, source);
         }
         catch (Exception ex)
         {
-            // GPU 正忙（WAS_STILL_DRAWING）等暂时性失败：跳过本次采样、保留上次亮度，下一拍再试。
-            // 绝不因此永久关闭自适应——那会让亮度停在最后值，天气图标/文字卡在白色。
-            _lumFailStreak++;
-            var now = Environment.TickCount64;
-            if (now - _lastLumFailLogAt >= 1000)
-            {
-                _lastLumFailLogAt = now;
-                Diagnostics.Log($"[LUM] 采样失败，保留上次亮度（连续 {_lumFailStreak} 次）{ex.Message}");
-            }
+            // GPU 正忙等暂时性失败：跳过本次采样、保留上次亮度，下一拍再试。
+            LogLuminanceFailure(ex);
+        }
+    }
+
+    /// <summary>
+    /// 非阻塞取回上一笔亮度采样并发布。每轮帧循环开头调用，不依赖是否抓到新桌面帧：
+    /// 旧实现只在采样节拍（≥70ms）才取回上一笔结果，桌面静止时挂起的结果甚至要等到下一次画面变化才发布，
+    /// 导致玻璃已经展示新背景而文字要等约 210ms 才反色。
+    /// </summary>
+    private void TryDrainLuminanceAndPublish()
+    {
+        if (!_settingsAdaptive)
+        {
+            _lumPending = false;
+            return;
+        }
+
+        if (!_lumPending) return;
+
+        double raw;
+        try
+        {
+            raw = DrainLuminance();
+        }
+        catch (Exception ex)
+        {
+            LogLuminanceFailure(ex);
+            return;
+        }
+
+        if (raw < 0) return;
+
+        // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
+        // 判定必须使用叠加表面之后的等效亮度。
+        var lum = raw * (1.0 - _lumSurface) + _lumSurface;
+
+        // 三点中位数：DD 帧偶发含自身计数或半帧，单点抖动不应改变文字颜色。
+        // 滤波口径原样保留；延迟靠逐帧流水采样与每轮循环立即取回压缩。
+        _lumHistory[_lumHistoryIndex] = lum;
+        _lumHistoryIndex = (_lumHistoryIndex + 1) % _lumHistory.Length;
+        if (_lumHistoryFilled < _lumHistory.Length) _lumHistoryFilled++;
+        if (_lumHistoryFilled < _lumHistory.Length) return;
+        var a = _lumHistory[0];
+        var b = _lumHistory[1];
+        var c = _lumHistory[2];
+        lum = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
+        PublishLuminance(lum);
+    }
+
+    private void PublishLuminance(double lum)
+    {
+        if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
+        {
+            Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
+        }
+        _lumLogged++;
+        _lumFailStreak = 0;
+        Luminance?.Invoke(lum);
+    }
+
+    private void LogLuminanceFailure(Exception ex)
+    {
+        // 暂时性失败：跳过本次采样、保留上次亮度，下一拍再试。
+        // 绝不因此永久关闭自适应——那会让亮度停在最后值，天气图标/文字卡在白色。
+        _lumFailStreak++;
+        var now = Environment.TickCount64;
+        if (now - _lastLumFailLogAt >= 1000)
+        {
+            _lastLumFailLogAt = now;
+            Diagnostics.Log($"[LUM] 采样失败，保留上次亮度（连续 {_lumFailStreak} 次）{ex.Message}");
         }
     }
 
@@ -2844,7 +2865,7 @@ internal sealed class BackdropWindow : IDisposable
         // 亮度目标将一直停留在初值 0.5，导致文字恒定判定为黑字（课前 120 秒倒计时即为此状态：
         // 倒计时窗口被排除在抓屏之外，桌面完全静止）。改由帧循环按固定节拍采样。
         // 有没有新帧都采，用上一帧的屏幕纹理即可。
-        MaybeSampleLuminance(rect, bands, p);
+
 
         _context.PSSetShaderResource(0, null);
         _context.PSSetShaderResource(1, null);
@@ -3023,6 +3044,9 @@ internal sealed class BackdropWindow : IDisposable
         _lumTex?.Dispose(); _lumTex = null;
         _lumRtv?.Dispose(); _lumRtv = null;
         _lumStaging?.Dispose(); _lumStaging = null;
+        _lumPending = false;
+        _lumHistoryFilled = 0;
+        _lumHistoryIndex = 0;
         _backBufferRtv?.Dispose(); _backBufferRtv = null;
         _frameLatencyHandle = IntPtr.Zero;
         _swapChain2?.Dispose(); _swapChain2 = null;
