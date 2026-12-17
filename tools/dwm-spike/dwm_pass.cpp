@@ -2785,7 +2785,7 @@ static bool glass_pipe_frame()
     {
         D3D11_BOX mb = {};
         mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
-        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &mb);
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, 640, 420, 0, g_band, 0, &mb);
     }
 
     restore_state(g_ctx, &saved);
@@ -3045,7 +3045,7 @@ extern "C" void DwmDiscTick(void* self, int id)
     {
         D3D11_BOX mb = {};
         mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
-        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &mb);
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, 640, 300, 0, g_band, 0, &mb);
     }
     if (n > 8) return;
     char buf[1400];
