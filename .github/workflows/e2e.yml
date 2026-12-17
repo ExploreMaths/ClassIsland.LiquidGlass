@@ -1104,6 +1104,8 @@ jobs:
       # 放在最后，因为载荷常驻 dwm 后会在帧上画玻璃，前面的截图类判据会被它污染。
       - name: Capture DComp glass for pixel comparison
         shell: pwsh
+        env:
+          DWM_HL: ${{ github.event.inputs.dwmhl || 'default' }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.Drawing
@@ -1130,7 +1132,7 @@ jobs:
           $json | Add-Member -NotePropertyName ShadowRadius -NotePropertyValue 24 -Force
           $json | Add-Member -NotePropertyName DepthEffect -NotePropertyValue $true -Force
           $json | Add-Member -NotePropertyName ChromaticAberration -NotePropertyValue $true -Force
-          $hlStyle = '${{ github.event.inputs.dwmhl }}'
+          $hlStyle = $env:DWM_HL
           if ([string]::IsNullOrWhiteSpace($hlStyle)) { $hlStyle = 'default' }
           $json | Add-Member -NotePropertyName HighlightStyle -NotePropertyValue $hlStyle -Force
           $json | Add-Member -NotePropertyName AdaptiveForeground -NotePropertyValue $true -Force
@@ -1236,6 +1238,8 @@ jobs:
 
       - name: Check dwm payload path
         shell: pwsh
+        env:
+          DWM_HL: ${{ github.event.inputs.dwmhl || 'default' }}
         run: |
           $ErrorActionPreference = 'Stop'
 
@@ -1331,7 +1335,7 @@ jobs:
           if ($ptext -notmatch '材质[^\r\n]*内阴影=(?!0\.00)[0-9.]+') { throw '载荷材质参数没有内阴影' }
           if ($ptext -notmatch '材质[^\r\n]*色散=1') { throw '载荷材质参数没有开启色散' }
           if ($ptext -notmatch '材质[^\r\n]*深度=1') { throw '载荷材质参数没有开启深度折射' }
-          $hlExpected = switch ('${{ github.event.inputs.dwmhl }}') { 'ambient' { 1 } 'plain' { 2 } default { 0 } }
+          $hlExpected = switch ($env:DWM_HL) { 'ambient' { 1 } 'plain' { 2 } default { 0 } }
           if ($ptext -notmatch ("材质[^\r\n]*高光式=" + $hlExpected)) { throw ("载荷材质参数的高光样式不是 {0}" -f $hlExpected) }
           # 第 N 帧的条带数应与宿主写入的一致，用来区分"读了参数"与"还在用默认布置"。
           $bandLine = ($ptext -split "`n" | Where-Object { $_ -match '玻璃管线：第 \d+ 帧' } | Select-Object -Last 1)
