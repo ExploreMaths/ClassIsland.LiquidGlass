@@ -1521,10 +1521,16 @@ jobs:
           $distinctW = @($springW | Sort-Object -Unique)
           $minW = ($distinctW | Measure-Object -Minimum).Minimum
           $maxW = ($distinctW | Measure-Object -Maximum).Maximum
-          Write-Host ("载荷动画几何：记录 {0} 条，不同宽度 {1} 档，最窄 {2} 最宽 {3}" -f $springW.Count, $distinctW.Count, $minW, $maxW)
+          # 基准宽度取弹簧前的常驻宽度（日志第一帧），不写死像素值：
+          # 主界面行宽随内容/版本变化，这里验证的是弹簧行为本身——先收窄、再
+          # 无限制过冲（越过基准宽度）、最后回弹稳定在基准宽度。
+          $baseW = $springW[0]
+          $finalW = $springW[$springW.Count - 1]
+          Write-Host ("载荷动画几何：记录 {0} 条，不同宽度 {1} 档，基准 {2} 最窄 {3} 最宽 {4} 末帧 {5}" -f $springW.Count, $distinctW.Count, $baseW, $minW, $maxW, $finalW)
           if ($distinctW.Count -lt 6) { throw ("弹簧动画期间载荷几何档位不足：只有 {0} 档，DWM 没有持续出帧" -f $distinctW.Count) }
-          if ($minW -gt 700) { throw ("弹簧示例未收窄到预期宽度：最窄 {0}" -f $minW) }
-          if ($maxW -lt 1000) { throw ("弹簧示例未回弹到原宽度：最宽 {0}" -f $maxW) }
+          if ($minW -gt [int]($baseW * 0.75)) { throw ("弹簧示例未收窄到预期宽度：最窄 {0}，基准 {1}" -f $minW, $baseW) }
+          if ($maxW -le $baseW) { throw ("弹簧示例没有过冲：最宽 {0}，基准 {1}" -f $maxW, $baseW) }
+          if ([Math]::Abs($finalW - $baseW) -gt 4) { throw ("弹簧示例未回弹到原宽度：末帧 {0}，基准 {1}" -f $finalW, $baseW) }
           Write-Host 'PASS: 弹簧示例期间载荷持续收到形变几何并出帧'
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
