@@ -3048,6 +3048,60 @@ extern "C" void DwmPresentTick(void* self)
         }
         logf("%s", buf);
     }
+
+    // self+0x60 是一个 dxgi.dll 的 COM 对象，确认它是否是呈现交换链并取后备缓冲。
+    void* com = nullptr;
+    if (safe_read_ptr((const char*)self + 0x60, &com) && com)
+    {
+        IUnknown* unk = (IUnknown*)com;
+        const IID* probes[] = { &IID_IDXGISwapChain, &IID_IDXGISwapChain1, &IID_IDXGISwapChain2,
+                                &IID_IDXGISwapChain3, &IID_IDXGISwapChain4,
+                                &IID_ID3D11Device, &IID_ID3D11DeviceContext,
+                                &IID_ID3D11Texture2D, &IID_ID3D11RenderTargetView };
+        const char* names[] = { "IDXGISwapChain", "IDXGISwapChain1", "IDXGISwapChain2",
+                                "IDXGISwapChain3", "IDXGISwapChain4",
+                                "ID3D11Device", "ID3D11DeviceContext",
+                                "ID3D11Texture2D", "ID3D11RenderTargetView" };
+        char qbuf[512]; int qoff = 0;
+        qoff += snprintf(qbuf + qoff, sizeof(qbuf) - qoff, "self+0x60=%p 支持:", com);
+        for (int i = 0; i < 9 && qoff < (int)sizeof(qbuf) - 40; i++)
+        {
+            void* out = nullptr;
+            HRESULT hr = unk->QueryInterface(*probes[i], &out);
+            if (SUCCEEDED(hr) && out)
+            {
+                qoff += snprintf(qbuf + qoff, sizeof(qbuf) - qoff, " %s", names[i]);
+                ((IUnknown*)out)->Release();
+            }
+        }
+        logf("%s", qbuf);
+
+        IDXGISwapChain* sc = nullptr;
+        if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(&sc))) && sc)
+        {
+            DXGI_SWAP_CHAIN_DESC d = {};
+            if (SUCCEEDED(sc->GetDesc(&d)))
+            {
+                logf("交换链：缓冲=%u %ux%u fmt=%u 采样=%ux%u 用法=%u 窗口=%p",
+                     d.BufferCount, d.BufferDesc.Width, d.BufferDesc.Height, (unsigned)d.BufferDesc.Format,
+                     d.SampleDesc.Count, d.SampleDesc.Quality, (unsigned)d.BufferUsage, d.OutputWindow);
+            }
+            for (UINT bi = 0; bi < 2; bi++)
+            {
+                ID3D11Texture2D* bb = nullptr;
+                if (SUCCEEDED(sc->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                {
+                    D3D11_TEXTURE2D_DESC td = {};
+                    bb->GetDesc(&td);
+                    logf("交换链缓冲 #%u：tex=%p %ux%u fmt=%u 与自持目标相同=%d",
+                         bi, bb, td.Width, td.Height, (unsigned)td.Format, bb == g_rtTex ? 1 : 0);
+                    bb->Release();
+                }
+                else break;
+            }
+            sc->Release();
+        }
+    }
 }
 
 static bool safe_read_ptr(const void* p, void* out)
