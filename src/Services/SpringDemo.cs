@@ -1,8 +1,11 @@
 using System;
+using System.IO;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Threading;
+using ClassIsland.LiquidGlass.Controls;
 using ClassIsland.LiquidGlass.Models;
 
 namespace ClassIsland.LiquidGlass.Services;
@@ -16,6 +19,14 @@ internal static class SpringDemo
 {
     public static void StartIfRequested(GlassSettings settings)
     {
+        // 弹簧示例录屏：等 CI 放好标志文件后再触发，避免靠固定延时猜主窗口什么时候就绪。
+        var previewFlag = Environment.GetEnvironmentVariable("LG_SPRING_PREVIEW");
+        if (!string.IsNullOrWhiteSpace(previewFlag))
+        {
+            _ = RunPreviewAsync(previewFlag);
+            return;
+        }
+
         if (Environment.GetEnvironmentVariable("LG_SPRING_DEMO") != "1")
         {
             return;
@@ -24,9 +35,57 @@ internal static class SpringDemo
         _ = RunAsync(settings);
     }
 
+    /// <summary>
+    /// 按标志文件触发一次「弹簧示例」，触发的是界面按钮调的同一个入口
+    /// （<see cref="LiquidGlassSurface.TriggerSpringPreview"/>），形变全部来自真实弹簧。
+    /// </summary>
+    private static async Task RunPreviewAsync(string flagPath)
+    {
+        Diagnostics.Log("[SPRING] 等标志 " + flagPath);
+
+        for (var i = 0; i < 900; i++)
+        {
+            if (File.Exists(flagPath))
+            {
+                break;
+            }
+
+            await Task.Delay(200);
+        }
+
+        if (!File.Exists(flagPath))
+        {
+            Diagnostics.Log("[SPRING] 等标志超时");
+            return;
+        }
+
+        // 玻璃控件要等主界面建好才存在：CI 里标志文件可能比它早，先等它挂上。
+        var surface = LiquidGlassSurface.Current;
+        for (var i = 0; i < 150 && surface is null; i++)
+        {
+            await Task.Delay(200);
+            surface = LiquidGlassSurface.Current;
+        }
+
+        if (surface is null)
+        {
+            Diagnostics.Log("[SPRING] 无玻璃控件");
+            return;
+        }
+
+        // 录屏先跑一拍再触发，保证最窄那一帧落在录制窗口内。
+        await Task.Delay(1500);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            Diagnostics.Log("[SPRING] 触发");
+            surface.TriggerSpringPreview();
+        });
+    }
+
     private static async Task RunAsync(GlassSettings settings)
     {
-        Diagnostics.Log("[SpringDemo] 已启用，等待主窗口就绪");
+        Diagnostics.Log("[SPRING] 已启用，等主窗口");
 
         // 等主窗口、玻璃与录屏进入稳定状态：录屏在首帧后 3 秒开始，
         // 这里再往后留一段，确保收缩动作一定落在录制窗口内。
@@ -50,7 +109,7 @@ internal static class SpringDemo
 
         if (window is null)
         {
-            Diagnostics.Log("[SpringDemo] 拿不到主窗口，放弃");
+            Diagnostics.Log("[SPRING] 无主窗口");
             return;
         }
 
@@ -60,12 +119,12 @@ internal static class SpringDemo
         var original = double.IsNaN(window.Width) ? window.ClientSize.Width : window.Width;
         if (original <= 0)
         {
-            Diagnostics.Log("[SpringDemo] 主窗口宽度无效，放弃");
+            Diagnostics.Log("[SPRING] 主窗口宽度无效");
             return;
         }
 
         var shortest = Math.Max(200, Math.Round(original * 0.35));
-        Diagnostics.Log($"[SpringDemo] 关闭弹簧 宽度={original:F0} 最窄={shortest:F0}");
+        Diagnostics.Log($"[SPRING] 关闭 宽={original:F0} 最窄={shortest:F0}");
 
         try
         {
@@ -80,12 +139,12 @@ internal static class SpringDemo
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[SpringDemo] 异常：" + ex.Message);
+            Diagnostics.Log("[SPRING] 异常 " + ex.Message);
         }
         finally
         {
             await SetWidthAsync(window, original);
-            Diagnostics.Log("[SpringDemo] 结束");
+            Diagnostics.Log("[SPRING] 结束");
         }
     }
 

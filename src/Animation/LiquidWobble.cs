@@ -163,6 +163,32 @@ internal sealed class LiquidWobble
         _angleY /= len;
     }
 
+    /// <summary>
+    /// 演示用：只把「当前几何」压到指定尺寸并清零速度，目标尺寸保持不变。
+    /// 与 <see cref="Reset"/> 的区别在于不动目标值——Reset 会把目标一起改写，
+    /// 下一次 SetTarget 看到的就是一个超过吸附阈值的巨大差值，直接吸附回布局宽度，
+    /// 弹簧一步都走不出来（表现为「点了示例没有任何反应」）。
+    /// </summary>
+    public void SetCurrent(double width, double height)
+    {
+        _width = Math.Max(1.0, width);
+        _height = Math.Max(1.0, height);
+        _widthVelocity = 0;
+        _heightVelocity = 0;
+        _initialized = true;
+
+        var magnitude = Math.Abs(_targetWidth - _width) + Math.Abs(_targetHeight - _height);
+        _rippleAmplitude = Math.Min(5.0, magnitude * 0.18 * RippleAmount);
+        _glintAmplitude = Math.Min(1.0, magnitude / 90.0 * GlintAmount);
+        _ripplePhase = 0.0;
+        _glintPhase = 0.0;
+        _angleX = 1.0;
+        _angleY = 0.2;
+        var len = Math.Sqrt(_angleX * _angleX + _angleY * _angleY);
+        _angleX /= len;
+        _angleY /= len;
+    }
+
     /// <summary>推进一个时间步（半隐式欧拉，稳定）。</summary>
     public void Step(double deltaTime)
     {
@@ -175,10 +201,20 @@ internal sealed class LiquidWobble
         var k = omega * omega;
         var c = 2.0 * Damping * omega;
 
-        _widthVelocity += (k * (_targetWidth - _width) - c * _widthVelocity) * deltaTime;
-        _heightVelocity += (k * (_targetHeight - _height) - c * _heightVelocity) * deltaTime;
-        _width += _widthVelocity * deltaTime;
-        _height += _heightVelocity * deltaTime;
+        // 子步积分：定时器一拍可能有 16~60ms，而 2.5Hz 弹簧的角频率 ω≈15.7，
+        // 用 60ms 直接积分会让半隐式欧拉一步就把形变走完（示例只闪一帧），
+        // 表现成「点了示例没有任何反应」。按 ≤4ms 切子步后，回弹时长由弹簧本身决定。
+        const double maxStep = 1.0 / 240.0;
+        var remaining = deltaTime;
+        while (remaining > 0)
+        {
+            var h = Math.Min(maxStep, remaining);
+            remaining -= h;
+            _widthVelocity += (k * (_targetWidth - _width) - c * _widthVelocity) * h;
+            _heightVelocity += (k * (_targetHeight - _height) - c * _heightVelocity) * h;
+            _width += _widthVelocity * h;
+            _height += _heightVelocity * h;
+        }
 
         // 液面波：振幅指数衰减，相位匀速前进
         _rippleAmplitude *= Math.Exp(-deltaTime / 0.22);

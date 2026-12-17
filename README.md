@@ -1,10 +1,8 @@
 # ClassIsland.LiquidGlass
 
-为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面提供液态玻璃材质。
+**完美复刻 Apple 液态玻璃（Liquid Glass）**：为 [ClassIsland](https://github.com/ClassIsland/ClassIsland) 主界面换上一块会流动的玻璃——桌面壁纸原样透过，不模糊、不着色，只在边缘实时泛起折射与色散的彩虹光；主界面长度一变，玻璃就像液体一样弹簧拉伸、过冲回弹。**有折射、有弹簧**，与 iOS、macOS 上的液态玻璃一个质感。
 
-桌面背景原样透过玻璃层，仅在边缘发生折射与色散；
-
-主界面长度变化时，玻璃以弹簧形变跟随。
+文字随背景自动反色（雨天等彩色图标原样保留），材质随亮度自适应，五档预设加全参数自定义，逐行开关。
 
 渲染基于 DirectComposition：玻璃绘制在独立的分层窗口中，由 Desktop Duplication 抓取桌面纹理、GPU 着色后直接交由合成器提交，主界面线程只负责测量矩形与转发参数。
 
@@ -12,7 +10,7 @@
 
 ### 主界面
 
-![主界面](docs/screenshot.png)
+![主界面](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/screenshot.png)
 
 桌面内容不经模糊、不着色地透过玻璃，只有边缘约 12dp 的带状区域发生折射。
 
@@ -20,19 +18,19 @@
 
 ### 边缘细节
 
-![边缘折射与色散](docs/detail.png)
+![边缘折射与色散](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/detail.png)
 
 放大后的边缘：折射带内可见桌面内容被向内弯折，色散产生轻微的彩虹纹，边光沿轮廓高亮。
 
 ### 预设对比
 
-![Transparent 与 Surface 对比](docs/presets.png)
+![Transparent 与 Surface 对比](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/presets.png)
 
 上半为 Transparent（墙面光影原样透过），下半为 Surface（同一区域被磨平并整体提亮）。
 
 ### 文字颜色自适应
 
-![浅色与深色背景下的文字颜色](docs/adaptive-foreground.png)
+![浅色与深色背景下的文字颜色](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/adaptive-foreground.png)
 
 同一玻璃层置于两种背景之上：浅色背景下文字转为黑色，深色背景下转为白色。
 
@@ -40,7 +38,7 @@
 
 ### 材质随亮度自适应
 
-![Adaptive Full](docs/adaptive-full.png)
+![Adaptive Full](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/adaptive-full.png)
 
 Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使玻璃压暗、边缘变清晰、文字转白；
 
@@ -48,23 +46,11 @@ Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使
 
 ### 弹簧形变
 
-![弹簧形变](docs/wobble.gif)
+![弹簧形变](https://raw.githubusercontent.com/ExploreMaths/ClassIsland.LiquidGlass/main/docs/wobble.gif)
 
 行内新增组件时（布局宽度 647 → 723 DIP），玻璃先滞后，随后轻微过冲并回正。
 
 动图由渲染器逐帧输出，按 0.5 倍速播放。
-
-### 设置页
-
-![设置页](docs/settings.png)
-
-沿用 ClassIsland 官方排版：分组标题加卡片，每项为图标、标题、说明与右侧控件。
-
-### 自定义材质
-
-![自定义参数](docs/settings-custom.png)
-
-选择「自定义」预设后展开完整材质参数。
 
 ## 特性
 
@@ -73,15 +59,15 @@ Adaptive Full 预设下，材质本身也随背景亮度变化：深色桌面使
 - **色散**：七次采样，按象限加权，四角最强、沿坐标轴为零
 - **边光**：三种样式，对应上游 `HighlightStyle` 的方向光、环境光与纯色描边
 - **投影**：形状偏移后整层模糊，形成柔和外阴影
-- **弹簧形变**：二阶弹簧驱动玻璃宽度，组件出现或消失时平滑过渡并带过冲回弹
-- **文字颜色自适应**：按玻璃背后的平均亮度在黑、白两档间切换，带迟滞防抖
+- **弹簧形变**：二阶弹簧驱动玻璃宽度，组件出现或消失时平滑过渡并带过冲回弹；可在设置中开关，并有弹簧示例按钮预览
+- **文字颜色自适应**：按玻璃背后的平均亮度在黑、白两档间切换，带迟滞防抖；变色方式可选「立即」或「平滑」
 - **遮罩内文字独立取色**：波纹与提醒的斜切遮罩展开时，遮罩上的文字使用主题色对比色，其外的行仍按背景亮度自适应
 - **逐行开关**：主界面行设置里新增「液态玻璃」开关，只有显示与不显示两态，与任何透明度设置无关；关闭的行不产生玻璃，开启的行一律显示玻璃（含背景不透明度为 0 的行）
 - **五档预设**：Transparent、Surface、Adaptive、Adaptive Full、自定义
 
 ## 安装
 
-1. 从 Release 下载 `ClassIsland.LiquidGlass-2.1.19.cipx`
+1. 从 [Release](https://github.com/ExploreMaths/ClassIsland.LiquidGlass/releases/latest) 下载最新的 `ClassIsland.LiquidGlass-x.y.z.w.cipx`
 2. 解压到便携包的 `data/Plugins/classisland.liquidglass/`，或在 ClassIsland 中通过「插件 → 从本地文件安装」导入
 3. 插件加载后自动接管主界面背景，无需启用主题包
 
@@ -121,9 +107,12 @@ data/
 - `Preset`（默认 `adaptive`）：材质预设，
 - 可选 `transparent`、`surface`、`adaptive`、`adaptivefull`、`custom`
 - `ForceTransparentBackground`（默认 `true`）：将主界面行背景置为透明
+- `WobbleEnabled`（默认 `true`）：是否启用弹簧形变；关闭后玻璃宽度即时贴合布局，不再形变回弹
 - `WobbleStrength`（默认 1）：弹簧形变幅度
 - `WobbleFrequency`（默认 2.5）：弹簧刚度，单位 Hz
 - `WobbleDamping`（默认 0.6）：阻尼比，0.4 至 0.6 时保留一次可见余摆
+- `AdaptiveTextTransition`（默认 `instant`）：文本变色方式，`instant` 当拍切换、`smooth` 随 0.3 秒平滑亮度过渡；Adaptive 及以上预设生效
+- `AdaptiveBackgroundTransition`（默认 `smooth`）：背景（材质）变色方式，取值同上；仅 Adaptive Full 生效
 
 ### 材质
 
@@ -148,7 +137,7 @@ data/
 
 ### 亮度采样
 
-在玻璃区域降采样为 5×5，按 `0.2126R + 0.7152G + 0.0722B` 求平均亮度。
+在玻璃区域内降采样，按 `0.2126R + 0.7152G + 0.0722B` 求平均亮度。
 
 亮度先以 0.3 秒时间常数平滑，随后只取两档：
 
@@ -188,12 +177,6 @@ Adaptive Full 将材质一并交由亮度决定，与上游 Adaptive luminance g
 三项参数合成为单个颜色矩阵，平移量按 Skia 的 0 至 1 归一化分量取值，即 `t = 0.5 − 0.5·contrast + brightness`。
 
 取值量化到 0.01 后才重新提交，静止时不产生额外开销。
-
-拖动外部窗口时 Windows 会把光标并进桌面画面，桌面复制抓到的帧里因此带着光标。
-
-本插件在采样背景时绕开光标周围 48 像素的小块，用紧邻画面替代；玻璃已模糊，看不出替换痕迹。
-
-背景仍逐帧刷新，拖动中的窗口照常出现在玻璃里。
 
 E2E 会跑一次模糊自检：离屏渲染一张方波图，量出边缘 10%→90% 的宽度与剖面的二阶差分。
 
@@ -248,6 +231,9 @@ sigma 到 40px 时每 16px 才取一次样，高反差边缘会出现梳状条�
 
 反馈问题时附上该文件即可。
 
+也可以在设置页点「上传日志」：选择日期范围（默认今天，最多 3 天，可勾选同步上传 ClassIsland 宿主日志），
+上传到云端后得到一个短链接，复制链接发给我即可，不用手动拷文件。
+
 ## 构建
 
 需要 ClassIsland 源码（含 `ClassIsland.PluginSdk`）。
@@ -291,4 +277,4 @@ SDK 位于其他位置时，使用 `-p:ClassIslandSdkPath=<路径>` 指向 `Clas
 
 ## 许可
 
-Apache License 2.0，见 [LICENSE](LICENSE)。
+Apache License 2.0，见 [LICENSE](https://github.com/ExploreMaths/ClassIsland.LiquidGlass/blob/main/LICENSE)。

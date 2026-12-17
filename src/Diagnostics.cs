@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Reflection;
@@ -30,6 +31,49 @@ internal static class Diagnostics
         }
     }
 
+    /// <summary>日志目录；设置页的「传到手机」从这里取文件打包。</summary>
+    public static string? LogDirectory
+    {
+        get
+        {
+            Resolve();
+            return _path == null ? null : Path.GetDirectoryName(_path);
+        }
+    }
+
+    /// <summary>已有的日志日期，按新到旧排列。文件名形如 liquidglass-diag-20261214.log。</summary>
+    public static IReadOnlyList<DateOnly> AvailableDays()
+    {
+        var days = new List<DateOnly>();
+        try
+        {
+            var dir = LogDirectory;
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+            {
+                return days;
+            }
+
+            foreach (var file in Directory.GetFiles(dir, "liquidglass-diag-*.log"))
+            {
+                var name = Path.GetFileNameWithoutExtension(file);
+                var stamp = name.StartsWith("liquidglass-diag-", StringComparison.Ordinal)
+                    ? name["liquidglass-diag-".Length..]
+                    : "";
+                if (DateOnly.TryParseExact(stamp, "yyyyMMdd", CultureInfo.InvariantCulture,
+                        DateTimeStyles.None, out var day))
+                {
+                    days.Add(day);
+                }
+            }
+        }
+        catch
+        {
+            // 读不到就当作没有日志。
+        }
+
+        return days.Distinct().OrderByDescending(d => d).ToList();
+    }
+
     public static void Log(string message)
     {
         if (!_enabled)
@@ -48,7 +92,9 @@ internal static class Diagnostics
             lock (Gate)
             {
                 // 当天只写一个文件，不按体积切分：排查时需要的时间顺序不能被打断。
-                File.AppendAllText(_path!, $"[{DateTime.Now:HH:mm:ss.fff}] {message}{Environment.NewLine}");
+                // 行首必须是「这条日志是什么」的标签，时间戳后置：
+                // 排查时按标签扫一眼即可找到线索，需要对齐时刻再看行尾。
+                File.AppendAllText(_path!, $"{message} | {DateTime.Now:HH:mm:ss.fff}{Environment.NewLine}");
             }
         }
         catch
@@ -62,14 +108,14 @@ internal static class Diagnostics
         try
         {
             var version = Assembly.GetExecutingAssembly().GetName().Version?.ToString() ?? "?";
-            Log($"插件已启动，版本 {version}");
-            Log($"操作系统：{Environment.OSVersion}，64 位系统={(Environment.Is64BitOperatingSystem ? "是" : "否")}，64 位进程={(Environment.Is64BitProcess ? "是" : "否")}");
-            Log($"运行时：{Environment.Version}，核心数 {Environment.ProcessorCount}");
-            Log($"日志位置：{LogPath}");
+            Log($"[INIT] 版本 {version}");
+            Log($"[INIT] 系统 {Environment.OSVersion} x64={(Environment.Is64BitOperatingSystem)} 进程x64={(Environment.Is64BitProcess)}");
+            Log($"[INIT] 运行时 {Environment.Version} 核心={Environment.ProcessorCount}");
+            Log($"[INIT] 日志 {LogPath}");
         }
         catch (Exception ex)
         {
-            Log("LogEnvironment failed: " + ex.Message);
+            Log("[ERR] 环境信息 " + ex.Message);
         }
     }
 

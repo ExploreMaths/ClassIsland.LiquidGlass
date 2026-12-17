@@ -80,6 +80,8 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>窗口重排事件：z 序变化时投递。</summary>
     private const uint EVENT_OBJECT_REORDER = 0x8004;
+    private const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+    private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
 
     /// <summary>事件在本线程消息队列中投递，不注入目标进程。</summary>
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
@@ -187,6 +189,11 @@ internal sealed class BackdropWindow : IDisposable
     }
     [DllImport("kernel32.dll")] private static extern uint GetCurrentProcessId();
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hwnd, int index);
+    // window band：UIAccess 置顶插件把宿主抬进 ZBID_UIACCESS 等更高层级带，
+    // 普通 TOPMOST 位压不过那些带（Win11 搜索、任务视图等都在更高带）。
+    // 玻璃必须跟随宿主所在带，否则文本上去了、玻璃还留在下面。
+    [DllImport("user32.dll")] private static extern bool GetWindowBand(IntPtr hwnd, out uint band);
+    [DllImport("user32.dll")] private static extern bool SetWindowBand(IntPtr hwnd, IntPtr hwndInsertAfter, uint band);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -312,6 +319,8 @@ internal sealed class BackdropWindow : IDisposable
     private int _statDirty;
     private int _statDraw;
     private int _statPresent;
+    private int _redrawFromOwned;
+    private int _springStat;
     // 指针移动产生的「无像素变化」帧：正常应全部跳过，若该计数与鼠标事件频率同阶，
     // 说明跳帧逻辑未生效，玻璃仍在按鼠标事件频率重新提交。
     private int _pointerOnlySkips;
@@ -322,6 +331,7 @@ internal sealed class BackdropWindow : IDisposable
     // 冻结是为使系统截图能同时包含「玻璃与岛屿自身文字」；
     // 若不冻结，解除排除的瞬间 DD 会将岛屿抓入玻璃，产生重影。
     private readonly double _holdSeconds = ParseHoldSeconds();
+    private readonly string _holdFlagPath = Environment.GetEnvironmentVariable("LG_DCOMP_HOLD_FLAG") ?? "";
     private volatile bool _hold;
     // 截图保持的另一种形态：解除排除后仅冻结背景纹理，几何与文字照常合成。
     // 如此长录像中岛屿宽度变化与文字均可实时跟随，不会出现冻结的玻璃宽于或窄于岛屿。
@@ -360,12 +370,11 @@ internal sealed class BackdropWindow : IDisposable
 
         if (_belowLogged++ == 0)
         {
-            Diagnostics.Log($"[DComp] 宿主窗口句柄={below}");
+            Diagnostics.Log($"[INIT] 宿主 hwnd={below}");
         }
         // 重排监听必须由带消息循环的线程安装：钩子事件投递到安装线程的消息队列，
         // 帧循环每轮都会 PeekMessage 抽空队列，回调因此能被及时派发。
         // 只做可行性探测，不修改 DWM 任何状态：注入所需的权限是否拿得到，日志里留证据。
-        DwmProbe.LogInjectionFeasibility();
 
         _thread = new Thread(Loop) { IsBackground = true, Name = "LG-DComp" };
         _thread.Start();
@@ -396,7 +405,7 @@ internal sealed class BackdropWindow : IDisposable
             var context = capture.Context;
             factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
 
-            Diagnostics.Log("[DComp] 步骤：注册窗口类");
+            Diagnostics.Log("[INIT] 步骤：注册窗口类");
             var wndProc = new WndProcDelegate((h, m, w, l) =>
             {
                 // 玻璃窗口只负责显示。命中测试一律视为透明，鼠标事件交给下层窗口；
@@ -418,7 +427,7 @@ internal sealed class BackdropWindow : IDisposable
             };
             RegisterClassEx(ref wc);
 
-            Diagnostics.Log("[DComp] 步骤：CreateWindowEx");
+            Diagnostics.Log("[INIT] 步骤：CreateWindowEx");
             // 置顶状态直接取宿主的当前值：若先按 TOPMOST 创建、之后再清掉该位，
             // 系统会把窗口重新插入所在层级的最前面，玻璃会在那段时间压住岛屿文字。
             var hostTopmost = (GetWindowLong(below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
@@ -438,24 +447,24 @@ internal sealed class BackdropWindow : IDisposable
             // 因此逐像素命中测试判定整窗透明，鼠标不再被本窗口截获。
             if (!SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA))
             {
-                Diagnostics.Log("[DComp] 分层属性设置失败，err=" + Marshal.GetLastWin32Error());
+                Diagnostics.Log("[ERR] 分层属性 err=" + Marshal.GetLastWin32Error());
             }
 
             if (Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") == "1")
             {
                 // 仅用于 CI 截图验证：不排除自身，玻璃才会出现在截图中。
                 // 代价为 DD 会抓取自身形成回授，静态画面下略微模糊，不可用于正式使用。
-                Diagnostics.Log("[DComp] 已关闭捕获排除（仅调试用）");
+                Diagnostics.Log("[CAP] 排除已关闭");
             }
             else
             {
                 if (!SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE))
                 {
-                    Diagnostics.Log("[DComp] 玻璃窗口自身未能排除出捕获，err=" + Marshal.GetLastWin32Error());
+                    Diagnostics.Log("[CAP] 自身排除失败 err=" + Marshal.GetLastWin32Error());
                 }
                 else
                 {
-                    Diagnostics.Log("[DComp] 玻璃窗口自身已排除出捕获");
+                    Diagnostics.Log("[CAP] 自身已排除");
                 }
                 // 宿主窗口同样必须排除：岛屿本身透明，仅绘制文字；若不排除，DD 会抓取
                 // 这些文字，玻璃再将其模糊一遍贴回自身，形成「重影文字」。
@@ -468,23 +477,23 @@ internal sealed class BackdropWindow : IDisposable
                     // 设备初始化阶段玻璃窗口尚未绑定，这里仅做宿主自身的排除；
                     // 按层级扫描全部窗口的排除由帧循环每 0.5 秒复核。
                     var count = ExcludeProcessWindowsFromCapture(hostRect, IntPtr.Zero);
-                    Diagnostics.Log($"[DComp] 已排除本进程 {count} 个可见窗口（含宿主 {below}）");
+                    Diagnostics.Log($"[CAP] 排除 n={count} 宿主={below}");
                 }
             }
 
-            Diagnostics.Log("[DComp] 步骤：DCompositionCreateDevice");
+            Diagnostics.Log("[INIT] 步骤：DCompositionCreateDevice");
             using (var dxgiDevice = device.QueryInterface<IDXGIDevice>())
             {
                 dcomp = DComp.DCompositionCreateDevice<IDCompositionDevice>(dxgiDevice);
             }
-            Diagnostics.Log("[DComp] 步骤：CreateTargetForHwnd");
+            Diagnostics.Log("[INIT] 步骤：CreateTargetForHwnd");
             dcomp.CreateTargetForHwnd(hwnd, true, out target);
-            Diagnostics.Log("[DComp] 步骤：CreateVisual");
+            Diagnostics.Log("[INIT] 步骤：CreateVisual");
             visual = dcomp.CreateVisual();
             target.SetRoot(visual);
             dcomp.Commit();
 
-            Diagnostics.Log("[DComp] 步骤：编译着色器");
+            Diagnostics.Log("[INIT] 步骤：编译着色器");
             var vs = CompileVs(device, BackdropShaders.Common, BackdropShaders.VertexEntry);
             var psDown = CompilePs(device, BackdropShaders.Common, BackdropShaders.DownEntry);
             var psBlur = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurEntry);
@@ -493,7 +502,7 @@ internal sealed class BackdropWindow : IDisposable
             var psShadow = CompilePs(device, BackdropShaders.Common, BackdropShaders.ShadowEntry);
             var psInner = CompilePs(device, BackdropShaders.Common, BackdropShaders.InnerEntry);
 
-            Diagnostics.Log("[DComp] 步骤：采样器");
+            Diagnostics.Log("[INIT] 步骤：采样器");
             var sampler = device.CreateSamplerState(new SamplerDescription
             {
                 Filter = Filter.MinMagMipLinear,
@@ -504,14 +513,14 @@ internal sealed class BackdropWindow : IDisposable
                 MaxLOD = float.MaxValue
             });
 
-            Diagnostics.Log("[DComp] 步骤：常量缓冲");
+            Diagnostics.Log("[INIT] 步骤：常量缓冲");
             // 常量缓冲必须为 Dynamic + Write：每帧以 Map(WriteDiscard) 更新，
             // Default 用途的缓冲不可 Map，否则直接返回 E_INVALIDARG。
             var cbuffer = device.CreateBuffer(new BufferDescription(
                 (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Dynamic,
                 CpuAccessFlags.Write, ResourceOptionFlags.None, 0));
 
-            Diagnostics.Log("[DComp] 步骤：光栅化状态");
+            Diagnostics.Log("[INIT] 步骤：光栅化状态");
             var raster = device.CreateRasterizerState(new RasterizerDescription
             {
                 CullMode = CullMode.None,
@@ -519,7 +528,7 @@ internal sealed class BackdropWindow : IDisposable
                 ScissorEnable = false
             });
 
-            Diagnostics.Log("[DComp] 步骤：ShowWindow");
+            Diagnostics.Log("[INIT] 步骤：ShowWindow");
             // 先插到宿主下方再显示：CreateWindowEx 出来的窗口位于所属层级最前，
             // 若先显示后插入，首帧会以最前层级被合成一次，表现为启动瞬间盖住文字。
             if (below != IntPtr.Zero)
@@ -588,7 +597,7 @@ internal sealed class BackdropWindow : IDisposable
     {
         if (_paramsLogged++ == 0)
         {
-            Diagnostics.Log($"[DComp] 参数 r={parameters.CornerRadius:F1} 折射高={parameters.RefractionHeight:F1} 折射量={parameters.RefractionAmount:F1} 模糊={parameters.BlurRadius:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.ChromaticAberration} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
+            Diagnostics.Log($"[DRAW] 参数 r={parameters.CornerRadius:F1} 折射高={parameters.RefractionHeight:F1} 折射量={parameters.RefractionAmount:F1} 模糊={parameters.BlurRadius:F1} 饱和={parameters.Saturation:F2} 亮度={parameters.Brightness:F2} 对比={parameters.Contrast:F2} surface={parameters.SurfaceOpacity:F2} 边光={parameters.HighlightOpacity:F2} 色散={parameters.ChromaticAberration} 深度={parameters.DepthEffect} surface不透明={parameters.SurfaceOpacity:F2}");
         }
 
         int version;
@@ -662,13 +671,13 @@ internal sealed class BackdropWindow : IDisposable
         catch (EntryPointNotFoundException)
         {
             _clockAlignOk = false;
-            Diagnostics.Log("[DComp] 本机缺少 DCompositionWaitForCompositorClock，退回睡眠配速");
+            Diagnostics.Log("[DRAW] 无合成时钟，睡眠配速");
             return false;
         }
         catch (DllNotFoundException)
         {
             _clockAlignOk = false;
-            Diagnostics.Log("[DComp] 找不到 dcomp.dll，退回睡眠配速");
+            Diagnostics.Log("[DRAW] 无 dcomp.dll，睡眠配速");
             return false;
         }
         catch
@@ -739,7 +748,10 @@ internal sealed class BackdropWindow : IDisposable
                 }
                 catch { }
             }
-            if (_holdSeconds > 0 && !_hold && _loopClock.Elapsed.TotalSeconds >= _holdSeconds)
+            // 触发方式二：标志文件。CI 需要把「解除捕获排除」和某个时刻（如波纹刚开始）对齐，
+            // 按进程启动计时永远抢不到——那一刻往往在启动后 1~2 秒。文件出现即进入保持。
+            var holdByFlag = _holdFlagPath.Length > 0 && File.Exists(_holdFlagPath);
+            if (!_hold && ((_holdSeconds > 0 && _loopClock.Elapsed.TotalSeconds >= _holdSeconds) || holdByFlag))
             {
                 _hold = true;
                 var frozen = false;
@@ -773,7 +785,7 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var released = ReleaseCaptureExclusion();
-                Diagnostics.Log($"[DComp] 截图保持：解除排除 {released} 个窗口并冻结画面（{_holdSeconds:F0}s）");
+                Diagnostics.Log($"[CAP] 保持：解除 n={released} 冻结 {_holdSeconds:F0}s");
 
                 // 解除排除后单独抓取一帧整屏：DD 取得的是合成后的桌面，
                 // 岛屿文字（另一窗口）与玻璃均出现在该帧中，即用户实际所见画面。
@@ -793,7 +805,7 @@ internal sealed class BackdropWindow : IDisposable
                     _screenTexHeight = (int)_frozenScreen.Description.Height;
                     _holdLive = true;
                     _dirty = true;
-                    Diagnostics.Log("[DComp] 截图保持（保持合成）：背景纹理已冻结，几何与文字继续实时合成");
+                    Diagnostics.Log("[CAP] 保持合成：背景冻结");
                 }
             }
 
@@ -819,6 +831,12 @@ internal sealed class BackdropWindow : IDisposable
             if (dirty)
             {
                 _statDirty++;
+                // 玻璃带宽度的变化只有到了帧循环这里才算数：
+                // 弹簧示例若没反应，这行能区分「因子没变」与「变了但没上屏」。
+                if (bands.Length > 0 && _springStat++ % 20 == 0)
+                {
+                    Diagnostics.Log($"[SPRING] 带宽={bands[0].Rect.Width} 脏={_statDirty}");
+                }
             }
 
             try
@@ -855,15 +873,65 @@ internal sealed class BackdropWindow : IDisposable
 
                     if (_swapChain == null || surf.Width != _swapWidth || surf.Height != _swapHeight)
                     {
-                        Diagnostics.Log($"[DComp] Resize 到 {surf.Width}×{surf.Height}（实际玻璃 {rect.Width}×{rect.Height}）");
+                        Diagnostics.Log($"[DRAW] resize {surf.Width}×{surf.Height} 玻璃 {rect.Width}×{rect.Height}");
                         Resize(surf);
                     }
                 }
 
                 // 置顶状态必须与宿主窗口一致：玻璃若单方面设为 TOPMOST，将持续浮于岛屿之上，
                 // 表现为「文字被自身模糊后的副本覆盖」。宿主是否置顶由 ClassIsland 决定。
+                // 每帧先同步再绘制：UIA 置顶多发生在两帧之间，不同步就会出现文本已升、玻璃未升。
                 SyncTopmost();
+
+                // 逐帧复核：玻璃自身、宿主或本进程任一窗口一旦丢了排除，立刻当场补上并丢弃本帧，
+                // 不等 EnsureCaptureExclusion 的周期扫描（丢失到补上之间抓到的那一帧就是「玻璃截到自己」）。
+                // GetWindowDisplayAffinity 只是一次 API 调用，逐帧做代价可忽略。
+                if (!_hold)
+                {
+                    var lost = false;
+                    if (_hwnd != IntPtr.Zero && !IsExcluded(_hwnd))
+                    {
+                        SetWindowDisplayAffinity(_hwnd, WDA_EXCLUDEFROMCAPTURE);
+                        lost = true;
+                    }
+
+                    if (_below != IntPtr.Zero && !IsExcluded(_below))
+                    {
+                        SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
+                        lost = true;
+                    }
+
+                    if (lost)
+                    {
+                        _exclusionReady = IsExcluded(_hwnd) && (_below == IntPtr.Zero || IsExcluded(_below));
+                        if (_excludeRelogged++ < 8)
+                        {
+                            Diagnostics.Log("[CAP] 排除丢失，当场补并丢帧");
+                        }
+
+                        // 保留上一帧：排除丢失只补排除并跳过本轮，玻璃不清空，避免凭空消失。
+                        continue;
+                    }
+                }
+
                 _exclusionReady |= EnsureCaptureExclusion();
+
+                if (!_exclusionReady)
+                {
+                    // 排除未就绪时同样保留上一帧（不抓不画），而非清空提交——玻璃应保持上一帧画面。
+                    Thread.Sleep(4);
+                    continue;
+                }
+
+                // 本进程其它窗口（提醒、遮罩、文字窗、下拉框 Popup 等）在周期扫描里被补排除时，手上这一帧
+                // 可能刚抓到它：丢弃随后两帧，等桌面复制给出补排除之后的画面再出图。
+                // 丢帧 = 这一轮不抓不画、直接跳过，交换链保留上一帧画面；绝不能清空提交，
+                // 否则下拉框展开这类补排除会让玻璃凭空消失一两帧（闪），而正确行为只是画面停顿一下。
+                if (_dropAfterReapply > 0)
+                {
+                    _dropAfterReapply--;
+                    continue;
+                }
 
                 // 捕获排除生效前抓到的第一帧里仍带着玻璃自身（DWM 尚未重新合成），
                 // 直接采样会把玻璃自己的边缘折射进玻璃，表现为启动瞬间的自折射。
@@ -882,6 +950,16 @@ internal sealed class BackdropWindow : IDisposable
                     _winH = _swapHeight;
                     SetWindowPos(_hwnd, _below, rect.X, rect.Y, _swapWidth, _swapHeight,
                         SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+
+                // 三角诊断（LG_TRI_REC）：与正常绘制交替，临时解除玻璃与宿主的捕获排除，
+                // 让桌面复制拍到「真实屏幕」（含玻璃、文本、移动方块），抓完立即恢复。
+                // 抓到的帧只写盘、绝不用于 Draw，因此不会形成自捕获反馈。
+                // 本轮跳过重画，玻璃保留上一帧；下一轮正常抓排除帧继续绘制。
+                if (_triDir != null && _exclusionReady && (_triTick++ & 1) == 1)
+                {
+                    CaptureTriFrame();
+                    continue;
                 }
 
                 // 节拍锚定：先等合成拍，再抓帧、绘制、提交。
@@ -925,6 +1003,7 @@ internal sealed class BackdropWindow : IDisposable
                         try
                         {
                             BindScreenTexture(tex);
+                            CopyScreenToOwned(tex);
                             if (Environment.GetEnvironmentVariable("LG_DCOMP_DUMP") == "2" && _rawDumped < 1)
                             {
                                 DumpRawScreen(tex);
@@ -954,7 +1033,7 @@ internal sealed class BackdropWindow : IDisposable
                     && (DateTime.UtcNow - _startedUtc).TotalSeconds >= _testRebuildAt)
                 {
                     _testRebuilt = true;
-                    Diagnostics.Log("[DComp] 测试：强制重建桌面复制");
+                    Diagnostics.Log("[CAP] 测试：重建抓屏");
                     _capture.Rebuild();
                 }
 
@@ -963,7 +1042,7 @@ internal sealed class BackdropWindow : IDisposable
                 // 导致每轮循环（空闲时 100 次/秒以上）均向磁盘追加一行日志，渲染线程被占满。
                 if (_loopErrors > 0 && _loopErrors < 3)
                 {
-                    Diagnostics.Log($"[DComp] 本轮 gotFrame={gotFrame} dirty={dirty}");
+                    Diagnostics.Log($"[DRAW] got={gotFrame} dirty={dirty}");
                 }
                 // 几何或参数一旦变化即重画上屏，不再等待 16ms：宽度变化时玻璃必须与布局同帧，
                 // 此前的节流会使玻璃最多滞后一帧（表现为「玻璃比岛屿宽出一截」）。
@@ -979,6 +1058,7 @@ internal sealed class BackdropWindow : IDisposable
                         try
                         {
                             BindScreenTexture(retryTex);
+                            CopyScreenToOwned(retryTex);
                             Draw(rect, bands, p);
                             _statDraw++;
                             gotFrame = true;
@@ -995,6 +1075,24 @@ internal sealed class BackdropWindow : IDisposable
                             retryTex.Dispose();
                         }
                     }
+                    else if (CompositeSource != null)
+                    {
+                        // 桌面完全没有新帧（弹簧示例期间桌面静止时最常见）：
+                        // 用私有副本重画。副本的内容不受 ReleaseFrame 影响，
+                        // 玻璃形变因此不依赖桌面是否有人动过。
+                        Draw(rect, bands, p);
+                        _statDraw++;
+                        gotFrame = true;
+                        _redrawFromOwned++;
+                        // 玻璃带移动/变宽后，同一背景在新区域的亮度可能不同（倒计时结束布局切换时
+                        // 桌面往往没有新帧，只能走副本重画）。不采样就要等下一次桌面更新才反色。
+                        var lumOwned = Environment.TickCount64;
+                        if (_settingsAdaptive && lumOwned - _lastLumAt >= LumIntervalMs)
+                        {
+                            _lastLumAt = lumOwned;
+                            SampleLuminance(rect, bands, p);
+                        }
+                    }
                 }
 
                 // 未抓到帧就不提交：宁可让上一帧画面多留一拍，也不提交一张缺内容的帧。
@@ -1002,7 +1100,7 @@ internal sealed class BackdropWindow : IDisposable
                 {
                     // 上屏前确认层级：玻璃必须紧贴宿主下方，否则这一帧就会盖住文字。
                     ForceZOrder();
-                    if (_presentLogged++ < 1) Diagnostics.Log("[DComp] Present");
+                    if (_presentLogged++ < 1) Diagnostics.Log("[DRAW] present");
                     DumpBackBuffer(rect);
                     // 提交一律用 0 同步间隔：等待垂直同步会把这一帧推到下一个周期。
                     _swapChain!.Present(0, PresentFlags.None);
@@ -1013,6 +1111,7 @@ internal sealed class BackdropWindow : IDisposable
                     if (version > _presentedVersion) _presentedVersion = version;
                     Presented?.Invoke(version);
                     if (_record && _recordBgPending) TryRecordGlass(rect);
+                    DumpSpringFrames(rect, bands);
                     sincePresent.Restart();
 
                     // [LG-LAT] 桌面变化抵达至玻璃帧提交的实际耗时（不含 DWM 合成与扫描输出）。
@@ -1035,16 +1134,6 @@ internal sealed class BackdropWindow : IDisposable
                                         $"拍后相位 平均 {_phSum / _latCount:F2}ms 最大 {_phMax:F2}ms " +
                                         $"GPU 平均 {(_gpuCount == 0 ? 0 : _gpuSum / _gpuCount):F2}ms 最大 {_gpuMax:F2}ms " +
                                         $"坏样本={_gpuInvalid} 帧数={_latCount}");
-                        if (DwmProbe.TryReadStats(_hwnd, out var dwmInfo, out var dwmError))
-                        {
-                            Diagnostics.Log($"[DWM] 刷新率={dwmInfo.rateRefresh} 刷新周期={dwmInfo.qpcRefreshPeriod / 10000.0:F2}ms " +
-                                            $"已显示={dwmInfo.cFramesDisplayed} 丢弃={dwmInfo.cFramesDropped} 错过={dwmInfo.cFramesMissed} " +
-                                            $"滞后={dwmInfo.cFramesLate}");
-                        }
-                        else if (_dwmStatsFailLogged++ == 0)
-                        {
-                            Diagnostics.Log("[DWM] 读不到合成统计：" + dwmError);
-                        }
 
                         _phSum = 0;
                         _phMax = 0;
@@ -1063,13 +1152,14 @@ internal sealed class BackdropWindow : IDisposable
                     {
                         Diagnostics.Log($"[DRAW] 2s内 脏={_statDirty} 重画={_statDraw} 上屏={_statPresent} " +
                                         $"抓帧={_acquires} 指针帧跳过={_pointerOnlySkips} 带={bands.Length} " +
-                                        $"屏={(_screenSrv == null ? "无" : "有")}");
+                                        $"屏={(_screenSrv == null ? "无" : "有")} 副本重画={_redrawFromOwned}");
                     }
 
                     _statDirty = 0;
                     _statDraw = 0;
                     _statPresent = 0;
                     _pointerOnlySkips = 0;
+                    _redrawFromOwned = 0;
                 }
 
                 var hPre = probe ? HandleCount() : 0;
@@ -1100,7 +1190,7 @@ internal sealed class BackdropWindow : IDisposable
                 if (_loopErrors > 0)
                 {
                     _loopErrors = 0;
-                    Diagnostics.Log("[DComp] 帧循环已恢复");
+                    Diagnostics.Log("[DRAW] 帧循环恢复");
                 }
 
                 if (probe)
@@ -1116,10 +1206,10 @@ internal sealed class BackdropWindow : IDisposable
                 // 仅在前几次及之后每 500 次记录一行：异常可能每帧出现，不得占满磁盘。
                 if (_loopErrors <= 3 || _loopErrors % 500 == 0)
                 {
-                    Diagnostics.Log($"[DComp] 帧循环异常第 {_loopErrors} 次：" + ex.GetType().Name + " " + ex.Message);
+                    Diagnostics.Log($"[ERR] 帧循环 n={_loopErrors} " + ex.GetType().Name + " " + ex.Message);
                     if (_loopErrors <= 3)
                     {
-                        Diagnostics.Log("[DComp] 异常位置：" + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
+                        Diagnostics.Log("[ERR] 位置 " + ex.StackTrace?.Split('\n').FirstOrDefault()?.Trim());
                     }
                 }
 
@@ -1129,7 +1219,7 @@ internal sealed class BackdropWindow : IDisposable
                 if (_loopErrors % 60 == 0)
                 {
                     _capture.Rebuild();
-                    Diagnostics.Log($"[DComp] 连续异常 {_loopErrors} 次，已尝试重建桌面复制");
+                    Diagnostics.Log($"[ERR] 连续 {_loopErrors} 次，重建抓屏");
                 }
 
                 // 指数退避，封顶 1 秒：确属故障时不占用 CPU，恢复正常后立即继续。
@@ -1328,7 +1418,7 @@ internal sealed class BackdropWindow : IDisposable
                 using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
                 using var fs = File.Create(Path.Combine(dir, fileName));
                 data.SaveTo(fs);
-                Diagnostics.Log($"[DComp] 已导出 DD 原始帧：{fileName}");
+                Diagnostics.Log($"[REC] 导出 {fileName}");
             }
             finally
             {
@@ -1337,7 +1427,7 @@ internal sealed class BackdropWindow : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 原始帧导出失败：" + ex.Message);
+            Diagnostics.Log("[REC] 导出失败 " + ex.Message);
         }
     }
 
@@ -1356,8 +1446,7 @@ internal sealed class BackdropWindow : IDisposable
     private bool _recordBgPending;
     private int _recordPendingIndex;
 
-    private unsafe void DumpBackBuffer(Rectangle rect)
-    {
+    private unsafe void DumpBackBuffer(Rectangle rect)    {
         var dumpMode = Environment.GetEnvironmentVariable("LG_DCOMP_DUMP");
         if (dumpMode is not ("1" or "2")) return;
         // 模式 2 多导出若干张（间隔 2s），用于捕捉「玻璃压在彩色背景上」的时刻。
@@ -1431,7 +1520,7 @@ internal sealed class BackdropWindow : IDisposable
                 using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
                 using var fs = File.Create(file);
                 data.SaveTo(fs);
-                Diagnostics.Log($"[DComp] 已导出合成结果 {file}");
+                Diagnostics.Log($"[REC] 导出 {file}");
             }
             finally
             {
@@ -1443,8 +1532,103 @@ internal sealed class BackdropWindow : IDisposable
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 导出失败：" + ex.GetType().Name + " " + ex.Message);
+            Diagnostics.Log("[REC] 导出失败 " + ex.GetType().Name + " " + ex.Message);
             _dumped = 3;
+        }
+    }
+
+    // —— 弹簧示例的逐帧后台导出（仅 E2E）——
+    // 桌面复制抓不到 DComp 玻璃，普通录屏因此看不到弹簧；这里直接读交换链后缓冲，
+    // 得到的就是用户看到的那块玻璃。标志文件出现后开始导出，每秒约 30 帧，共 4 秒。
+    private int _springFrame;
+    private long _springFrameStart;
+    private ID3D11Texture2D? _springStaging;
+
+    private void DumpSpringFrames(Rectangle rect, GlassLayer[] bands)
+    {
+        var dir = Environment.GetEnvironmentVariable("LG_SPRING_FRAMES");
+        if (string.IsNullOrWhiteSpace(dir) || bands.Length == 0) return;
+        if (_springFrameStart == 0)
+        {
+            // 两种入口：目录里放 go 文件，或进程命令行带 --lg-spring-dump（E2E 录屏进程）。
+            if (!File.Exists(Path.Combine(dir, "go")) &&
+                !Environment.GetCommandLineArgs().Contains("--lg-spring-dump")) return;
+            _springFrameStart = Environment.TickCount64;
+            Diagnostics.Log("[SPRING] 后台逐帧导出开始");
+        }
+
+        if (Environment.TickCount64 - _springFrameStart > 4000 || _springFrame >= 120) return;
+
+        try
+        {
+            Directory.CreateDirectory(dir);
+            if (_springStaging == null || _springStaging.Description.Width != _swapWidth ||
+                _springStaging.Description.Height != _swapHeight)
+            {
+                _springStaging?.Dispose();
+                _springStaging = _device.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)Math.Max(1, _swapWidth),
+                    Height = (uint)Math.Max(1, _swapHeight),
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = Format.B8G8R8A8_UNorm,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Staging,
+                    CPUAccessFlags = CpuAccessFlags.Read,
+                    BindFlags = BindFlags.None,
+                });
+            }
+
+            using var backBuffer = _swapChain!.GetBuffer<ID3D11Texture2D>(0);
+            _context.CopyResource(_springStaging, backBuffer);
+            var mapped = _context.Map(_springStaging, 0, MapMode.Read);
+            try
+            {
+                // 保留 alpha 的 PNG：离线叠到壁纸上即为用户所见。
+                using var bmp = new SkiaSharp.SKBitmap(rect.Width, rect.Height,
+                    SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Premul);
+                unsafe
+                {
+                    var dst = (byte*)bmp.GetPixels().ToPointer();
+                    for (var y = 0; y < rect.Height; y++)
+                    {
+                        var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                        var row = dst + y * bmp.RowBytes;
+                        for (var x = 0; x < rect.Width; x++)
+                        {
+                            var a = src[x * 4 + 3];
+                            row[x * 4 + 0] = src[x * 4 + 0];
+                            row[x * 4 + 1] = src[x * 4 + 1];
+                            row[x * 4 + 2] = src[x * 4 + 2];
+                            row[x * 4 + 3] = a;
+                        }
+                    }
+                }
+
+                var file = Path.Combine(dir, $"f{_springFrame:000}.png");
+                using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Png, 100);
+                using var fs = File.Create(file);
+                data.SaveTo(fs);
+            }
+            finally
+            {
+                _context.Unmap(_springStaging, 0);
+            }
+
+            if (_springFrame % 10 == 0)
+            {
+                Diagnostics.Log($"[SPRING] 帧 {_springFrame} 带宽={bands[0].Rect.Width}");
+            }
+
+            _springFrame++;
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[SPRING] 帧导出失败 " + ex.Message);
+            _springFrameStart = 0;
+            Environment.SetEnvironmentVariable("LG_SPRING_FRAMES", null);
         }
     }
 
@@ -1457,7 +1641,9 @@ internal sealed class BackdropWindow : IDisposable
 
     private bool _settingsAdaptive;
     private long _lastLumAt;
-    private const int LumIntervalMs = 150;
+    // 亮度采样间隔直接决定文字反色的发现延迟：原来 150ms 意味着背景已经变了，
+    // 文字最坏要等一个采样周期才开始判断，再加上两连击确认，用户能明显感到「字比背景慢半拍」。
+    private const int LumIntervalMs = 70;
     private int _lumLogged;
 
     /// <summary>按固定节拍测量亮度（默认 150ms 一次），与是否抓取到新帧无关。</summary>
@@ -1478,6 +1664,11 @@ internal sealed class BackdropWindow : IDisposable
     private readonly double[] _lumHistory = new double[3];
     private int _lumHistoryIndex;
     private int _lumHistoryFilled;
+
+    // 采样失败的连续计数与上次记日志时刻：GPU 正忙等暂时性失败只跳过本次、保留上次亮度，
+    // 不再关闭自适应（否则亮度停在最后值，天气图标/文字卡在白色），日志按秒节流避免刷屏。
+    private int _lumFailStreak;
+    private long _lastLumFailLogAt;
 
     /// <summary>按区域将 DD 帧降采样至 5×5 后求平均亮度；区域越界或未绑定纹理时返回 -1。</summary>
     private unsafe double SampleRegionOnce(Rectangle region, BackdropStyle p)
@@ -1526,8 +1717,24 @@ internal sealed class BackdropWindow : IDisposable
         _context.PSSetShaderResource(0, _screenSrv);
         _context.Draw(3, 0);
 
+        // 只把 5×5 结果拷进 staging 就返回，读回放到下一次调用再取。
+        // 直接 Map 会等 GPU 完成整条队列，而亮度采样频率提高到 70ms 之后，这个同步点
+        // 恰好压在合成拍附近，把提交整体推后（实测平均拍后相位从 14ms 涨到 22ms）。
         _context.CopyResource(_lumStaging!, _lumTex);
-        var mapped = _context.Map(_lumStaging!, 0, MapMode.Read);
+        _lumPending = true;
+        return -1;
+    }
+
+    private bool _lumPending;
+
+    /// <summary>非阻塞地取出上一次采样结果；未就绪返回 -1。GPU 还没算完时不得阻塞等待。</summary>
+    private unsafe double DrainLuminance()
+    {
+        if (!_lumPending || _lumStaging == null) return -1;
+
+        var mapped = _context.Map(_lumStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait);
+        if (mapped.DataPointer == IntPtr.Zero) return -1;
+
         try
         {
             double sum = 0;
@@ -1542,11 +1749,13 @@ internal sealed class BackdropWindow : IDisposable
                     sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 }
             }
+
+            _lumPending = false;
             return sum / 25.0;
         }
         finally
         {
-            _context.Unmap(_lumStaging!, 0);
+            _context.Unmap(_lumStaging, 0);
         }
     }
 
@@ -1596,11 +1805,13 @@ internal sealed class BackdropWindow : IDisposable
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 40)
             {
                 // 采样区域必须落在窗口矩形之内：这条日志用于 CI 断言，防止坐标口径再次错位。
-                Diagnostics.Log($"[DComp] 采样区域=({sample.X},{sample.Y}) {sample.Width}×{sample.Height} " +
+                Diagnostics.Log($"[LUM] 区域=({sample.X},{sample.Y}) {sample.Width}×{sample.Height} " +
                                 $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height}");
             }
 
-            var raw = SampleRegionOnce(sample, p);
+            // 先用上一次已经算完的结果（不阻塞），再提交这一次的采样。
+            var raw = DrainLuminance();
+            SampleRegionOnce(sample, p);
             if (raw < 0) return;
 
             // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
@@ -1611,6 +1822,8 @@ internal sealed class BackdropWindow : IDisposable
             var lum = raw * (1.0 - surface) + surface;
 
             // 三点中位数：DD 帧偶发含自身计数或半帧，单点抖动不应改变文字颜色。
+            // 注意：不能为「紧跟画面」而直接输出原始采样——实测原始亮度会在阈值两侧高频跳动，
+            // 文本因此每帧黑白翻转。滤波必须保留；「紧跟」只能靠降低采样噪声/读回延迟实现。
             _lumHistory[_lumHistoryIndex] = lum;
             _lumHistoryIndex = (_lumHistoryIndex + 1) % _lumHistory.Length;
             if (_lumHistoryFilled < _lumHistory.Length) _lumHistoryFilled++;
@@ -1624,15 +1837,23 @@ internal sealed class BackdropWindow : IDisposable
 
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
             {
-                Diagnostics.Log($"[DComp] 亮度采样={lum:F3}（第 {_lumLogged} 次）");
+                Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
             }
             _lumLogged++;
+            _lumFailStreak = 0;
             Luminance?.Invoke(lum);
         }
         catch (Exception ex)
         {
-            _settingsAdaptive = false;
-            Diagnostics.Log("[DComp] 亮度采样失败，关闭自适应：" + ex.Message);
+            // GPU 正忙（WAS_STILL_DRAWING）等暂时性失败：跳过本次采样、保留上次亮度，下一拍再试。
+            // 绝不因此永久关闭自适应——那会让亮度停在最后值，天气图标/文字卡在白色。
+            _lumFailStreak++;
+            var now = Environment.TickCount64;
+            if (now - _lastLumFailLogAt >= 1000)
+            {
+                _lastLumFailLogAt = now;
+                Diagnostics.Log($"[LUM] 采样失败，保留上次亮度（连续 {_lumFailStreak} 次）{ex.Message}");
+            }
         }
     }
 
@@ -1773,17 +1994,17 @@ internal sealed class BackdropWindow : IDisposable
             if (!_hostLostLogged)
             {
                 _hostLostLogged = true;
-                Diagnostics.Log("[DComp] 宿主窗口已失效，停止 z 序纠正");
+                Diagnostics.Log("[CAP] 宿主失效，停止 z 序纠正");
             }
 
             return;
         }
 
-        // 只要求「宿主在玻璃之上」，不要求两者严格相邻。
-        // 旧判据是 GetWindow(GW_HWNDPREV) == _below，即必须紧邻；一旦有别的窗口插在中间
-        // （悬停提示、输入法候选、宿主自己在动画期间重排），判据即告失败，
-        // 2ms 看门狗于是每轮都重插一次，表现为鼠标一动玻璃就连续闪。
-        if (IsGlassBelowHost()) return;
+        // 玻璃必须紧贴宿主正下方（GetWindow(GW_HWNDPREV) == _below）。
+        // 允许中间夹窗口时，若那个窗口是普通置顶窗口，文本（更高）在其上、玻璃（更低）在其下，
+        // 用户看到的就是「文本浮在某窗口上、玻璃却没了」（Issue #3 第4条）。
+        // 紧贴插入可保证文本与玻璃始终共享同一段 z 序。重插后记录一次，避免抖动刷屏。
+        if (IsGlassDirectlyBelowHost()) return;
         // 重插本身会再触发一次重排事件，用该标记避免回调里互相递归。
         if (_fixingZOrder) return;
         _fixingZOrder = true;
@@ -1793,7 +2014,7 @@ internal sealed class BackdropWindow : IDisposable
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             if (_zOrderFixed++ < 5)
             {
-                Diagnostics.Log("[DComp] 玻璃窗口不在宿主下方，已重新插入");
+                Diagnostics.Log("[CAP] z 序纠正：重新插入");
             }
         }
         finally
@@ -1802,18 +2023,10 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>沿 z 序向上回溯，判断宿主是否确实位于玻璃之上（中间允许夹着别的窗口）。</summary>
-    private bool IsGlassBelowHost()
+    /// <summary>玻璃是否紧贴宿主正下方（中间不允许夹任何窗口）。</summary>
+    private bool IsGlassDirectlyBelowHost()
     {
-        var w = GetWindow(_hwnd, GW_HWNDPREV);
-        var guard = 0;
-        while (w != IntPtr.Zero && guard++ < 512)
-        {
-            if (w == _below) return true;
-            w = GetWindow(w, GW_HWNDPREV);
-        }
-
-        return false;
+        return GetWindow(_hwnd, GW_HWNDPREV) == _below;
     }
 
     /// <summary>
@@ -1827,7 +2040,7 @@ internal sealed class BackdropWindow : IDisposable
         var timer = CreateWaitableTimerExW(IntPtr.Zero, null, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
         if (timer == IntPtr.Zero)
         {
-            Diagnostics.Log("[DComp] 高精度定时器创建失败，z 序看门狗退化为帧内校验");
+            Diagnostics.Log("[CAP] 无高精度定时器，z 序退化为帧内校验");
             return;
         }
 
@@ -1858,7 +2071,7 @@ internal sealed class BackdropWindow : IDisposable
             Priority = ThreadPriority.AboveNormal
         };
         _zWatchdog.Start();
-        Diagnostics.Log("[DComp] z 序看门狗已启动（2ms）");
+        Diagnostics.Log("[CAP] z 序看门狗启动 2ms");
     }
 
     /// <summary>
@@ -1872,6 +2085,10 @@ internal sealed class BackdropWindow : IDisposable
         {
             try
             {
+                // 宿主被 UIA/其它程序置顶、移动或重排时，玻璃的 TOPMOST 位必须当拍跟上，
+                // 否则文本已经升到普通窗口之上、玻璃还压在下面（Issue #3 第4条）。
+                // 事件回调里立即同步并重插，不等帧循环（帧循环可能正停在抓帧/合成等待上）。
+                SyncTopmost();
                 ForceZOrder();
             }
             catch
@@ -1879,11 +2096,11 @@ internal sealed class BackdropWindow : IDisposable
                 // 回调内不得抛异常，否则会打断消息派发。
             }
         };
-        _reorderHook = SetWinEventHook(EVENT_OBJECT_REORDER, EVENT_OBJECT_REORDER, IntPtr.Zero,
+        _reorderHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_OBJECT_LOCATIONCHANGE, IntPtr.Zero,
             _reorderProc, 0, 0, WINEVENT_OUTOFCONTEXT);
         if (_reorderHook != IntPtr.Zero)
         {
-            Diagnostics.Log("[DComp] 已安装窗口重排监听");
+            Diagnostics.Log("[CAP] 窗口重排监听已装");
         }
     }
 
@@ -1906,6 +2123,7 @@ internal sealed class BackdropWindow : IDisposable
     private void SyncTopmost()
     {
         if (_below == IntPtr.Zero) return;
+        SyncWindowBand();
         var belowTopmost = (GetWindowLong(_below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         var mineTopmost = (GetWindowLong(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         if (belowTopmost == mineTopmost) return;
@@ -1917,7 +2135,102 @@ internal sealed class BackdropWindow : IDisposable
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         if (_topmostLogged++ < 2)
         {
-            Diagnostics.Log($"[DComp] 置顶同步：{(belowTopmost ? "置顶" : "普通")}（宿主 {_below}）");
+            Diagnostics.Log($"[CAP] 置顶同步 topmost={belowTopmost} 宿主={_below}");
+        }
+    }
+
+    private int _bandLogged;
+
+    private string? _triDir = Environment.GetEnvironmentVariable("LG_TRI_REC");
+    private int _triTick;
+    private int _triIndex;
+    private long _triLastAt;
+
+    /// <summary>抓一帧「含玻璃与文本的真实整屏」，顶部 400 行存 JPEG。</summary>
+    private unsafe void CaptureTriFrame()
+    {
+        try
+        {
+            var now = Environment.TickCount64;
+            if (now - _triLastAt < 30) return;
+            if (_triIndex >= 400) return;
+
+            SetWindowDisplayAffinity(_hwnd, WDA_NONE);
+            SetWindowDisplayAffinity(_below, WDA_NONE);
+            try
+            {
+                // 排除状态改变后，桌面复制要过一两帧才拍到玻璃；丢弃前两帧，存第三帧。
+                for (var i = 0; i < 3; i++)
+                {
+                    if (!_capture.TryAcquire(out var tex, out _, 12) || tex == null) return;
+                    try
+                    {
+                        if (i < 2) continue;
+                        var desc = tex.Description;
+                        using var staging = _device.CreateTexture2D(new Texture2DDescription
+                        {
+                            Width = desc.Width, Height = desc.Height, MipLevels = 1, ArraySize = 1,
+                            Format = desc.Format, SampleDescription = new SampleDescription(1, 0),
+                            Usage = ResourceUsage.Staging, CPUAccessFlags = CpuAccessFlags.Read,
+                            BindFlags = BindFlags.None, MiscFlags = ResourceOptionFlags.None
+                        });
+                        _context.CopyResource(staging, tex);
+                        var mapped = _context.Map(staging, 0, MapMode.Read);
+                        try
+                        {
+                            var rows = Math.Min((int)desc.Height, 400);
+                            using var bmp = new SkiaSharp.SKBitmap((int)desc.Width, rows,
+                                SkiaSharp.SKColorType.Bgra8888, SkiaSharp.SKAlphaType.Opaque);
+                            var dst = (byte*)bmp.GetPixels().ToPointer();
+                            for (var y = 0; y < rows; y++)
+                            {
+                                var src = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                                Buffer.MemoryCopy(src, dst + y * bmp.RowBytes, bmp.RowBytes, desc.Width * 4);
+                            }
+                            Directory.CreateDirectory(_triDir);
+                            using var image = SkiaSharp.SKImage.FromBitmap(bmp);
+                            using var data = image.Encode(SkiaSharp.SKEncodedImageFormat.Jpeg, 92);
+                            using var fs = File.Create(Path.Combine(_triDir, $"tri_{_triIndex:D4}.jpg"));
+                            data.SaveTo(fs);
+                            _triIndex++;
+                            _triLastAt = now;
+                        }
+                        finally { _context.Unmap(staging, 0); }
+                    }
+                    finally { _capture.Release(); tex.Dispose(); }
+                }
+            }
+            finally
+            {
+                SetWindowDisplayAffinity(_hwnd, WDA_EXCLUDEFROMCAPTURE);
+                SetWindowDisplayAffinity(_below, WDA_EXCLUDEFROMCAPTURE);
+            }
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[TRI] 抓帧失败：" + ex.Message);
+            _triDir = null;
+        }
+    }
+
+    /// <summary>让玻璃与宿主处于同一 window band（含 UIAccess 置顶插件抬入的高层带）。</summary>
+    private void SyncWindowBand()
+    {
+        if (!GetWindowBand(_below, out var hostBand) || !GetWindowBand(_hwnd, out var myBand))
+        {
+            return;
+        }
+        if (hostBand == myBand) return;
+        // 同进程同权限：UIAccess 置顶插件能把宿主抬进高带，本插件就能把玻璃抬进同一带。
+        // hwndInsertAfter 传宿主，玻璃随之插到宿主下方，保持「文本在前、玻璃在后」。
+        if (SetWindowBand(_hwnd, _below, hostBand))
+        {
+            SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            if (_bandLogged++ < 5)
+            {
+                Diagnostics.Log($"[CAP] band 同步 {myBand}→{hostBand}");
+            }
         }
     }
 
@@ -1961,7 +2274,9 @@ internal sealed class BackdropWindow : IDisposable
             : IntPtr.Zero;
         // 截图保持阶段已经主动解除排除，不能再重新加上去。
         if (_hold) return _exclusionReady;
-        if (Environment.TickCount64 - _lastExcludeCheck < 500) return _exclusionReady;
+        // 每 150ms 扫一次本进程窗口：新出现的窗口（提醒、遮罩、自建文字窗）在两次扫描之间
+        // 会被桌面复制抓到玻璃里，间隔越短空窗越小。
+        if (Environment.TickCount64 - _lastExcludeCheck < 150) return _exclusionReady;
         _lastExcludeCheck = Environment.TickCount64;
 
         // 仅识别启动时的单一窗口句柄并不充分：ClassIsland 更换布局或应用设置时会重建岛屿窗口，
@@ -1981,9 +2296,14 @@ internal sealed class BackdropWindow : IDisposable
             return true;
         }, IntPtr.Zero);
 
-        if (reapplied > 0 && _excludeRelogged++ < 5)
+        if (reapplied > 0)
         {
-            Diagnostics.Log($"[DComp] 重新应用捕获排除：{reapplied} 个窗口");
+            // 被补排除的窗口刚刚还在抓屏里，随后两帧一律丢弃。
+            _dropAfterReapply = 2;
+            if (_excludeRelogged++ < 8)
+            {
+                Diagnostics.Log($"[CAP] 重新排除 n={reapplied}");
+            }
         }
 
         // 只有宿主（岛窗口）的排除是硬要求：它没排除就一定自抓。
@@ -1992,17 +2312,19 @@ internal sealed class BackdropWindow : IDisposable
         {
             if (childFailed && _excludeRelogged++ < 8)
             {
-                Diagnostics.Log("[DComp] 部分子窗口未能排除出捕获（不影响玻璃本体）");
+                Diagnostics.Log("[CAP] 部分子窗口排除失败");
             }
             _excludeFailures = 0;
             return true;
         }
 
-        if (++_excludeFailures >= 3 && !_excludeReported)
+        _excludeFailures++;
+        // 不能因为几次排除失败就永久停掉整条路径：那会让玻璃冻结在最后一帧，
+        // 用户看到的是「玻璃还在、但长度和背景都不动了」。改为持续重试，
+        // 期间不出图（见帧循环里的清空提交），排除恢复后自动继续。
+        if (_excludeFailures % 120 == 0)
         {
-            _excludeReported = true;
-            Diagnostics.Log("[DComp] 捕获排除未生效（宿主或子窗口仍可被捕获），停用 DComp 路径以免自抓重影");
-            _stop = true;
+            Diagnostics.Log($"[CAP] 排除失败 n={_excludeFailures}，暂停出图");
         }
 
         return false;
@@ -2014,6 +2336,7 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     private long _lastExcludeCheck;
+    private int _dropAfterReapply;
     private int _excludeRelogged;
     private int _excludeFailures;
     private bool _excludeReported;
@@ -2060,7 +2383,6 @@ internal sealed class BackdropWindow : IDisposable
     private double _gpuMax;
     private int _gpuCount;
     private int _gpuInvalid;
-    private int _dwmStatsFailLogged;
     private double _latMax;
     private int _latCount;
     private int _presentCount;
@@ -2092,13 +2414,13 @@ internal sealed class BackdropWindow : IDisposable
 
         _swapChain = _factory.CreateSwapChainForComposition(_device, desc, null);
         if (_swapChain == null) throw new InvalidOperationException("CreateSwapChainForComposition 返回 null");
-        Diagnostics.Log("[DComp] 交换链已创建");
+        Diagnostics.Log("[INIT] 交换链已建");
         _swapChain2 = _swapChain.QueryInterface<IDXGISwapChain2>();
         _swapChain2.MaximumFrameLatency = 1;
         // 关键：该句柄必须缓存。GetFrameLatencyWaitableObject 每次调用均返回新句柄，
         // 此前置于帧循环内每轮获取，等同于每轮泄漏一个内核句柄（实测 1:1 增长，40 秒增长 3600 个）。
         _frameLatencyHandle = _swapChain2.FrameLatencyWaitableObject;
-        Diagnostics.Log("[DComp] 帧延迟=1 已设置");
+        Diagnostics.Log("[INIT] 帧延迟=1");
 
         using (var backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0))
         {
@@ -2110,7 +2432,7 @@ internal sealed class BackdropWindow : IDisposable
         CreateHalfTextures(rect);
         _visual.SetContent(_swapChain);
         _dcomp.Commit();
-        Diagnostics.Log("[DComp] 视觉已绑定并 Commit");
+        Diagnostics.Log("[INIT] 视觉已提交");
     }
 
     /// <summary>
@@ -2200,7 +2522,7 @@ internal sealed class BackdropWindow : IDisposable
         if (_srvLogged++ < 1)
         {
             var d = tex.Description;
-            Diagnostics.Log($"[DComp] 为 DD 纹理建 SRV：{d.Width}×{d.Height}（OutputRect={_capture.OutputRect}）");
+            Diagnostics.Log($"[CAP] SRV {d.Width}×{d.Height}（OutputRect={_capture.OutputRect}）");
         }
         _screenTexWidth = (int)tex.Description.Width;
         _screenTexHeight = (int)tex.Description.Height;
@@ -2208,6 +2530,60 @@ internal sealed class BackdropWindow : IDisposable
         _screenSrv = _device.CreateShaderResourceView(tex);
         _srvCreated++;
         _lastScreenTexture = ptr;
+    }
+
+    // —— 采样副本 ——
+    // DD 表面在 ReleaseFrame 之后归还给 DWM，内容随时会被改写；几何变化时的补画与
+    // 「桌面静止时用上一帧画面重画」都不能再引用它。这里每抓到一帧就整屏拷进私有纹理，
+    // 之后所有采样（直通 / 色控 / 模糊 / 合成 / 补画）都只读这张副本。
+    // 不扩边距：折射只能取到玻璃带自身覆盖的内容，带外由着色器夹到玻璃带边缘。
+    private ID3D11Texture2D? _ownedTex;
+    private ID3D11ShaderResourceView? _ownedSrv;
+    private int _ownedW;
+    private int _ownedH;
+
+    /// <summary>当前可用的桌面采样源：私有副本优先，创建失败时退回 DD 原纹理。</summary>
+    private ID3D11ShaderResourceView? CompositeSource => _ownedSrv ?? _screenSrv;
+
+    /// <summary>把本帧桌面纹理整屏拷进私有副本。每帧都拷：DD 会复用同一张表面，不能按指针跳过。</summary>
+    private void CopyScreenToOwned(ID3D11Texture2D tex)
+    {
+        try
+        {
+            var d = tex.Description;
+            var w = (int)d.Width;
+            var h = (int)d.Height;
+            if (_ownedTex == null || _ownedW != w || _ownedH != h)
+            {
+                _ownedTex?.Dispose();
+                _ownedSrv?.Dispose();
+                _ownedTex = _device.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)w,
+                    Height = (uint)h,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = d.Format,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Default,
+                    BindFlags = BindFlags.ShaderResource,
+                });
+                _ownedSrv = _device.CreateShaderResourceView(_ownedTex);
+                _ownedW = w;
+                _ownedH = h;
+                Diagnostics.Log($"[DRAW] 采样副本 {w}×{h}");
+            }
+
+            _context.CopyResource(_ownedTex, tex);
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DRAW] 采样副本失败 " + ex.Message);
+            _ownedSrv?.Dispose();
+            _ownedSrv = null;
+            _ownedW = 0;
+            _ownedH = 0;
+        }
     }
 
     private unsafe void SetConstants(Rectangle rect, GlassLayer[] bands, BackdropStyle p, Vector2 blurDir,
@@ -2220,8 +2596,8 @@ internal sealed class BackdropWindow : IDisposable
         {
             BX = rect.Width,
             BY = rect.Height,
-            SX = _screenTexWidth > 0 ? _screenTexWidth : screen.Width,
-            SY = _screenTexHeight > 0 ? _screenTexHeight : screen.Height,
+            SX = _ownedW > 0 ? _ownedW : _screenTexWidth > 0 ? _screenTexWidth : screen.Width,
+            SY = _ownedH > 0 ? _ownedH : _screenTexHeight > 0 ? _screenTexHeight : screen.Height,
             OX = rect.X - screen.X,
             OY = rect.Y - screen.Y,
             // 窗口纹理（降采样、投影、内阴影）覆盖的整分辨率范围：半分辨率纹理由交换链尺寸折半而来。
@@ -2285,9 +2661,21 @@ internal sealed class BackdropWindow : IDisposable
         float BandO(int i) => i < bands.Length ? (float)Math.Clamp(bands[i].Opacity, 0, 1) : 1;
     }
 
+    /// <summary>清空交换链并提交，用于「当前不可出图」时把上一帧的玻璃擦掉。</summary>
+    private void PresentTransparent()
+    {
+        if (_swapChain == null || _backBufferRtv == null)
+        {
+            return;
+        }
+
+        _context.ClearRenderTargetView(_backBufferRtv, new Color4(0f, 0f, 0f, 0f));
+        _swapChain.Present(0, PresentFlags.None);
+    }
+
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
-        var screenSrv = _screenSrv;
+        var screenSrv = CompositeSource;
         if (_swapChain == null || _backBufferRtv == null || screenSrv == null) return;
         if (bands.Length == 0) return;
 
@@ -2354,16 +2742,9 @@ internal sealed class BackdropWindow : IDisposable
         var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texW;
         var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texH;
 
-        // 拖动外部窗口时画面里带着光标：给出光标位置与屏蔽半径，采样时绕开这一小块。
-        // 半径取 48 像素，覆盖 150% 缩放下最大号指针的整块精灵。
+        // 不再做光标遮蔽：AvoidPointer 的「绕开采样」会把鼠标周围物体外推成缺口（Issue #3 三角），
+        // 用户确认不需要排除鼠标——玻璃正常采样，光标副本随模糊自然淡化，ptrOn 恒为 0。
         float ptrX = 0, ptrY = 0, ptrR = 0, ptrOn = 0;
-        if (PointerInFrame() && Win32.GetCursorPos(out var cur) && _capture.OutputRect.Width > 0)
-        {
-            ptrX = (float)(cur.X - screen.X);
-            ptrY = (float)(cur.Y - screen.Y);
-            ptrR = 48f;
-            ptrOn = 1f;
-        }
 
         if (needColor || needBlur)
         {
@@ -2373,7 +2754,7 @@ internal sealed class BackdropWindow : IDisposable
             _context.RSSetViewport(new Viewport(0, 0, halfTexW, halfTexH));
             _context.PSSetShader(_psDown);
             _context.PSSetShaderResource(0, screenSrv);
-            if (dbg) Diagnostics.Log("[DComp] Draw：拷贝 + 色控");
+            if (dbg) Diagnostics.Log("[DRAW] 拷贝+色控");
             _context.Draw(3, 0);
 
             if (needBlur)
@@ -2442,7 +2823,7 @@ internal sealed class BackdropWindow : IDisposable
             }
 
             _shadowDirty = false;
-            if (dbg) Diagnostics.Log("[DComp] Draw：投影 + 内阴影遮罩");
+            if (dbg) Diagnostics.Log("[DRAW] 投影+内阴影");
         }
 
         // 6) 折射 + 表面 + 边光 + 内阴影 → 交换链
@@ -2453,10 +2834,10 @@ internal sealed class BackdropWindow : IDisposable
         _context.OMSetRenderTargets(_backBufferRtv);
         _context.RSSetViewport(new Viewport(0, 0, fullW, fullH));
         _context.PSSetShader(_psComposite);
-        _context.PSSetShaderResource(0, sharp || colorOnly ? screenSrv : _halfASrv);
+        _context.PSSetShaderResource(0, needBlur ? _halfASrv : screenSrv);
         _context.PSSetShaderResource(1, _shadowASrv);
         _context.PSSetShaderResource(2, _innerASrv);
-        if (dbg) Diagnostics.Log("[DComp] Draw：合成");
+        if (dbg) Diagnostics.Log("[DRAW] 合成");
         _context.Draw(3, 0);
 
         // 亮度采样不再挂载于 Draw：桌面静止时 DD 不产生新帧，Draw 不会被调用，
@@ -2655,16 +3036,18 @@ internal sealed class BackdropWindow : IDisposable
         _wake.Set();
         if (_zWatchdog != null && !_zWatchdog.Join(500))
         {
-            Diagnostics.Log("[DComp] z 序看门狗未在 500ms 内退出");
+            Diagnostics.Log("[ERR] z 序看门狗未退出");
         }
 
         if (!_thread.Join(1500))
         {
-            Diagnostics.Log("[DComp] 帧循环未在 1.5s 内退出");
+            Diagnostics.Log("[ERR] 帧循环未退出");
         }
 
         ReleaseSwapChain();
         _screenSrv?.Dispose();
+        _ownedSrv?.Dispose();
+        _ownedTex?.Dispose();
         _visual.Dispose();
         _target.Dispose();
         _dcomp.Dispose();

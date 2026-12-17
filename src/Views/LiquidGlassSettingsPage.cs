@@ -92,6 +92,30 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(edgeReflectionRow);
         panel.Children.Add(edgeChromaticRow);
 
+        // 变色过渡：只在对应自适应生效时出现。文本自适应属于 Adaptive 及以上，
+        // 背景自适应只有 Adaptive Full 打开，因此两行的显隐条件不同。
+        var textTransitionBox = Choice(
+            new[] { "instant", "smooth" },
+            new[] { "立即切换", "平滑过渡" },
+            v => _settings.AdaptiveTextTransition = v,
+            _settings.AdaptiveTextTransition);
+        var textTransitionRow = Row("文本变色",
+            "背景明暗变化时文本颜色的切换方式。立即切换为判定当拍换色；平滑过渡为随亮度渐变后再换色。仅在文本自适应生效时可用。",
+            "\uE929",
+            textTransitionBox);
+        panel.Children.Add(textTransitionRow);
+
+        var backgroundTransitionBox = Choice(
+            new[] { "instant", "smooth" },
+            new[] { "立即切换", "平滑过渡" },
+            v => _settings.AdaptiveBackgroundTransition = v,
+            _settings.AdaptiveBackgroundTransition);
+        var backgroundTransitionRow = Row("背景变色",
+            "玻璃明暗随背景变化的方式。立即切换为当拍映射；平滑过渡为随亮度渐变。仅在「Adaptive Full」预设下可用。",
+            "\uEA84",
+            backgroundTransitionBox);
+        panel.Children.Add(backgroundTransitionRow);
+
         var customSection = BuildCustomSection();
         panel.Children.Add(customSection);
 
@@ -128,6 +152,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;
             edgeChromaticRow.IsVisible = lens && _settings.EdgeRefraction;
+            textTransitionRow.IsVisible = _settings.ActiveAdaptiveForeground;
+            backgroundTransitionRow.IsVisible = _settings.ActiveAdaptiveBackground;
         }
 
         presetBox.SelectionChanged += (_, _) =>
@@ -173,9 +199,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
         panel.Children.Add(Row("诊断日志",
-            "记录窗口排除的校验结果、抓取失败原因与背景变化量。实时桌面显示异常时，请附上该文件以便定位。",
+            "记录窗口排除、抓取失败与背景变化。显示异常时请附上此文件。",
             "\uE74F",
             LogButton()));
+
+        panel.Children.Add(Row("把日志传到云端",
+            "选择日期范围上传，返回短链接，凭链接可在任意设备下载。上传后文件对持有链接者可见。",
+            "\uE898",
+            ShareLogButton()));
 
         // ── 渲染路径 ────────────────────────────────────────────
 
@@ -246,8 +277,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
             Content = panel
         };
-
-        RefreshDwmStatus();
 
         SyncPresetUi();
     }
@@ -412,11 +441,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var surface = LiquidGlassSurface.Current;
         if (surface is null)
         {
-            Diagnostics.Log("[SpringDemo] 没有挂载的玻璃控件，示例无法执行");
+            Diagnostics.Log("[SPRING] 无玻璃控件");
             return Task.CompletedTask;
         }
 
-        Diagnostics.Log("[SpringDemo] 设置页触发示例");
+        Diagnostics.Log("[SPRING] 设置页触发");
         surface.TriggerSpringPreview();
         return Task.CompletedTask;
     }
@@ -540,6 +569,303 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return button;
     }
 
+    /// <summary>「上传日志」按钮。</summary>
+    private Button ShareLogButton()
+    {
+        var button = new Button
+        {
+            Content = "上传日志",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        button.Click += (_, _) => ShowLogUpload(button);
+        return button;
+    }
+
+    /// <summary>
+    /// 上传弹窗：先选日期范围（最多三天）与是否带上宿主日志，再点上传；
+    /// 完成后内容换成「日志已上传」、链接与确定按钮。
+    /// </summary>
+    private void ShowLogUpload(Control anchor)
+    {
+        var days = ClassIsland.LiquidGlass.Diagnostics.AvailableDays().ToList();
+        if (days.Count == 0)
+        {
+            ShowTip(anchor, "还没有日志文件。使用一段时间后再上传。");
+            return;
+        }
+
+        var panel = new StackPanel { Spacing = 12, Margin = new Thickness(20) };
+
+        var fromBox = new ComboBox
+        {
+            Width = 140,
+            ItemsSource = days.Select(d => d.ToString("yyyy-MM-dd")).ToList(),
+            // 默认只传今天：最新一天。
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var toBox = new ComboBox
+        {
+            Width = 140,
+            ItemsSource = days.Select(d => d.ToString("yyyy-MM-dd")).ToList(),
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+
+        var hint = new TextBlock
+        {
+            Text = "",
+            FontSize = 13,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Brushes.Gray,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center
+        };
+
+        var rangePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        rangePanel.Children.Add(new TextBlock { Text = "从", VerticalAlignment = VerticalAlignment.Center });
+        rangePanel.Children.Add(fromBox);
+        rangePanel.Children.Add(new TextBlock { Text = "到", VerticalAlignment = VerticalAlignment.Center });
+        rangePanel.Children.Add(toBox);
+        panel.Children.Add(rangePanel);
+
+        var hostCheck = new CheckBox
+        {
+            Content = "同时上传 ClassIsland 日志",
+            // 默认带上：宿主日志里的异常栈往往才是问题现场，用户不必自己判断要不要勾。
+            IsChecked = true,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        panel.Children.Add(hostCheck);
+
+        // 上传路线：自动依次尝试各匿名通道，或固定某条；选择写入设置，下次打开保留上次。
+        var routeKeys = new[] { "auto", "filebin", "qu.ax", "gofile" };
+        var routeBox = new ComboBox
+        {
+            Width = 160,
+            ItemsSource = new[] { "自动（依次尝试）", "filebin.net", "qu.ax", "gofile.io" },
+            SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, _settings.LogShareRoute)),
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        routeBox.SelectionChanged += (_, _) =>
+        {
+            if (routeBox.SelectedIndex >= 0)
+            {
+                _settings.LogShareRoute = routeKeys[routeBox.SelectedIndex];
+            }
+        };
+        var routePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        routePanel.Children.Add(new TextBlock { Text = "上传路线", VerticalAlignment = VerticalAlignment.Center });
+        routePanel.Children.Add(routeBox);
+        panel.Children.Add(routePanel);
+
+        panel.Children.Add(hint);
+
+        // 与完成态「确定」同款：通栏、文字居中。
+        var upload = new Button
+        {
+            Content = "上传",
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center
+        };
+        panel.Children.Add(upload);
+
+        // 校验：日期顺序反过来时提示起始晚于结束并禁用上传；
+        // 天数按区间内「实际有日志的天数」计（13、16 两天即便隔着 14、15 也只算 2 天），
+        // 超过 3 天禁用上传，由用户自己缩小范围，不再自动改动其选择。
+        void Validate()
+        {
+            if (fromBox.SelectedIndex < 0 || toBox.SelectedIndex < 0)
+            {
+                return;
+            }
+
+            var from = days[fromBox.SelectedIndex];
+            var to = days[toBox.SelectedIndex];
+            if (from > to)
+            {
+                hint.Text = "起始日期不能晚于结束日期。";
+                upload.IsEnabled = false;
+                return;
+            }
+
+            var count = days.Count(d => d >= from && d <= to);
+            if (count > 3)
+            {
+                hint.Text = "最多上传 3 天的日志，请缩小日期范围。";
+                upload.IsEnabled = false;
+                return;
+            }
+
+            hint.Text = $"共 {count} 天。";
+            upload.IsEnabled = true;
+        }
+
+        fromBox.SelectionChanged += (_, _) => Validate();
+        toBox.SelectionChanged += (_, _) => Validate();
+        Validate();
+
+        var window = new Window
+        {
+            Title = "上传诊断日志",
+            Content = panel,
+            // 宽高都跟着内容走：完成态的短链接有多长，窗口就多宽。
+            // 不限制最大宽度，避免长链接把「复制」按钮挤出去。
+            SizeToContent = SizeToContent.WidthAndHeight,
+            MinWidth = 300,
+            CanResize = false,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+
+        upload.Click += async (_, _) =>
+        {
+            upload.IsEnabled = false;
+            upload.Content = "正在上传…";
+            // 上传期间保留「共 X 天」的范围提示，只在失败/完成时才改写。
+
+            var from = days[fromBox.SelectedIndex];
+            var to = days[toBox.SelectedIndex];
+            var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip(
+                from, to, hostCheck.IsChecked == true);
+            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip, _settings.LogShareRoute).ConfigureAwait(true);
+
+            if (!result.Ok || string.IsNullOrEmpty(result.Url))
+            {
+                Diagnostics.Log("[LOG] 上传失败 " + result.Error);
+                hint.Text = "上传失败：" + result.Error;
+                upload.IsEnabled = true;
+                upload.Content = "上传";
+                return;
+            }
+
+            Diagnostics.Log("[LOG] 已上传 " + result.Url);
+
+            // 换成完成态：一句结果 + 大号链接 + 确定。
+            panel.Children.Clear();
+            panel.Children.Add(new TextBlock
+            {
+                Text = "日志已上传",
+                FontSize = 16,
+                FontWeight = FontWeight.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center
+            });
+            var urlText = new SelectableTextBlock
+            {
+                Text = result.Url,
+                // 等宽字体，短码里的 O/0、l/1 一眼可分。
+                FontFamily = new FontFamily("Cascadia Code, Consolas, Cascadia Mono, DejaVu Sans Mono, monospace"),
+                // 18px：短链接（26 字符）在 360 宽弹窗里正好一行，不折行。
+                FontSize = 18,
+                FontWeight = FontWeight.Bold,
+                TextWrapping = TextWrapping.NoWrap,
+                TextAlignment = TextAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var copy = new Button
+            {
+                // 正方形图标按钮：复制用 Copy 字形，已复制用对勾（1 秒后恢复），悬停有文字提示。
+                Content = GlyphIcon("\uE8C8"),
+                Width = 34,
+                Height = 34,
+                Padding = new Thickness(0),
+                HorizontalContentAlignment = HorizontalAlignment.Center,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolTip.SetTip(copy, "复制");
+            copy.Click += async (_, _) =>
+            {
+                var target = TopLevel.GetTopLevel(copy);
+                if (target?.Clipboard == null)
+                {
+                    return;
+                }
+
+                await target.Clipboard.SetTextAsync(result.Url);
+                copy.Content = GlyphIcon("\uE73E");
+                ToolTip.SetTip(copy, "已复制");
+
+                // 一秒后恢复复制图标。
+                await Task.Delay(1000);
+                copy.Content = GlyphIcon("\uE8C8");
+                ToolTip.SetTip(copy, "复制");
+            };
+
+            var urlRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            urlRow.Children.Add(urlText);
+            urlRow.Children.Add(copy);
+            panel.Children.Add(urlRow);
+
+            var done = new Button
+            {
+                Content = "确定",
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Center
+            };
+            done.Click += (_, _) => window.Close();
+            panel.Children.Add(done);
+        };
+
+        var owner = TopLevel.GetTopLevel(anchor) as Window;
+        if (owner != null)
+        {
+            _ = window.ShowDialog(owner);
+        }
+        else
+        {
+            window.Show();
+        }
+    }
+
+    /// <summary>Segoe Fluent Icons 字形图标（复制 E8C8、对勾 E73E 等）。</summary>
+    private static TextBlock GlyphIcon(string glyph) => new()
+    {
+        Text = glyph,
+        FontFamily = new FontFamily("Segoe Fluent Icons"),
+        FontSize = 15,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Center
+    };
+
+    /// <summary>没有对话框可用时的兜底提示。</summary>
+    private static void ShowTip(Control anchor, string message)
+    {
+        try
+        {
+            var window = TopLevel.GetTopLevel(anchor) as Window;
+            if (window == null) return;
+            var tip = new Window
+            {
+                Title = "提示",
+                Content = new TextBlock { Text = message, Margin = new Thickness(20), TextWrapping = TextWrapping.Wrap },
+                Width = 320,
+                SizeToContent = SizeToContent.Height
+            };
+            _ = tip.ShowDialog(window);
+        }
+        catch
+        {
+            // 提示失败不影响主流程。
+        }
+    }
+
     private static void OpenLog()
     {
         try
@@ -550,7 +876,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 return;
             }
 
-            Diagnostics.Log("已从设置页打开日志");
+            Diagnostics.Log("[LOG] 打开日志目录");
 
             if (!File.Exists(path))
             {
@@ -575,7 +901,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("打开日志失败：" + ex.Message);
+            Diagnostics.Log("[LOG] 打开失败 " + ex.Message);
         }
     }
 

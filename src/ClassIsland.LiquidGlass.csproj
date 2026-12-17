@@ -10,7 +10,7 @@
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <RootNamespace>ClassIsland.LiquidGlass</RootNamespace>
     <AssemblyName>ClassIsland.LiquidGlass</AssemblyName>
-    <Version>2.1.15</Version>
+    <Version>2.1.47</Version>
     <Platforms>AnyCPU;x64</Platforms>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
@@ -43,6 +43,7 @@
   <ItemGroup>
     <!-- 设置页用 FluentAvalonia 的 SettingsExpander，和官方设置页保持同一种卡片。
          版本与 ClassIsland 2.x 一致（ClassIsland.Core 里就是 2.4.1）；运行时由宿主提供，不随插件分发。 -->
+    <PackageReference Include="QRCoder" Version="1.6.0" />
     <PackageReference Include="FluentAvaloniaUI" Version="2.4.1">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
@@ -51,21 +52,13 @@
 
   <ItemGroup>
     <None Update="manifest.yml"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
-    <None Update="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
+    <!-- 插件内说明：直接引用仓库根 README.md（唯一源，图片用 GitHub 绝对地址），链接进包，不维护第二份。 -->
+    <None Include="..\README.md" Link="README.md"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="icon.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="Licenses/**/*"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
   </ItemGroup>
 
   <ItemGroup>
   </ItemGroup>
-
-  <Target Name="CopyDocAssets" AfterTargets="Build">
-    <ItemGroup>
-      <DocFiles Include="$(MSBuildProjectDirectory)/Docs/**/*" />
-    </ItemGroup>
-    <Copy SourceFiles="@(DocFiles)"
-          DestinationFolder="$(OutDir)Docs/%(RecursiveDir)"
-          SkipUnchangedFiles="true" />
-  </Target>
 
 </Project>

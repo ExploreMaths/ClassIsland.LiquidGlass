@@ -103,10 +103,12 @@ internal static class BackdropShaders
             if (PointerOn < 0.5) return px;
             float r = max(PointerR, 1.0);
             float2 d = px - float2(PointerX, PointerY);
-            if (abs(d.x) > r || abs(d.y) > r) return px;
             float len = length(d);
-            if (len < 1e-3) return px + float2(r + 2.0, 0);
-            return float2(PointerX, PointerY) + d / len * (r + 2.0);
+            // 圆形判定：只覆盖光标头部，不再把 96×96 方框内的物体一并外推。
+            // 旧实现的方形判定 + 大半径会把经过的窗口边缘整片推成缺口（Issue #3 三角）。
+            if (len > r) return px;
+            if (len < 1e-3) return px + float2(r + 1.0, 0);
+            return float2(PointerX, PointerY) + d / len * (r + 1.0);
         }
 
         float4 BandOf(int i)
@@ -286,27 +288,19 @@ internal static class BackdropShaders
         }
 
         // 单次折射采样：坐标 = coord + d*(1+factor*intensity)*gradNormalized。
-        // 旧路径取的是「正好一条玻璃带」的裁剪图，位移采到图外就是透明（不做 clamp），
-        // 边缘因此存在一圈半透明过渡；此处需采用相同处理，否则边角会出现旧路径没有的彩色环。
+        // 采样范围只限这条玻璃带自身：上游的内容图就是这块玻璃覆盖的那片画面，
+        // 位移落到图外时取不到新内容，只能沿用图内边缘的像素（Clamp）。
+        // 因此只有碰到玻璃的画面才会被折射，玻璃外几十像素的东西不会被拽进来。
         float2 TapCoord(float2 coord, float2 gradNorm, float d, float factor, float intensity)
         {
             return coord + d * (1.0 + factor * intensity) * gradNorm;
         }
 
-        // 旧路径中每个 tap 均为「越界即透明」的图层，以 Plus 叠加：
-        // 越界的 tap 不贡献颜色，但只要仍有 tap 落在图内，整层 alpha 即为 1。
-        // 因此此处不可对颜色做归一化：边沿的暗色正对应缺失的那几份颜色。
-        float TapIn(float2 p, float2 lo, float2 hi)
-        {
-            return (p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y) ? 0.0 : 1.0;
-        }
-
-        float4 SampleTap(float2 coord, float2 gradNorm, float d, float factor, float intensity,
-                         float2 lo, float2 hi, float2 winSize)
+        float4 SampleTap(float2 coord, float2 gradNorm, float d, float factor,
+                         float intensity, float2 lo, float2 hi)
         {
             float2 p = TapCoord(coord, gradNorm, d, factor, intensity);
-            if (TapIn(p, lo, hi) < 0.5) return float4(0, 0, 0, 0);
-            return SampleSrc(p);
+            return SampleSrc(clamp(p, lo, hi));
         }
 
         // 折射（refraction.sksl 逐行移植）+ 表面 + 边光 + 内阴影
@@ -335,7 +329,6 @@ internal static class BackdropShaders
 
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
                 float3 col;
-                float coverage = 1.0;   // 折射采样落在裁剪图内的比例（旧路径里就是这一层的 alpha）
                 bool refracted = (-sd < RefractionHeight) && (RefractionAmount != 0.0);
                 if (!refracted)
                 {
@@ -361,51 +354,47 @@ internal static class BackdropShaders
                     }
                     float2 gradNorm = g / (length(g) + 1e-5);
 
-                    // 可采样范围 = 整张桌面截屏：背景纹理本身就是截屏内容，
-                    // 越界采样取到的是岛外的真实画面，边缘不会出现缺色的透明圈。
-                    float2 lo = 0.5;
-                    float2 hi = winSize - 0.5;
+                    // 可采样范围 = 这条玻璃带自身（像素坐标），夹到带内再取样：
+                    // 带外内容不参与折射，越界的 tap 取玻璃带边缘像素（与上游内容图的
+                    // Clamp 语义一致），alpha 恒为 1，不会出现透明缺口。
+                    float2 lo = b.xy + 0.5;
+                    float2 hi = b.xy + b.zw - 0.5;
                     float intensity = Chromatic > 0.5 ? (c.x * c.y) / (halfSize.x * halfSize.y) : 0.0;
 
-                    float anyIn = 0.0;
                     if (Chromatic > 0.5)
                     {
                         // 七次采样，每次把 d 乘上 (1 + factor*intensity)，只累加自己的通道。
                         // 权重与 refraction.sksl 一致：R 1/3.5*3+1/7、G 1/7+1/3.5*3、B 1/3*3。
                         float3 acc = 0;
                         float4 smp;
-                        smp = SampleTap(coord, gradNorm, d, 1.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 1.0, intensity), lo, hi));
-                        smp = SampleTap(coord, gradNorm, d, 2.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 2.0 / 3.0, intensity), lo, hi));
-                        smp = SampleTap(coord, gradNorm, d, 1.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 1.0 / 3.0, intensity), lo, hi));
-                        smp = SampleTap(coord, gradNorm, d, 0.0, intensity, lo, hi, winSize);
-                        acc.g += smp.g / 3.5; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, 0.0, intensity), lo, hi));
-                        smp = SampleTap(coord, gradNorm, d, -1.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -1.0 / 3.0, intensity), lo, hi));
-                        smp = SampleTap(coord, gradNorm, d, -2.0 / 3.0, intensity, lo, hi, winSize);
-                        acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -2.0 / 3.0, intensity), lo, hi));
-                        smp = SampleTap(coord, gradNorm, d, -1.0, intensity, lo, hi, winSize);
-                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0; anyIn = max(anyIn, TapIn(TapCoord(coord, gradNorm, d, -1.0, intensity), lo, hi));
-                        // 不做归一化：越界的 tap 即缺少一份颜色（旧路径边沿的暗色来源）。
+                        smp = SampleTap(coord, gradNorm, d, 1.0, intensity, lo, hi);
+                        acc.r += smp.r / 3.5;
+                        smp = SampleTap(coord, gradNorm, d, 2.0 / 3.0, intensity, lo, hi);
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 7.0;
+                        smp = SampleTap(coord, gradNorm, d, 1.0 / 3.0, intensity, lo, hi);
+                        acc.r += smp.r / 3.5; acc.g += smp.g / 3.5;
+                        smp = SampleTap(coord, gradNorm, d, 0.0, intensity, lo, hi);
+                        acc.g += smp.g / 3.5;
+                        smp = SampleTap(coord, gradNorm, d, -1.0 / 3.0, intensity, lo, hi);
+                        acc.g += smp.g / 3.5; acc.b += smp.b / 3.0;
+                        smp = SampleTap(coord, gradNorm, d, -2.0 / 3.0, intensity, lo, hi);
+                        acc.b += smp.b / 3.0;
+                        smp = SampleTap(coord, gradNorm, d, -1.0, intensity, lo, hi);
+                        acc.r += smp.r / 7.0; acc.b += smp.b / 3.0;
                         col = acc;
-                        coverage = anyIn;
                     }
                     else
                     {
                         float2 p = TapCoord(coord, gradNorm, d, 0.0, 0.0);
-                        coverage = TapIn(p, lo, hi);
-                        col = SampleSrc(p).rgb;
+                        col = SampleSrc(clamp(p, lo, hi)).rgb;
                     }
                 }
 
                 // 3. 表面（SurfaceOpacity）
                 col = lerp(col, 1.0.xxx, Opacity);
 
-                // 折射层自带 coverage（旧路径裁剪图外为透明），先按预乘形式读取内容
-                float3 contentPremul = col * (alpha * coverage);
-                float contentAlpha = alpha * coverage;
+                float3 contentPremul = col * alpha;
+                float contentAlpha = alpha;
 
                 // 4. 边光：带宽 = StrokeWidth，边缘按 StrokeBlur 软化；强度 pow(|dot(grad,45°)|,1)
                 float2 n45 = normalize(float2(0.7071, 0.7071));
@@ -464,8 +453,7 @@ internal static class BackdropShaders
         }
         """;
 
-    public const string VertexEntry = "VSMain";
-    public const string DownEntry = "PSDown";
+    public const string VertexEntry = "VSMain";    public const string DownEntry = "PSDown";
     public const string BlurEntry = "PSBlur";
     public const string BlurDenseEntry = "PSBlurDense";
     public const string ShadowEntry = "PSShadow";

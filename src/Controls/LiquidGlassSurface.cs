@@ -7,6 +7,7 @@ using System.Text;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
@@ -56,43 +57,41 @@ public sealed class LiquidGlassSurface : Control
     private bool geometryLoggedDemo;
 
     private DateTime _demoStart;
-    private readonly GlassStyle _style = new();
 
     /// <summary>弹簧示例的起始时刻；为 <see cref="DateTime.MinValue"/> 表示未在演示。</summary>
     private DateTime _springPreviewStart = DateTime.MinValue;
 
+    /// <summary>本次示例是否已经把宽度落到最短（只落一次）。</summary>
+    private bool _springPreviewCollapsed;
+
     /// <summary>
-    /// 触发一次「收窄后回弹」的弹簧示例。宿主窗口的宽度由宿主自己接管，插件写进去会立刻被夺回，
-    /// 因此示例只在玻璃几何上做形变：视觉上就是岛屿被压缩再弹回，与真实换行时一致。
+    /// 触发一次弹簧示例。示例不改任何弹簧参数，也不另造缓动：
+    /// 先把当前宽度直接落到最短（重置弹簧的当前值），再让常规弹簧把宽度拉回目标值，
+    /// 因此看到的形变完全来自真实弹簧（刚度、阻尼、强度都按设置页里的值）。
     /// </summary>
     public void TriggerSpringPreview()
     {
         _springPreviewStart = DateTime.UtcNow;
+        _springPreviewCollapsed = false;
+        // 仅 E2E：玻璃是 DComp 分层窗口，桌面复制与 GDI 录屏都拍不到它。
+        // 让后台把示例期间的后缓冲逐帧导出，才能直接看到玻璃有没有动。
+        var dumpDir = Environment.GetEnvironmentVariable("LG_SPRING_DUMP_DIR");
+        if (!string.IsNullOrWhiteSpace(dumpDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(dumpDir);
+                Environment.SetEnvironmentVariable("LG_SPRING_FRAMES", dumpDir);
+                File.Create(Path.Combine(dumpDir, "go")).Dispose();
+            }
+            catch
+            {
+                // 导出失败不影响示例本身
+            }
+        }
     }
 
-    /// <summary>示例进行中的宽度系数：先快速收窄到 55%，再按阻尼振荡弹回 100%。</summary>
-    private double SpringPreviewFactor(DateTime now)
-    {
-        if (_springPreviewStart == DateTime.MinValue)
-        {
-            return 1.0;
-        }
-
-        var t = (now - _springPreviewStart).TotalSeconds;
-        const double duration = 1.8;
-        if (t >= duration)
-        {
-            _springPreviewStart = DateTime.MinValue;
-            return 1.0;
-        }
-
-        // 前 0.25 秒收窄到 55%，之后按 2.2Hz 阻尼振荡回到 1.0。
-        var shrink = t < 0.25 ? t / 0.25 : 1.0;
-        var decay = Math.Exp(-4.0 * Math.Max(0.0, t - 0.25));
-        var osc = Math.Cos(2.0 * Math.PI * 2.2 * Math.Max(0.0, t - 0.25));
-        var k = 1.0 - 0.45 * shrink * (0.55 + 0.45 * decay * osc);
-        return Math.Clamp(k, 0.5, 1.05);
-    }
+    private readonly GlassStyle _style = new();
 
 
     private ItemsControl? _itemsControl;
@@ -147,6 +146,9 @@ public sealed class LiquidGlassSurface : Control
     // 主界面中有少量文本将颜色写为本地值（如「无作业日」与课表汇总），
     // 宿主切换前景色时不会一并更新，此处单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
+    // 行内 Run（「距上课还剩」「秒」「本节」「长」等带 l-instructive 说明样式的标签）的前景由样式类
+    // 独立设置、覆盖 TextBlock 前景，仅改 TextBlock.Foreground 管不到，需单独记录与反色（Issue #4 第1条）。
+    private readonly List<(WeakReference<Run> Target, IBrush? Original)> _patchedRuns = new();
     private DateTime _lastTextSync;
     // 上一次文本跟色所用档位。档位变化时立即重刷，不再等待 2 秒节流（实测文字变色明显滞后于画面）。
 
@@ -274,7 +276,7 @@ public sealed class LiquidGlassSurface : Control
             var top = TopLevel.GetTopLevel(this);
             if (top == null)
             {
-                Diagnostics.Log("文字导出：未取到窗口");
+                Diagnostics.Log("[TEXT] 导出失败：无窗口");
                 return;
             }
 
@@ -301,14 +303,14 @@ public sealed class LiquidGlassSurface : Control
                     var tr = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
                     where = $"({tr.X:F1},{tr.Y:F1}) {tr.Width:F1}×{tr.Height:F1}";
                 }
-                Diagnostics.Log($"文字 [{count}]「{tb.Text!.Trim()}」颜色={fg} {inherit} 透明度={tb.Opacity:0.00} 可用={(tb.IsEnabled ? "是" : "否")} 控件内={where} 父级={tb.Parent?.GetType().Name}");
+                Diagnostics.Log($"[TEXT] \"{tb.Text!.Trim()}\" 色={fg} 透明度={tb.Opacity:0.00} 启用={tb.IsEnabled}");
             }
 
-            Diagnostics.Log($"文字导出完成，共 {count} 条");
+            Diagnostics.Log($"[TEXT] 导出完成 n={count}");
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("文字导出失败：" + ex.Message);
+            Diagnostics.Log("[TEXT] 导出异常 " + ex.Message);
         }
     }
 
@@ -320,8 +322,6 @@ public sealed class LiquidGlassSurface : Control
             Current = null;
         }
         _backdrop?.Dispose();
-        _dwmWriter?.Dispose();
-        _dwmWriter = null;
         _backdrop = null;
         _backdropTried = false;
         _timer?.Stop();
@@ -357,7 +357,7 @@ public sealed class LiquidGlassSurface : Control
             if ((DateTime.UtcNow - _lastTickErrorLog).TotalSeconds > 5)
             {
                 _lastTickErrorLog = DateTime.UtcNow;
-                Diagnostics.Log($"OnTick 异常（已吞，防闪退）：{ex.GetType().Name} {ex.Message}");
+                Diagnostics.Log($"[ERR] OnTick {ex.GetType().Name} {ex.Message}");
             }
         }
     }
@@ -425,7 +425,7 @@ public sealed class LiquidGlassSurface : Control
             // ignored
         }
 
-        Diagnostics.Log($"[MEM] 工作集 {before}MB 超过 1.1GiB，已回收图形缓存并强制 GC → {after}MB");
+        Diagnostics.Log($"[MEM] 超限回收 {before}MB→{after}MB");
     }
 
     private void OnTickCore(object? sender, EventArgs e)
@@ -463,7 +463,7 @@ public sealed class LiquidGlassSurface : Control
 
         // 2.0 仅有 DirectComposition 一条渲染路径：无 backdrop 时不绘制玻璃，
         // 失败原因记录于 LastCompositionError，并在设置页显示。
-        if (_backdrop == null && _dwmWriter == null)
+        if (_backdrop == null)
         {
             SetTickInterval(false, idle: true);
             return;
@@ -471,7 +471,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (_backdrop != null && _backdrop.HasStopped)
         {
-            Diagnostics.Log("[DComp] 帧循环已停（捕获排除未生效等），本次运行不再绘制玻璃");
+            Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
             _backdrop.Dispose();
             _backdrop = null;
             SetTickInterval(false, idle: true);
@@ -496,7 +496,7 @@ public sealed class LiquidGlassSurface : Control
                         _settings, GetGlassHwnd);
                 }
 
-                Diagnostics.Log("没有可见的行，玻璃隐藏");
+                Diagnostics.Log("[DRAW] 无可见行，隐藏玻璃");
             }
 
             SetTickInterval(false, idle: true);
@@ -523,23 +523,6 @@ public sealed class LiquidGlassSurface : Control
         // 弹簧与预设无关：五个预设共用同一实现，仅在长度（X）方向跟随。
         rects = StepSpring(rects, now, dt);
 
-        var previewFactor = SpringPreviewFactor(now);
-        if (previewFactor < 0.9995)
-        {
-            var previewPanel = Union(rects);
-            var centerX = previewPanel.X + previewPanel.Width / 2;
-            var previewed = new List<GlassRect>(rects.Count);
-            foreach (var r in rects)
-            {
-                var w = Math.Max(40, r.Width * previewFactor);
-                var cx = centerX + (r.X + r.Width / 2 - centerX) * previewFactor;
-                previewed.Add(new GlassRect(cx - w / 2, r.Y, w, r.Height,
-                    Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity));
-            }
-
-            rects = previewed;
-        }
-
         if (DemoShrink)
         {
             if (_shrinkStart == default)
@@ -560,7 +543,7 @@ public sealed class LiquidGlassSurface : Control
             if (!geometryLoggedDemo)
             {
                 geometryLoggedDemo = true;
-                Diagnostics.Log($"[DEMO] 倒计时收缩压测开启，基准面板 {panelDemo.Width:0}×{panelDemo.Height:0}");
+                Diagnostics.Log($"[DEMO] 收缩压测 基准={panelDemo.Width:0}×{panelDemo.Height:0}");
             }
 
             rects = shrunk;
@@ -637,7 +620,7 @@ public sealed class LiquidGlassSurface : Control
             : idle
                 // 自适应前景需在背景变暗或变亮后尽快切换档位：空闲巡检不可延长至 250ms，
                 // 否则采样点稀疏，倒计时结束后文字要等两三拍才反色。
-                ? (_settings.ActiveAdaptiveForeground ? 100.0 : 250.0)
+                ? (_settings.ActiveAdaptiveForeground ? 60.0 : 250.0)
                 : animating
                     ? 16.0
                     : 1000.0 / Math.Clamp(_settings.CaptureFrameRate, 1, 120);
@@ -722,7 +705,7 @@ public sealed class LiquidGlassSurface : Control
                 var cm = container.TransformToVisual(this);
                 var cr = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
                     .TransformToAABB(cm ?? default);
-                Diagnostics.Log($"[GEOM] 行容器 {container.GetType().Name} 局部=({container.Bounds.X:F1},{container.Bounds.Y:F1}) {container.Bounds.Width:F1}×{container.Bounds.Height:F1} 控件内=({cr.X:F1},{cr.Y:F1}) {cr.Width:F1}×{cr.Height:F1}");
+                Diagnostics.Log($"[GEOM] 行 {container.GetType().Name} 局部=({container.Bounds.X:F1},{container.Bounds.Y:F1}) {container.Bounds.Width:F1}×{container.Bounds.Height:F1} 控件内=({cr.X:F1},{cr.Y:F1}) {cr.Width:F1}×{cr.Height:F1}");
             }
 
             var matrix = container.TransformToVisual(this);
@@ -756,7 +739,7 @@ public sealed class LiquidGlassSurface : Control
                     var bm = border.TransformToVisual(this);
                     var br = new Rect(0, 0, border.Bounds.Width, border.Bounds.Height)
                         .TransformToAABB(bm ?? default);
-                    Diagnostics.Log($"[GEOM]   行底边框 局部=({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 透明度={RowOpacity(border):0.00} 背景={border.Background}");
+                    Diagnostics.Log($"[GEOM] 底边框 ({border.Bounds.X:F1},{border.Bounds.Y:F1}) {border.Bounds.Width:F1}×{border.Bounds.Height:F1} 控件内=({br.X:F1},{br.Y:F1}) {br.Width:F1}×{br.Height:F1} 透明度={RowOpacity(border):0.00} 背景={border.Background}");
                 }
                 if (!border.IsEffectivelyVisible || border.Bounds.Width < 8 || border.Bounds.Height < 4)
                 {
@@ -817,6 +800,7 @@ public sealed class LiquidGlassSurface : Control
         // 合并整岛时仅剔除完全不透明的行（Opacity=0）：其余行的淡出只影响 alpha，
         // 不得影响并集几何，否则悬停淡出会让岛屿集合增删、玻璃宽度跳变。
         var visible = list.FindAll(r => r.Opacity > 0.0);
+        _anyIslandRowVisible = visible.Count > 0;
         if (visible.Count == 0)
         {
             // 行源可见、边框也在，却一行都没留下：只可能是整行的透明度被算成 0
@@ -913,8 +897,8 @@ public sealed class LiquidGlassSurface : Control
 
         var parentBounds = (Parent as Visual)?.Bounds ?? default;
         Diagnostics.Log(
-            $"玻璃范围 位置=({Bounds.X:F0},{Bounds.Y:F0}) 尺寸={Bounds.Width:F0}×{Bounds.Height:F0} " +
-            $"父级={parentBounds.Width:F0}×{parentBounds.Height:F0} 各行矩形={builder.ToString().TrimEnd('；')}");
+            $"[GEOM] 玻璃 ({Bounds.X:F0},{Bounds.Y:F0}) {Bounds.Width:F0}×{Bounds.Height:F0} " +
+            $"父={parentBounds.Width:F0}×{parentBounds.Height:F0} 行={builder.ToString().TrimEnd('；')}");
     }
 
     private static PanelRect Union(List<GlassRect> rects)
@@ -942,9 +926,37 @@ public sealed class LiquidGlassSurface : Control
 
         var panel = Union(rects);
 
+        // 弹簧示例：演示对象就是弹簧本身，因此与弹簧开关无关。
+        // 关闭弹簧时若直接返回，「弹簧示例」按钮点了就完全没有反应（用户反馈的原样）。
+        var previewing = false;
+        if (_springPreviewStart != DateTime.MinValue)
+        {
+            var elapsed = (now - _springPreviewStart).TotalSeconds;
+            if (!_springPreviewCollapsed)
+            {
+                _springPreviewCollapsed = true;
+                previewing = true;
+                var shortWidth = Math.Max(80, panel.Width * 0.55);
+                // 先把目标拉齐到布局宽度，再把「当前几何」压到最短：
+                // 目标不动，接下来的形变就是真实弹簧拉回去（含它自己的过冲与阻尼）。
+                _wobble.Reset(panel.Width, panel.Height);
+                _wobble.SetCurrent(shortWidth, panel.Height);
+                Diagnostics.Log($"[SPRING] 示例 {panel.Width:0}→{shortWidth:0}");
+            }
+            else if (elapsed > 2.0)
+            {
+                _springPreviewStart = DateTime.MinValue;
+                _springPreviewCollapsed = false;
+            }
+            else
+            {
+                previewing = true;
+            }
+        }
+
         // 弹簧关闭时完全走宿主默认行为：玻璃几何直接等于布局矩形，不做任何形变、
         // 滞后或液面波，等同 ClassIsland 自身「宽度直接改变」的效果。
-        if (!_settings.WobbleEnabled)
+        if (!_settings.WobbleEnabled && !previewing)
         {
             _wobble.Reset(panel.Width, panel.Height);
             _panel = panel;
@@ -968,26 +980,41 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Step(dt);
         _panel = panel;
 
-        return ApplySpringWidth(rects, panel);
+        // 示例只作用于玻璃：主界面文字与组件保持原位，不参与拉伸。
+        var scaled = ApplySpringWidth(rects, panel, previewing, out _);
+        return scaled;
     }
 
-    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel)
+    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel, bool forceSpring, out double factorApplied)
     {
-        var strength = _settings.WobbleEnabled ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0;
+        factorApplied = 1.0;
+        // 示例期间即便弹簧是关闭的、强度被拖到 0，也要按标准强度演示一次。
+        var strength = _settings.WobbleEnabled || forceSpring ? Math.Clamp(_settings.WobbleStrength, 0, 3) : 0;
+        if (strength <= 0.001 && forceSpring)
+        {
+            strength = 1.0;
+        }
         if (strength <= 0.001 || panel.Width <= 0)
         {
             return rects;
         }
 
         var factor = (panel.Width + (_wobble.Width - panel.Width) * strength) / panel.Width;
-        // 上限受交换链留白容纳比例限制：玻璃超出布局宽度的部分会被窗口边缘裁切，
-        // 因此「过冲」最多只能达到 margin 用满为止；收窄方向无裁切问题，保留 0.5 余量。
+        // 只限制「变宽」：玻璃超出布局宽度的部分会被交换链留白裁掉，所以过冲最多到 margin 用满为止。
+        // 收窄方向不会越出窗口，不该受留白限制——旧代码把下限也收到 1-margin，
+        // 结果示例里想缩到 55% 的玻璃只能缩到 77%（560 宽的主界面）。
+        if (Environment.GetEnvironmentVariable("LG_SPRING_TRACE") == "1")
+        {
+            Diagnostics.Log($"[SPRING] w={_wobble.Width:F1} panel={panel.Width:F1} k={strength:F2} f={factor:F3}");
+        }
         var headroom = SpringMarginDip * 2.0 / panel.Width;
-        factor = Math.Clamp(factor, Math.Max(0.5, 1.0 - headroom), Math.Min(1.6, 1.0 + headroom));
+        factor = Math.Clamp(factor, 0.5, Math.Min(1.6, 1.0 + headroom));
         if (Math.Abs(factor - 1) < 0.0005)
         {
             return rects;
         }
+
+        factorApplied = factor;
 
         // 以面板中心为锚点缩放：岛屿在窗口中居中，变长时左右同时扩展，视觉上方符合「被拉开」。
         var centerX = panel.X + panel.Width / 2;
@@ -1078,8 +1105,7 @@ public sealed class LiquidGlassSurface : Control
                         registered = "枚举异常 " + ex.GetType().Name;
                     }
 
-                    Diagnostics.Log($"提醒探测：svcType={serviceType?.FullName ?? "未找到"} svc={(svc != null)} " +
-                                    $"services={services?.GetType().FullName ?? "null"} 已注册=[{registered}]");
+                    Diagnostics.Log($"[NOTIFY] svc={serviceType?.Name ?? "未找到"} 已找到={svc != null} 已注册={registered}");
                 }
 
                 if (svc == null)
@@ -1101,6 +1127,8 @@ public sealed class LiquidGlassSurface : Control
     }
 
     private bool _notificationPlaying;
+    /// <summary>当前是否存在可见岛行（Opacity&gt;0）。全屏提醒时为 false，倒计时期间为 true。</summary>
+    private bool _anyIslandRowVisible = true;
     private long _lastNotifProbe;
 
     /// <summary>提醒开始时刻。冻结仅在波纹动画期间生效，见 <see cref="ForegroundFrozen"/>。</summary>
@@ -1141,11 +1169,13 @@ public sealed class LiquidGlassSurface : Control
         _lastTextSync = DateTime.MinValue;
         _lastTextSyncGray = -1;
         Diagnostics.Log(open
-            ? "主题色遮罩：铺开（遮罩上的行用对比色，其余仍自适应）"
-            : "主题色遮罩：收回（岛上文字回自适应）");
+            ? "[MASK] 铺开"
+            : "[MASK] 收回");
     }
 
     private long _lastMaskProbe;
+    /// <summary>上一次观察到 SlantedMaskControl.IsOpened 为 true 的时刻，用于覆盖收拢动画窗口。</summary>
+    private long _maskLastOpenedAt;
     private bool _maskActive;
     /// <summary>遮罩矩形（控件坐标）。非空表示有文字压在主题色上，需使用对比色。</summary>
     private Rect _maskRect;
@@ -1173,8 +1203,20 @@ public sealed class LiquidGlassSurface : Control
                 {
                     if (v.GetType().Name != "SlantedMaskControl") continue;
                     if (v is not Control c || !c.IsVisible || c.Bounds.Height < 8) continue;
+                    // 判据 = IsOpened，或「刚刚才关掉」：
+                    // 只认 IsOpened 会让收拢动画那几百毫秒回落到按壁纸亮度取色，波纹收尾时文字突然变黑；
+                    // 但也不能只看「可见且高度足够」——模板里的 SlantedMaskControl 是常驻控件，
+                    // 那样会永久判定遮罩铺开，自适应取色整体失效（文字冻在宿主默认色）。
                     var op = v.GetType().GetProperty("IsOpened")?.GetValue(v);
-                    if (op is not true) continue;
+                    if (op is true)
+                    {
+                        _maskLastOpenedAt = now;
+                    }
+                    else if (now - _maskLastOpenedAt > 700)
+                    {
+                        continue;
+                    }
+
                     active = true;
                     // 遮罩自身矩形（换算至控件坐标）：位于其中的文字使用主题色上的对比色，
                     // 露在玻璃上的行仍按背景亮度自适应——波纹收拢时两者同屏，不可整岛统一颜色。
@@ -1196,7 +1238,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (active != _maskActive && _maskLogged++ < 40)
         {
-            Diagnostics.Log($"主题色遮罩：{(active ? "铺开中（文字用对比色）" : "已收回（文字回自适应）")}");
+            Diagnostics.Log($"[MASK] {(active ? "铺开" : "收回")}");
         }
 
         _maskActive = active;
@@ -1243,8 +1285,8 @@ public sealed class LiquidGlassSurface : Control
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
             Diagnostics.Log(AccentMaskActive()
-                ? "提醒开始：遮罩铺开，文字交还宿主原生画刷"
-                : "提醒开始：无遮罩，文字继续按背景自适应");
+                ? "[NOTIFY] 开始：遮罩"
+                : "[NOTIFY] 开始：无遮罩");
         }
         else
         {
@@ -1252,7 +1294,7 @@ public sealed class LiquidGlassSurface : Control
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
             _freezeLifted = false;
-            Diagnostics.Log("波纹提醒结束：恢复自适应前景色");
+            Diagnostics.Log("[NOTIFY] 结束");
         }
     }
 
@@ -1316,17 +1358,15 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _lastTextSync = DateTime.MinValue;
-        Diagnostics.Log("提醒冻结窗口结束（提醒仍在播放）：恢复自适应前景色");
+        Diagnostics.Log("[NOTIFY] 冻结窗口结束");
     }
 
     private bool _freezeLifted = true;
 
-    // 文字反色的稳定性判据：仅在连续命中同一档位、且持续够久之后才真正切换。
-    private double _lumCandidateLevel = -1;
-    private int _lumCandidateTicks;
-    private DateTime _lumCandidateSince;
-
-    /// <summary>将亮度平滑为灰度前景色并写回宿主设置（约 1 秒到位，与上游 tween(1000) 接近）。</summary>
+    /// <summary>
+    /// 按本帧采样的背景亮度切换文字前景色：画面变了就同帧换色，不做时间窗平滑。
+    /// 亮度平滑值只用于 Adaptive Full 的材质参数（模糊、饱和度），不参与文字取色。
+    /// </summary>
     private void StepAdaptiveForeground(double dt)
     {
         if (!_settings.ActiveAdaptiveForeground || ForegroundFrozen)
@@ -1340,17 +1380,45 @@ public sealed class LiquidGlassSurface : Control
             _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
         }
 
+        // 分区赋值的边界：插件只对「岛行文本」负责，提醒自己的文字一律不碰。
+        //   遮罩正文（波纹）  → 宿主 TextOnAccentFillColorPrimaryBrush
+        //   提醒 overlay 正文 → 宿主 TextFillColorPrimaryBrush（下课提醒 10~20s 就是这一段）
+        //   岛行文本          → 本插件按背景亮度自适应
+        // 提醒播放期间宿主把 GridContentRoot 的 Opacity 置 0，岛行根本不可见，
+        // 因此这段时间插件不写任何颜色；尤其不能写 CustomForegroundColor ——
+        // 它整体替换 TextFillColor*，会把下课 overlay 的「本节…长…/下节课是…」一起染黑
+        // （Issue #2 Bug 1：课间波纹结束后文本一直是黑色）。
+        // 仅当「提醒播放且岛行不可见」才整体跳过：此时画面只剩提醒 overlay 正文，
+        // 写入颜色会把 overlay 染黑（Issue #2 Bug 1）。
+        // 上课/下课倒计时同样计入 IsNotificationsPlaying，但岛行仍然可见、必须随背景反色；
+        // 2.1.47 把这段时间也一并跳过，导致倒计时期间不反色、结束后要数秒才恢复（Issue #3 第2条）。
+        if ((_notificationPlaying || AccentMaskActive()) && !_anyIslandRowVisible)
+        {
+            if (_foregroundSaved)
+            {
+                // 把此前写入的全局前景色还给宿主，overlay 正文即回到主题自身的颜色。
+                RestoreForeground();
+            }
+
+            _appliedGray = -1;
+            _pendingGray = -1;
+            _pendingAckVersion = 0;
+            return;
+        }
+
         // 平滑值仅用于材质（Adaptive Full 的 brightness/contrast/blur）；文字取色使用本帧原始采样，
-        // 否则将出现「画面当帧已切换、文字仍需滑动 0.3s 才到位」，即文字滞后画面一帧。
+        // 且不再经时间窗确认，采样当拍即写入前景色。
         var before = _luminanceCurrent;
         _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
             Math.Abs(_luminanceTarget - before) > 0.05)
         {
-            Diagnostics.Log($"[SYNC] 亮度目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}（原 {before:F3}）");
+            Diagnostics.Log($"[LUM] 目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}");
         }
 
-        var lum = _luminanceTarget;
+        // 文本颜色取哪个亮度由设置决定：instant 用本帧原始采样（当拍切换），
+        // smooth 用 0.3 秒平滑值（跨过阈值带后才换色，观感更缓和）。
+        var lum = _settings.TextTransitionSmooth ? _luminanceCurrent : _luminanceTarget;
 
         // 仅取两档：暗 → 纯白，亮 → 纯黑，不经过中间灰阶。
         // 阈值带迟滞：当前为白字时，需明显变亮才转为黑字；当前为黑字时，需明显变暗才转为白字。
@@ -1374,61 +1442,14 @@ public sealed class LiquidGlassSurface : Control
             // 已经是对的档位：撤销没落地的挂起
             _pendingGray = -1;
             _pendingAckVersion = 0;
-            _lumCandidateLevel = -1;
-            _lumCandidateTicks = 0;
             return;
         }
 
-        // 弹簧与悬停动画期间采样区域每帧都在变（岛屿在伸长、收窄），亮度值随之在明暗之间
-        // 反复穿越阈值，逐帧切换就是反馈里「鼠标一动主界面就一直闪」。
-        // 动画期间只允许「明显反转」（背景几乎全黑或几乎全白）直接生效，其余一律等动画停下再判。
-        var animating = !_wobble.IsIdle;
-        var decisive = level >= 0.5 ? lum <= 0.30f : lum >= 0.72f;
-
-        if (animating && !decisive)
-        {
-            _lumCandidateLevel = -1;
-            _lumCandidateTicks = 0;
-            return;
-        }
-
-        // 非决定性变化需要连续命中：边缘附近的单点抖动不再能改字色。
-        if (!decisive)
-        {
-            if (Math.Abs(_lumCandidateLevel - level) > 0.001)
-            {
-                _lumCandidateLevel = level;
-                _lumCandidateTicks = 0;
-                _lumCandidateSince = DateTime.UtcNow;
-                return;
-            }
-
-            _lumCandidateTicks++;
-            if (_lumCandidateTicks < 2 || (DateTime.UtcNow - _lumCandidateSince).TotalMilliseconds < 240)
-            {
-                return;
-            }
-        }
-        else
-        {
-            _lumCandidateLevel = -1;
-            _lumCandidateTicks = 0;
-        }
-
-        // 仅当材质会随亮度变化（Adaptive Full）时才需等待新玻璃帧上屏；
-        // 材质固定的档位（默认 Adaptive / Transparent 等）无画面变化，直接落地。
-        if (_backdrop == null || !_settings.ActiveAdaptiveBackground)
-        {
-            ApplyForegroundLevel(level);
-            return;
-        }
-
-        if (Math.Abs(_pendingGray - level) > 0.001)
-        {
-            _pendingGray = level;
-            _pendingAckVersion = 0;     // ForwardToBackdrop 提交后填入真实版本号
-            _pendingSince = DateTime.UtcNow;
-        }
+        // 画面变了就同帧换色：不再要求「连续两拍命中」或「持续 110ms」，
+        // 也不等携带新参数的玻璃帧上屏——那一等就是文字比画面慢一帧的另一半原因。
+        // 防抖只靠上面那对带迟滞的阈值（白→黑 0.60、黑→白 0.42），
+        // 边缘抖动不会来回翻色，但真正的明暗反转当拍就到。
+        ApplyForegroundLevel(level);
     }
 
     /// <summary>将文字切换至指定档位（写入宿主前景色并记录档位，由 SyncTextForeground 重刷）。</summary>
@@ -1455,9 +1476,12 @@ public sealed class LiquidGlassSurface : Control
             // 遮罩内文字使用 TextOnAccentFillColorPrimaryBrush，不在此资源范围内，不受影响。
             SyncTextForeground();
 
-            var v = (byte)Math.Round(level * 255);
-            WriteAppSetting("CustomForegroundColor", Avalonia.Media.Color.FromRgb(v, v, v));
-            WriteAppSetting("IsCustomForegroundColorEnabled", true);
+            // 不再写宿主的 CustomForegroundColor：
+            // 那是全局资源替换，一次写入要让整个应用重解析 DynamicResource，
+            // 表现为「文字比玻璃晚 200ms 才变色」且「换色时玻璃消失再重绘」。
+            // 改为只在本窗口覆盖同名画刷：作用域限于岛屿窗口，图标、分隔线仍能跟随，
+            // 但不产生全局重绘，也不必等设置落盘。
+            ApplyWindowForegroundResources(level);
         }
         catch
         {
@@ -1486,8 +1510,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (_backdrop != null)
         {
-            Diagnostics.Log($"[SYNC] 文字反色→{(_pendingGray >= 0.5 ? "白" : "黑")} " +
-                            $"挂起 {waited:F0}ms 玻璃版本 v={_pendingAckVersion} 已上屏={_backdrop.PresentedVersion}");
+            Diagnostics.Log($"[FG] 挂起 {waited:F0}ms 档位={(_pendingGray >= 0.5 ? "白" : "黑")} 版本={_pendingAckVersion} 上屏={_backdrop.PresentedVersion}");
         }
 
         ApplyForegroundLevel(_pendingGray);
@@ -1506,6 +1529,80 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _layoutTextDirty = true;
+    }
+
+    /// <summary>本窗口内被插件覆盖的前景色资源；值为原 alpha，撤销时按原键移除。</summary>
+    private static readonly (string Key, double Alpha)[] ForegroundResourceKeys =
+    {
+        ("TextFillColorPrimaryBrush", 1.00),
+        ("TextFillColorSecondaryBrush", 0.78),
+        ("TextFillColorTertiaryBrush", 0.55),
+        ("TextFillColorDisabledBrush", 0.40)
+    };
+
+    private bool _windowForegroundApplied;
+
+    /// <summary>
+    /// 在岛屿窗口的资源字典里覆盖 TextFillColor* 画刷。
+    /// 只影响本窗口（资源查找先窗口后应用），因此既能让 PathIcon、课表分隔线等
+    /// 非 TextBlock 元素一并反色，又不会触发全局资源重解析导致整窗重绘。
+    /// </summary>
+    private void ApplyWindowForegroundResources(double level)
+    {
+        // 作用域必须限于岛行容器子树，不能写顶层窗口：
+        // 波纹铺开/收拢的约一秒内，遮罩文字与岛行文字同屏可见，
+        // 顶层覆盖会把遮罩/overlay 里引用 TextFillColor* 的文字一并染成岛行的自适应色。
+        // 岛行容器之外（SlantedMaskControl、提醒 overlay）因此完全不受影响。
+        var scope = (StyledElement?)_itemsControl ?? TopLevel.GetTopLevel(this) as StyledElement;
+        if (scope == null || _notificationPlaying || AccentMaskActive())
+        {
+            // 提醒/遮罩期间干脆不做资源覆盖：岛行的直接刷文本仍在工作，
+            // 资源级覆盖只是为 PathIcon/分隔线服务，这一秒让位于正确性。
+            ClearWindowForegroundResources();
+            return;
+        }
+
+        var c = level >= 0.5 ? Avalonia.Media.Colors.White : Avalonia.Media.Colors.Black;
+        foreach (var (key, alpha) in ForegroundResourceKeys)
+        {
+            scope.Resources[key] = new SolidColorBrush(
+                Avalonia.Media.Color.FromArgb((byte)Math.Round(alpha * 255), c.R, c.G, c.B));
+        }
+
+        // 继承型前景：天气图标（LucideIcon/FluentIcon 等 FontIcon）不引用 TextFillColor* 资源，
+        // 靠 TextElement.Foreground 沿可视树继承取色，仅覆盖资源字典对它们无效（浅色背景发白的根因）。
+        // 设在岛行容器：雨天 :rainy 样式在 ContentPresenter 上把 TextElement.Foreground 覆盖为
+        // RainyColorBrush，比容器更近、优先级更高，图标自动变蓝，无需也无法在此处干预。
+        if (scope is Control scopeControl)
+        {
+            TextElement.SetForeground(scopeControl, new SolidColorBrush(c));
+        }
+
+        _windowForegroundApplied = true;
+    }
+
+    /// <summary>撤销窗口级画刷覆盖，回到宿主自己的主题颜色。</summary>
+    private void ClearWindowForegroundResources()
+    {
+        if (!_windowForegroundApplied)
+        {
+            return;
+        }
+
+        _windowForegroundApplied = false;
+        var scope = (StyledElement?)_itemsControl ?? TopLevel.GetTopLevel(this) as StyledElement;
+        if (scope == null)
+        {
+            return;
+        }
+
+        foreach (var (key, _) in ForegroundResourceKeys)
+        {
+            scope.Resources.Remove(key);
+        }
+
+        // 一并撤销继承型前景覆盖，天气图标等回到宿主自身主题颜色。
+        scope.ClearValue(TextElement.ForegroundProperty);
     }
 
     private void SyncTextForeground()
@@ -1544,7 +1641,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (grayChanged)
         {
-            Diagnostics.Log($"文本跟色（档位切换）灰度={_appliedGray:0.000}");
+            Diagnostics.Log($"[FG] 档位 {_appliedGray:0.000}");
         }
 
         var top = TopLevel.GetTopLevel(this);
@@ -1572,6 +1669,10 @@ public sealed class LiquidGlassSurface : Control
                 {
                     continue;
                 }
+
+                // 先处理行内 Run：带说明样式的标签（距上课还剩/秒/本节/长）前景独立于 TextBlock，
+                // 即使 TextBlock 本身已接近目标色被跳过，这些 Run 也要单独反色。
+                SyncInlineRuns(tb, adaptiveTarget, adaptiveLum);
 
                 if (tb.Foreground is not ISolidColorBrush brush)
                 {
@@ -1649,7 +1750,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (layoutDirty && !grayChanged && repainted > 0)
         {
-            Diagnostics.Log($"[TEXT] 布局变化后补色 {repainted} 个文本（原来要等 1 秒兜底）");
+            Diagnostics.Log($"[TEXT] 布局补色 n={repainted}");
         }
     }
 
@@ -1674,7 +1775,7 @@ public sealed class LiquidGlassSurface : Control
             node = node.GetVisualParent();
         }
 
-        Diagnostics.Log($"[TEXT] 抓到白字（档位要黑）：\"{tb.Text}\" 类={string.Join(">", tb.Classes)} 祖先={string.Join("<", chain)}");
+        Diagnostics.Log($"[TEXT] 白字异常 \"{tb.Text}\" 类={string.Join(">", tb.Classes)}");
     }
 
     /// <summary>
@@ -1762,7 +1863,7 @@ public sealed class LiquidGlassSurface : Control
         if (text.Length > 16) text = text[..16];
         if (_textSkipLogged.Add(reason + "|" + text))
         {
-            Diagnostics.Log($"文字跳过（{reason}）：{text}");
+            Diagnostics.Log($"[TEXT] 跳过 {reason} \"{text}\"");
         }
     }
 
@@ -1786,10 +1887,68 @@ public sealed class LiquidGlassSurface : Control
         _patchedText.Add((new WeakReference<TextBlock>(tb), original));
     }
 
+    /// <summary>将 TextBlock 内带独立前景的行内 Run（说明性标签）按档位反色；彩色 Run 保持不动。</summary>
+    private void SyncInlineRuns(TextBlock tb, Color adaptiveTarget, double adaptiveLum)
+    {
+        if (tb.Inlines == null || tb.Inlines.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var run in tb.Inlines.OfType<Run>())
+        {
+            if (run.Foreground is not ISolidColorBrush brush)
+            {
+                continue;
+            }
+
+            var c = brush.Color;
+            if (c.A == 0)
+            {
+                continue;
+            }
+
+            // 彩色 Run（强调/链接）保持原色
+            var max = Math.Max(c.R, Math.Max(c.G, c.B));
+            var min = Math.Min(c.R, Math.Min(c.G, c.B));
+            if (max - min > 24)
+            {
+                continue;
+            }
+
+            var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+            if (Math.Abs(lum - adaptiveLum) < 0.12 && c.A >= 240)
+            {
+                continue;
+            }
+
+            RememberRun(run, run.Foreground);
+            run.Foreground = new SolidColorBrush(Color.FromRgb(adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
+        }
+    }
+
+    private void RememberRun(Run run, IBrush? original)
+    {
+        if (_patchedRuns.Count > 128)
+        {
+            _patchedRuns.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
+        foreach (var entry in _patchedRuns)
+        {
+            if (entry.Target.TryGetTarget(out var r) && ReferenceEquals(r, run))
+            {
+                return;
+            }
+        }
+
+        _patchedRuns.Add((new WeakReference<Run>(run), original));
+    }
+
     /// <summary>关闭自适应时将修改过的文字颜色还原。</summary>
     private void RestorePatchedText()
     {
-        if (_patchedText.Count == 0)
+        if (_patchedText.Count == 0 && _patchedRuns.Count == 0)
         {
             return;
         }
@@ -1803,6 +1962,16 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _patchedText.Clear();
+
+        foreach (var (target, original) in _patchedRuns)
+        {
+            if (target.TryGetTarget(out var run))
+            {
+                run.Foreground = original;
+            }
+        }
+
+        _patchedRuns.Clear();
     }
 
     private DateTime _lastAdaptiveLog;
@@ -1819,7 +1988,7 @@ public sealed class LiquidGlassSurface : Control
 
         _lastAdaptiveLog = now;
         _lastAdaptiveLevel = level;
-        Diagnostics.Log($"前景色 背景亮度={_luminanceCurrent:0.000}，档位={level:0.00}，取白色={(level >= 0.5 ? "是" : "否")}");
+        Diagnostics.Log($"[FG] 亮度={_luminanceCurrent:0.000} 档位={level:0.00}");
     }
 
     /// <summary>
@@ -1843,7 +2012,9 @@ public sealed class LiquidGlassSurface : Control
         // 整条玻璃糊成一片，与上游大尺寸卡片在同一张壁纸上的表现差异极大。
         // 上游以整块玻璃取平均，实际很难到达 1，因此这里把映射输入封顶到 0.85：
         // 常规浅色背景（约 0.6~0.8）不受影响，纯白窗口背后保留可辨认的材质。
-        var lum = Math.Clamp(_luminanceCurrent, 0f, 0.85f);
+        // 材质映射的输入亮度同样由设置决定：instant 用原始采样，smooth 用 0.3 秒平滑值。
+        var lum = Math.Clamp(
+            _settings.BackgroundTransitionSmooth ? _luminanceCurrent : _luminanceTarget, 0f, 0.85f);
         var x = lum * 2f - 1f;
         var l = MathF.Sign(x) * x * x;
 
@@ -1984,7 +2155,7 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 创建 DirectComposition 玻璃窗口。dwm 载荷掉线时也复用它回退，因此允许后续再次调用。
+    /// 创建 DirectComposition 玻璃窗口。
     /// </summary>
     private void StartBackdrop()
     {
@@ -2004,6 +2175,10 @@ public sealed class LiquidGlassSurface : Control
                 _backdrop.Luminance += v =>
                 {
                     _luminanceTarget = (float)v;
+                    // 采样一到就立即在 UI 线程做一次反色判断，不再等下一个 33ms tick。
+                    // dt=0 表示不推进材质/背景的指数平滑（_luminanceCurrent 原地不动），
+                    // 只用刚到的采样即时换文字色；中位数与阈值数值一律不动，仅把反色时机提前。
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() => StepAdaptiveForeground(0));
                 };
                 // 上屏回执到达后即将挂起的文字反色投递回 UI 线程，不再等待下一个 16ms tick。
                 _backdrop.Presented += v =>
@@ -2014,12 +2189,12 @@ public sealed class LiquidGlassSurface : Control
                     }
                 };
                 LastCompositionError = null;
-                Diagnostics.Log("[DComp] 已启用：DD 抓屏 + GPU 着色 + 合成器提交");
+                Diagnostics.Log("[INIT] 玻璃已启用");
             }
             else
             {
                 LastCompositionError = error;
-                Diagnostics.Log("[DComp] 启动失败，本次不绘制玻璃：" + error);
+                Diagnostics.Log("[ERR] 启动失败 " + error);
             }
         }
         catch (Exception ex)
@@ -2027,7 +2202,7 @@ public sealed class LiquidGlassSurface : Control
             // 典型情形：cipx 中缺少 Vortice.*.dll，JIT 执行至此才抛出 FileNotFoundException。
             // 必须捕获并处理，否则控件挂载流程将中断，玻璃完全不显示。
             LastCompositionError = ex.GetType().Name + " " + ex.Message;
-            Diagnostics.Log("[DComp] 初始化异常，本次不绘制玻璃：" + ex.GetType().Name + " " + ex.Message);
+            Diagnostics.Log("[ERR] 初始化异常 " + ex.GetType().Name + " " + ex.Message);
         }
     }
 
@@ -2161,7 +2336,7 @@ public sealed class LiquidGlassSurface : Control
             {
                 var sb = new System.Text.StringBuilder();
                 foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}；");
-                Diagnostics.Log($"[GEOM] 控件=({Bounds.Width:F0}×{Bounds.Height:F0}) pxI={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 玻璃带={sb.ToString().TrimEnd('；')}");
+                Diagnostics.Log($"[GEOM] 控件={Bounds.Width:F0}×{Bounds.Height:F0} 像素={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 带={sb.ToString().TrimEnd('；')}");
             }
 
             return _backdrop!.Update(pxI, bands, new BackdropStyle(
@@ -2183,7 +2358,7 @@ public sealed class LiquidGlassSurface : Control
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[DComp] 转发参数失败：" + ex.Message);
+            Diagnostics.Log("[ERR] 转发参数 " + ex.Message);
         }
 
         return 0;
@@ -2212,7 +2387,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
         {
-            Diagnostics.Log($"[GEOM] 窗口={wrc.Left},{wrc.Top} {wrc.Right - wrc.Left}×{wrc.Bottom - wrc.Top} top={top.Bounds.Width:F1}×{top.Bounds.Height:F1} 控件原点=({tl0.X:F1},{tl0.Y:F1}) winScale=({winX:F2},{winY:F2})");
+            Diagnostics.Log($"[GEOM] 窗口={wrc.Left},{wrc.Top} {wrc.Right - wrc.Left}×{wrc.Bottom - wrc.Top} top={top.Bounds.Width:F1}×{top.Bounds.Height:F1} 原点=({tl0.X:F1},{tl0.Y:F1}) scale=({winX:F2},{winY:F2})");
         }
         var x = wrc.Left + tl0.X * winX;
         var y = wrc.Top + tl0.Y * winY;
@@ -2329,6 +2504,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _foregroundSaved = false;
+        ClearWindowForegroundResources();
         try
         {
             if (_originalForeground != null)

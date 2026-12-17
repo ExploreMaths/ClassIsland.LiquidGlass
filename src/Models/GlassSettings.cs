@@ -20,10 +20,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _maxRenderScaleAuto = true;
     private double _refractionHeight = 12;
     private double _refractionAmount = 24;
-    /// <summary>
-    /// 实验开关：玻璃改由 dwm 合成器内部的载荷绘制，宿主自身不再创建 DirectComposition 视觉。
-    /// 仅在已注入合成器载荷时有效；关闭时走原有 DComp 路径。
-    /// </summary>
+
     private bool _dwmComposite = false;
     private bool _autoInjectPayload = false;
 
@@ -45,6 +42,9 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _excludeWindowFromCapture = true;
     private bool _forceTransparentBackground = true;
     private bool _adaptiveForeground = true;
+    private string _adaptiveTextTransition = "instant";
+    private string _adaptiveBackgroundTransition = "smooth";
+    private string _logShareRoute = "auto";
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
@@ -348,6 +348,49 @@ public class GlassSettings : INotifyPropertyChanged
         get => _adaptiveForeground;
         set => Set(ref _adaptiveForeground, value);
     }
+
+    /// <summary>
+    /// 文本变色的过渡方式。instant 表示判定当拍切换，smooth 表示随 0.3 秒平滑亮度过渡。
+    /// 仅在文本自适应生效（Adaptive 及以上预设）时参与渲染。
+    /// </summary>
+    public string AdaptiveTextTransition
+    {
+        get => _adaptiveTextTransition;
+        set => Set(ref _adaptiveTextTransition, NormalizeTransition(value));
+    }
+
+    /// <summary>
+    /// 背景变色的过渡方式。instant 表示当拍映射材质，smooth 表示随 0.3 秒平滑亮度过渡。
+    /// 仅在背景自适应生效（Adaptive Full）时参与渲染。
+    /// </summary>
+    public string AdaptiveBackgroundTransition
+    {
+        get => _adaptiveBackgroundTransition;
+        set => Set(ref _adaptiveBackgroundTransition, NormalizeTransition(value));
+    }
+
+    /// <summary>
+    /// 日志上传路线：auto 按网络可达性依次尝试各匿名通道，
+    /// 或固定为 filebin、qu.ax、gofile 之一。上传弹窗每次打开保留上次选择。
+    /// </summary>
+    public string LogShareRoute
+    {
+        get => _logShareRoute;
+        set => Set(ref _logShareRoute, NormalizeLogRoute(value));
+    }
+
+    /// <summary>文本是否跟随平滑亮度；false 表示当拍切换。</summary>
+    [JsonIgnore]
+    public bool TextTransitionSmooth => _adaptiveTextTransition == "smooth";
+    /// <summary>背景是否跟随平滑亮度；false 表示当拍映射。</summary>
+    [JsonIgnore]
+    public bool BackgroundTransitionSmooth => _adaptiveBackgroundTransition == "smooth";
+
+    private static string NormalizeTransition(string? value) =>
+        string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
+
+    private static string NormalizeLogRoute(string? value) =>
+        value is "filebin" or "qu.ax" or "gofile" ? value : "auto";
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {

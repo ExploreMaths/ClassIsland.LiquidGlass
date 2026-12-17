@@ -167,7 +167,7 @@ internal sealed class DesktopDuplicationCapture : IDisposable
             {
                 if (_skipFirstFrame)
                 {
-                    Diagnostics.Log("[DComp] 已丢弃桌面复制重建后的首帧（黑帧）");
+                    Diagnostics.Log("[CAP] 丢弃重建首帧");
                 }
 
                 _skipFirstFrame = false;

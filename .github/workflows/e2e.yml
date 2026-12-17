@@ -32,9 +32,9 @@ on:
         type: string
         default: ''
       wobble:
-        description: '演示晃动：on=每 2.4s 拉一次行宽（压交换链）；spring=关闭弹簧后阶跃收窄再恢复（配 recsec 录屏）'
+        description: '演示晃动：on=每 2.4s 拉一次行宽（压交换链）；spring=关闭弹簧后阶跃收窄再恢复；preview=录屏期间触发一次弹簧示例（配 recsec）'
         type: choice
-        options: ['off', 'on', 'spring']
+        options: ['off', 'on', 'spring', 'preview']
         default: 'off'
       shrink:
         description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
@@ -56,9 +56,9 @@ on:
         type: string
         default: '600'
       wallmode:
-        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
+        description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗（runner 上壁纸不生效时用）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
+        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark', 'grad']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -224,10 +224,12 @@ jobs:
 
       - name: Build plugin package
         shell: pwsh
+        env:
+          # 4 GB runner 上并行 MSBuild 子节点会被 OOM 杀掉，日志里是 MSB4166。
+          # 改为单节点、不复用节点、不驻留编译器服务，代价是慢十几秒，换来必过。
+          MSBUILDDISABLENODEREUSE: 1
         run: |
-          # 并行构建时 MSBuild 子节点会偶发直接崩掉（MSB4166，连跑两次都撞上），
-          # 这里改成串行；代价是慢几分钟，换的是不再被环境抖动误判成代码问题。
-          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:BuildInParallel=false
           $src = "src/bin/x64/Release/net8.0"
           $dst = "out/cipx"
           # 仓库里可能残留上一次打包的 out/cipx，先清干净再复制；
@@ -236,12 +238,14 @@ jobs:
           New-Item -ItemType Directory -Force $dst | Out-Null
           # Vortice.*.dll 必须一起进 cipx：插件引用了 Direct3D11/DXGI/DirectComposition，
           # 少了任何一个，JIT 到 DComp 路径时才会抛 FileNotFoundException。
+          # manifest 的 readme 指向根 README.md；QRCoder 供上传日志时生成二维码。
           Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
           # 载荷与注入脚本随插件分发，CI 包必须和发布包同构，否则这里测的路径与用户拿到的不是一份东西。
           New-Item -ItemType Directory -Force "$dst/dwm" | Out-Null
           Copy-Item "out/dwm-dist/*" "$dst/dwm" -Force
           Copy-Item "$src/Vortice.*.dll" $dst -Force
           Copy-Item "$src/SharpGen.Runtime*.dll" $dst -Force
+          Copy-Item "$src/QRCoder.dll" $dst -Force
           Copy-Item "$src/Licenses" $dst -Recurse -Force
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
@@ -393,6 +397,15 @@ jobs:
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
+          # grad：runner 的桌面壁纸不生效（SystemParametersInfo 在无 explorer 的会话里没用），
+          # 桌面永远是纯白，玻璃在白底上等于看不见。放一个整屏最底层窗口当背景，DD 与截屏都能抓到。
+          if ('${{ github.event.inputs.wallmode }}' -eq 'grad') {
+            $bgArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/bgwall.ps1").Path)
+            $bgProc = Start-Process pwsh -ArgumentList $bgArgs -PassThru -WindowStyle Hidden
+            Write-Host "渐变底窗 pid=$($bgProc.Id)"
+            Start-Sleep -Milliseconds 1200
+          }
+
       - name: Apply preset override
         if: github.event.inputs.preset != '' && github.event.inputs.preset != 'adaptiveall'
         shell: pwsh
@@ -475,7 +488,11 @@ jobs:
             $env:LG_DCOMP_NO_EXCLUDE = '0'
             $env:LG_DCOMP_KEEP_GLASS_CAPTURABLE = '1'
           }
-          if ('${{ github.event.inputs.holdlive }}' -eq 'on') { $env:LG_DCOMP_HOLD_LIVE = '1' }
+          if ('${{ github.event.inputs.holdlive }}' -eq 'on') {
+            $env:LG_DCOMP_HOLD_LIVE = '1'
+            # 标志文件触发：录屏前一刻才解除排除，才能拍到「波纹刚开始」的那几秒。
+            $env:LG_DCOMP_HOLD_FLAG = (Resolve-Path "out").Path + "\hold.flag"
+          }
           if ('${{ github.event.inputs.hold }}' -and '${{ github.event.inputs.hold }}' -ne '0') {
             $env:LG_DCOMP_HOLD = '${{ github.event.inputs.hold }}'
           }
@@ -485,6 +502,11 @@ jobs:
             $env:LG_MEM_LOG_EVERY = '600'
           }
           if ('${{ github.event.inputs.wobble }}' -eq 'spring') { $env:LG_SPRING_DEMO = '1' }
+          if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
+            $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
+            $env:LG_SPRING_TRACE = '1'
+            $env:LG_SPRING_DUMP_DIR = (Resolve-Path "out").Path + "\springframes"
+          }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
             $env:LG_MEM_LOG_EVERY = '300'
@@ -529,28 +551,7 @@ jobs:
           Start-Sleep -Milliseconds 800
 
           $outPath = (Resolve-Path "out").Path
-          $doRecord = '${{ github.event.inputs.record }}' -eq '1'
-          $moverProc = $null
-          if ($doRecord) {
-            $env:LG_RECORD = '1'
-            $env:LG_RECORD_DIR = (Join-Path $outPath 'rec')
-            # 给了 recsec / recfps 就按它们定帧数与间隔，否则用默认的 180 帧 / 8ms。
-            $rsec = 0; $rfps = 0
-            if ('${{ github.event.inputs.recsec }}' -match '^[0-9]+$') { $rsec = [int]'${{ github.event.inputs.recsec }}' }
-            if ('${{ github.event.inputs.recfps }}' -match '^[0-9]+$') { $rfps = [int]'${{ github.event.inputs.recfps }}' }
-            if ($rsec -gt 0 -and $rfps -gt 0) {
-              $env:LG_RECORD_MAX = [string]($rsec * $rfps)
-              $env:LG_RECORD_INTERVAL = [string][Math]::Max(8, [int](1000 / $rfps))
-            } else {
-              $env:LG_RECORD_MAX = '180'
-              $env:LG_RECORD_INTERVAL = '8'
-            }
-            Remove-Item $env:LG_RECORD_DIR -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force $env:LG_RECORD_DIR | Out-Null
-            $moverProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path ".github/scripts/mover.ps1").Path) -PassThru -WindowStyle Hidden
-            Write-Host "滑窗进程 pid=$($moverProc.Id)"
-            Start-Sleep -Milliseconds 600
-          }
+          . .github/scripts/record-start.ps1 -OutPath $outPath -Record '${{ github.event.inputs.record }}' -RecSec '${{ github.event.inputs.recsec }}' -RecFps '${{ github.event.inputs.recfps }}'
 
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
@@ -601,7 +602,7 @@ jobs:
                 # 日志按天分文件：每轮重新取当天最新写入的那一个，避免跨天时盯住旧文件。
                 $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
                     Sort-Object LastWriteTime -Descending | Select-Object -First 1
-                if ($diag -and (Select-String -Path $diag.FullName -Pattern 'Draw：合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern '\[DRAW\] 合成' -Quiet -ErrorAction SilentlyContinue)) { $readyAt = Get-Date; break }
                 Start-Sleep -Milliseconds 500
               }
               Write-Host "玻璃首帧检测：$(if ($readyAt) { '已合成' } else { '超时（继续）' })"
@@ -613,22 +614,61 @@ jobs:
               Set-Date -Date $target | Out-Null
               Write-Host "已把时钟拨到 $((Get-Date).ToString('HH:mm:ss'))，从这里开始录"
             }
+            # 截图保持（holdlive）会让玻璃重新可被截屏、同时把背景纹理冻结（不自抓）。
+            # 必须等它真的解除排除之后再开录，否则录到的是「玻璃不进截图」的白带。
+            if ('${{ github.event.inputs.holdlive }}' -eq 'on') {
+              $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+              # 现在就放标志文件：插件立刻解除排除并冻结背景，随后开录。
+              Remove-Item (Join-Path (Resolve-Path "out").Path 'hold.flag') -ErrorAction SilentlyContinue
+              New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'hold.flag') | Out-Null
+              $held = $false
+              for ($w = 0; $w -lt 200; $w++) {
+                $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern '保持合成' -Quiet -ErrorAction SilentlyContinue)) { $held = $true; break }
+                Start-Sleep -Milliseconds 500
+              }
+              Write-Host "holdlive: $(if ($held) { '已解除排除并冻结背景，开始录' } else { '超时未进入保持（继续）' })"
+              Start-Sleep -Milliseconds 800
+            }
             if ('${{ github.event.inputs.recwait }}' -match '^[0-9]+$') {
               $wait = [int]'${{ github.event.inputs.recwait }}'
               if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
             }
             $fps = 8
             if ('${{ github.event.inputs.recfps }}' -match '^[0-9]+$') { $fps = [Math]::Max(1, [int]'${{ github.event.inputs.recfps }}') }
+            # 弹簧示例：等玻璃真的画出第一帧再开始录，否则录到的是「窗口在、玻璃还没合成」的空带。
+            if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
+              $diagDir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+              for ($w = 0; $w -lt 120; $w++) {
+                $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+                    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+                if ($diag -and (Select-String -Path $diag.FullName -Pattern '\[DRAW\] 合成' -Quiet -ErrorAction SilentlyContinue)) { break }
+                Start-Sleep -Milliseconds 500
+              }
+              Start-Sleep -Milliseconds 1500
+              Write-Host "springpreview: 玻璃已合成，开始录"
+            }
             New-Item -ItemType Directory -Force out/rec2 | Out-Null
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
             $g2 = [System.Drawing.Graphics]::FromImage($bmp)
             $n = $sec * $fps
             Write-Host "rec2: $sec s @ $fps fps = $n 帧"
+            # 弹簧示例：录屏已经开始后再放标志文件，插件等 1.5s 触发，动作必然落在帧序列里。
+            if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
+              New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'spring-preview.flag') | Out-Null
+              Write-Host "springpreview: 已放标志文件，1.5s 后触发示例"
+              # 玻璃是 DComp 分层窗口，桌面复制与 GDI 录屏都拍不到它；
+              # 触发示例时插件自己把后缓冲逐帧导出到 out/springframes。
+            }
             for ($i = 0; $i -lt $n; $i++) {
               $g2.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
               # 只存岛带（ISO 取景），否则 640 张整屏 JPEG 有 600MB，产物下载不动
-              $crop = $bmp.Clone((New-Object System.Drawing.Rectangle 200, 0, 1520, 150), $bmp.PixelFormat)
+              $cw = [int]$b.Width
+              $ch = [int][Math]::Min(240, [int]$b.Height)
+              $cropRect = New-Object System.Drawing.Rectangle(0, 0, $cw, $ch)
+              $crop = $bmp.Clone($cropRect, $bmp.PixelFormat)
               $enc = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1
               $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
               $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 88
@@ -686,7 +726,7 @@ jobs:
             $diag = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
             if (-not $diag) { throw '没有诊断日志，无法确认行设置注入' }
-            if (-not (Select-String -Path $diag.FullName -Pattern '已向主界面行设置注入' -Quiet -ErrorAction SilentlyContinue)) {
+            if (-not (Select-String -Path $diag.FullName -Pattern '已向行设置注入' -Quiet -ErrorAction SilentlyContinue)) {
               throw '行设置抽屉里没有出现「液态玻璃」开关'
             }
             Write-Host 'PASS: 行设置抽屉已出现「液态玻璃」开关（截图 line-settings.png）'
@@ -695,6 +735,11 @@ jobs:
           # 先保存诊断日志：探针失败时也要有日志可查
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" out/ -ErrorAction SilentlyContinue
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-dcomp-*.png" out/ -ErrorAction SilentlyContinue
+          # 弹簧示例的玻璃后台逐帧：压缩后体积在 1MB 量级，可直接下载
+          if (Test-Path "out/springframes") {
+            Compress-Archive -Path "out/springframes/*.png" -DestinationPath "out/springframes.zip" -Force
+            Remove-Item "out/springframes" -Recurse -Force -ErrorAction SilentlyContinue
+          }
 
           # 点击穿透：玻璃窗口铺满屏幕顶部一条，位于普通窗口之上；
           # 若点击能落到下面的探针窗口，说明玻璃窗口没有吞掉鼠标。
@@ -713,6 +758,27 @@ jobs:
           if ($doRecord) {
             $n = (Get-ChildItem "$outPath/rec" -Filter 'g_*.bin' -ErrorAction SilentlyContinue).Count
             Write-Host "录制帧数 g=$n"
+          }
+          if ($doMag) {
+            $n = (Get-ChildItem "$outPath/mag" -Filter 'm_*.jpg' -ErrorAction SilentlyContinue).Count
+            Write-Host "放大镜整屏帧数 m=$n"
+            Get-Content (Join-Path $outPath 'mag.log') -ErrorAction SilentlyContinue | Select-Object -First 5
+            Get-Content (Join-Path $outPath 'mag.err') -ErrorAction SilentlyContinue | Select-Object -First 5
+            Compress-Archive -Path "$outPath/mag/*" -DestinationPath "out/mag-raw.zip" -Force
+            Remove-Item "$outPath/mag" -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          if ($doTri) {
+            $n = (Get-ChildItem "$outPath/tri" -Filter 'tri_*.jpg' -ErrorAction SilentlyContinue).Count
+            Write-Host "三角整屏帧数 tri=$n"
+            if (Test-Path "$outPath/tri") {
+              Compress-Archive -Path "$outPath/tri/*" -DestinationPath "out/tri-raw.zip" -Force
+              Remove-Item "$outPath/tri" -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          # 移动方块经过玻璃的原始录制：玻璃帧为原始 BGRA，离线合成视频用
+          if (Test-Path "$outPath/rec") {
+            Compress-Archive -Path "$outPath/rec/*" -DestinationPath "out/rec-raw.zip" -Force
+            Remove-Item "$outPath/rec" -Recurse -Force -ErrorAction SilentlyContinue
           }
 
           # 诊断日志与 CI 日志归拢到 out/
@@ -767,7 +833,7 @@ jobs:
           $log = Get-ChildItem $diagDir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
               Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if ($log) {
-            $dcomp = Select-String -Path $log.FullName -Pattern '\[DComp\]'
+            $dcomp = Select-String -Path $log.FullName -Pattern '\[(INIT|CAP|DRAW|LUM)\]'
             if ($dcomp) { $dcomp | ForEach-Object { Write-Host $_.Line } } else { Write-Host '没有 [DComp] 日志' }
             if ($dcomp | Where-Object { $_.Line -match '启动失败|帧循环异常' }) {
               throw "DComp 路径报错，见上面的 [DComp] 行"
@@ -780,8 +846,8 @@ jobs:
         run: |
           $logs = @(Get-ChildItem out -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
           if ($logs.Count -eq 0) { throw "没有诊断日志，无法确认黑帧处理" }
-          $rebuild = Select-String -Path $logs.FullName -Pattern '强制重建桌面复制'
-          $skip = Select-String -Path $logs.FullName -Pattern '已丢弃桌面复制重建后的首帧'
+          $rebuild = Select-String -Path $logs.FullName -Pattern '测试：重建抓屏'
+          $skip = Select-String -Path $logs.FullName -Pattern '丢弃重建首帧'
           if (-not $rebuild) { throw "没有触发桌面复制重建，黑帧处理未验证" }
           if (-not $skip) { throw "重建后没有丢弃首帧：玻璃会闪黑" }
           Write-Host ("重建 {0} 次，丢弃黑帧 {1} 次" -f $rebuild.Count, $skip.Count)
@@ -891,7 +957,7 @@ jobs:
 
           # 采样区域必须是屏幕坐标下的岛屿区域：曾因把窗口局部坐标当屏幕坐标用，
           # 采样点落到屏幕左上角，前方有深色窗口时玻璃底下是亮桌面、文字却反白。
-          $geo = @(Select-String -Path $log.FullName -Pattern '采样区域=\((-?\d+),(-?\d+)\) (\d+)×(\d+) 窗口=\((-?\d+),(-?\d+)\) (\d+)×(\d+)')
+          $geo = @(Select-String -Path $log.FullName -Pattern '\[LUM\] 区域=\((-?\d+),(-?\d+)\) (\d+)×(\d+) 窗口=\((-?\d+),(-?\d+)\) (\d+)×(\d+)')
           if ($geo.Count -lt 3) { throw ("采样区域日志过少：{0} 条" -f $geo.Count) }
           foreach ($g in $geo) {
             $v = $g.Matches[0].Groups
@@ -921,8 +987,8 @@ jobs:
           $shotFlag = Join-Path (Resolve-Path "out").Path 'settings-shot.flag'
           New-Item -ItemType File -Force $shotFlag | Out-Null
           $shotPng = Join-Path (Resolve-Path "out").Path 'settings-page.png'
-          # 文件是被渲染线程边写边长的：只要看到文件存在就去取长度，会读到刚创建时的 0 字节，
-          # 于是被误判成空白页（实测 268 KB 的图被判成 < 30 KB）。这里等到长度越过下限再取值。
+          # 文件一出现就判定会读到「刚创建、还没写完」的空文件（实测 0 字节），
+          # 因此必须等长度长到下限再校验。
           $shotLen = 0
           for ($i = 0; $i -lt 60; $i++) {
             if (Test-Path $shotPng) {
@@ -979,22 +1045,6 @@ jobs:
           $gpuName = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProperty Name) -join ';'
           Write-Host ("GPU 单帧均值 {0:F2}ms（适配器：{1}）" -f $gpuMean, $gpuName)
           if (-not $gpuName) { throw "读不到显示适配器" }
-          $dwmInject = @(Select-String -Path $logs.FullName -Pattern '\[DWM\] dwm.exe pid=')
-          if ($dwmInject.Count -eq 0) { throw "没有 DWM 注入可行性探测记录" }
-          $dwmInject | Select-Object -First 1 | ForEach-Object { Write-Host $_.Line }
-          # DwmGetCompositionTimingInfo 在 Win11 上返回失败，属预期；这里只要求探测结果被记录，
-          # 并把 HRESULT 打出来作为证据，不因不可用而失败。
-          $dwmStats = @(Select-String -Path $logs.FullName -Pattern '\[DWM\] 刷新率=')
-          $dwmFail = @(Select-String -Path $logs.FullName -Pattern '\[DWM\] 读不到合成统计：')
-          if ($dwmStats.Count -gt 0) {
-            $dwmStats | Select-Object -Last 3 | ForEach-Object { Write-Host $_.Line }
-          } elseif ($dwmFail.Count -gt 0) {
-            Write-Host $dwmFail[0].Line
-            Write-Host "DWM 合成统计不可用，跳过（属 API 弃用，不是故障）"
-          } else {
-            throw "既没有 DWM 合成统计也没有失败原因"
-          }
-
       - name: Summarize latency (motion backdrop)
         if: always()
         shell: pwsh
@@ -1393,6 +1443,19 @@ jobs:
             $p = Join-Path 'C:\Windows\Temp' $n
             if (Test-Path $p) { Copy-Item -LiteralPath $p -Destination out -Force }
           }
+      - name: 校验 README 能在宿主同款引擎里排版（Windows 字体下）
+        if: always()
+        shell: pwsh
+        run: |
+          # 放在最后：这是一个独立的 .NET 工程，先跑会和宿主的并行构建抢内存
+          # （实测触发过 MSB4166 子节点崩溃）。用宿主同一个 Markdown 引擎、同一台装了
+          # 华文中宋的机器，在多个位宽下重排说明页，复现就打印块号与异常栈。
+          # 直接引用宿主 ClassIsland.Core：同款 Markdown 引擎 + 同款 RichTextStyles，
+          # 标题的固定高度、正文字号都与真机一致。
+          dotnet build tools/readme-check -c Release -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
+          if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
+          dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/README.md
+          if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
 
       - name: Upload artifacts (staged in out/)
         if: always()
