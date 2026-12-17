@@ -3039,6 +3039,14 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[5] = {};
     if (id < 1 || id > 4) return;
     const LONG n = InterlockedIncrement(&hits[id]);
+    // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
+    if (id == 4 && n > 2 && g_ctx && g_rtTex && g_band &&
+        GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
+    {
+        D3D11_BOX mb = {};
+        mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &mb);
+    }
     if (n > 8) return;
     char buf[1400];
     int off = 0;
