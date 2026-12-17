@@ -2974,6 +2974,7 @@ extern "C" void DwmPassTick(void* self)
 
 /// CDDisplayRenderTarget::RenderAndPresent 的入口回调：只做目标发现，
 /// 不在这里访问 g_ctx，避免跨线程操作 DWM 的立即上下文。
+static bool safe_read_ptr(const void* p, void* out);
 static const char* which_module(const void* p, unsigned long* rva)
 {
     static const char* names[] = { "dwmcore.dll", "d3d11.dll", "dxgi.dll", "d3d10warp.dll" };
