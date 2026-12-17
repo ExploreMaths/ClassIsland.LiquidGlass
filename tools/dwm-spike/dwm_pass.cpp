@@ -41,6 +41,10 @@ static volatile LONG g_framesDrawn = 0;
 static volatile LONG g_inPayload = 0;
 static volatile LONG g_targetSwitches = 0;
 static volatile LONG g_targetRejects = 0;
+// 待切换的 DWM 桌面渲染目标：在挂钩回调里只登记并加引用，等下一次合成线程进入 PostRender 时再切换，避免在 DWM 绑定目标的调用中途释放资源。
+static ID3D11Texture2D* g_pendingTarget = nullptr;
+static D3D11_TEXTURE2D_DESC g_pendingDesc = {};
+static volatile LONG g_hasPendingTarget = 0;
 static volatile LONG g_ready = 0;
 static volatile LONG g_stop = 0;
 static HANDLE g_firstHit = nullptr;
@@ -1953,7 +1957,6 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
         return;
     }
     ID3D11Device* dev = nullptr;
-    res = nullptr;
     tex->GetDevice(&dev);
     if (!dev || dev != g_dev)
     {
@@ -1962,17 +1965,35 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
         return;
     }
     dev->Release();
-
-    ID3D11Texture2D* old = g_rtTex;
-    g_rtTex = tex; // 接管 QueryInterface 带来的引用
-    g_rtDesc = desc;
-    // 旧目标上画的玻璃状态不能带到新目标：释放整条管线，下一帧按新目标重建。
-    glass_pipe_release();
-    g_pipe.cleanValid = false;
-    g_pipe.lastUsed = 0;
+    ID3D11Texture2D* oldPending = g_pendingTarget;
+    g_pendingTarget = tex; // 持有 QueryInterface 增加的一份引用
+    g_pendingDesc = desc;
+    InterlockedExchange(&g_hasPendingTarget, 1);
     const LONG n = InterlockedIncrement(&g_targetSwitches);
     if (n <= 16)
-        logf("渲染目标切换 #%ld：%ux%u（旧 %p -> 新 %p）", (long)n, desc.Width, desc.Height, old, g_rtTex);
+        logf("登记渲染目标切换 #%ld：%ux%u（待切换，旧 %p -> 新 %p）", (long)n, desc.Width, desc.Height, oldPending ? oldPending : g_rtTex, tex);
+    if (oldPending) oldPending->Release();
+}
+
+/// 在合成线程上应用已登记的渲染目标切换；旧目标上画的玻璃状态不能带到新目标。
+static void glass_apply_pending_target(void)
+{
+    if (InterlockedCompareExchange(&g_hasPendingTarget, 0, 0) == 0) return;
+    ID3D11Texture2D* tex = nullptr;
+    D3D11_TEXTURE2D_DESC desc = {};
+    // 与挂钩线程的登记简单串行：先取走当前待切换目标。
+    InterlockedExchange(&g_hasPendingTarget, 0);
+    tex = g_pendingTarget;
+    desc = g_pendingDesc;
+    g_pendingTarget = nullptr;
+    if (!tex) return;
+    ID3D11Texture2D* old = g_rtTex;
+    g_rtTex = tex;
+    g_rtDesc = desc;
+    glass_pipe_release();
+    const LONG n = InterlockedIncrement(&g_targetSwitches);
+    if (n <= 32)
+        logf("应用渲染目标切换：%ux%u（旧 %p -> 新 %p）", desc.Width, desc.Height, old, g_rtTex);
     if (old) old->Release();
 }
 
@@ -2687,6 +2708,8 @@ extern "C" void DwmPassTick(void* self)
     if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
     if (!g_ctx) return;
 
+    glass_apply_pending_target();
+
     if (!g_rtTex)
     {
         if (!prepare(nullptr))
@@ -2771,6 +2794,13 @@ extern "C" void DwmPassTick(void* self)
     InterlockedExchange(&g_inPayload, 1);
     const bool drawn = glass_pipe_frame();
     InterlockedExchange(&g_inPayload, 0);
+    static LONG lastLoggedSwitch = 0;
+    const LONG swNow = InterlockedCompareExchange(&g_targetSwitches, 0, 0);
+    if (swNow != lastLoggedSwitch && swNow <= 20)
+    {
+        lastLoggedSwitch = swNow;
+        logf("渲染目标切换后完成一帧 帧=%ld 绘制=%d 切换次数=%ld", frame, drawn ? 1 : 0, swNow);
+    }
     // 定期记录一次合成器当前绑定的渲染目标，便于排查壁纸切换等场景下画面为何不可见。
     {
         static DWORD lastDiagMs = 0;
