@@ -37,6 +37,10 @@
 static HANDLE g_log = INVALID_HANDLE_VALUE;
 static volatile LONG g_hits = 0;
 static volatile LONG g_framesDrawn = 0;
+// 载荷自己在合成线程上绑定离屏渲染目标时置 1，避免把自绘目标误当成桌面合成目标。
+static volatile LONG g_inPayload = 0;
+static volatile LONG g_targetSwitches = 0;
+static volatile LONG g_targetRejects = 0;
 static volatile LONG g_ready = 0;
 static volatile LONG g_stop = 0;
 static HANDLE g_firstHit = nullptr;
@@ -291,10 +295,12 @@ static void* find_object(HMODULE wantMod, uintptr_t wantRva, const char* label)
 static volatile LONG g_ctxHits[64] = {};
 
 static bool prepare(ID3D11RenderTargetView* bound);
+static void glass_switch_target(ID3D11RenderTargetView* rtv);
 
 extern "C" void DwmCtxTick(void* self, int slot)
 {
     if (!self || slot < 0 || slot >= 64) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
 
     const LONG n = InterlockedIncrement(&g_ctxHits[slot]);
     if (n == 1)
@@ -314,11 +320,20 @@ extern "C" void DwmCtxTick(void* self, int slot)
     }
 
     // 绑定渲染目标的那一刻参数里就有视图数组，直接取用，比事后再问上下文更可靠。
-    if (g_rtTex || !viewArray || numViews < 1) return;
     if (slot != 33 && slot != 34) return;
+    if (!viewArray || numViews < 1) return;
+    if (g_ctx && self != (void*)g_ctx) return;
 
     ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)viewArray;
     if (!rtv) return;
+
+    if (g_rtTex)
+    {
+        // DWM 更换桌面呈现目标（换壁纸、呈现链重建）时跟随切换，否则载荷会继续画进
+        // 已经不再显示的旧纹理，表现为玻璃突然消失。
+        glass_switch_target(rtv);
+        return;
+    }
 
     rtv->AddRef();
     if (!prepare(rtv))
@@ -1872,6 +1887,9 @@ static bool glass_pipe_ensure()
 static void glass_pipe_release()
 {
     if (g_pipe.frameRtv) { g_pipe.frameRtv->Release(); g_pipe.frameRtv = nullptr; }
+    if (g_pipe.clean) { g_pipe.clean->Release(); g_pipe.clean = nullptr; }
+    g_pipe.cleanValid = false;
+    g_pipe.lastUsed = 0;
     g_pipe.source.release();
     g_pipe.down.release();
     g_pipe.mid.release();
@@ -1888,6 +1906,63 @@ static void glass_pipe_release()
     g_pipe.ovVer = 0;
     g_pipe.ovValid = false;
     g_pipe.ready = false;
+}
+
+/// DWM 绑定了与当前不同的桌面渲染目标：只接受与当前屏幕同尺寸、非多采样的 8 位目标。
+/// 其余候选多为合成中间表面，忽略之，避免把玻璃画到不可见的临时纹理上。
+static void glass_switch_target(ID3D11RenderTargetView* rtv)
+{
+    if (!rtv || !g_rtTex || !g_ctx) return;
+    ID3D11Resource* res = nullptr;
+    rtv->GetResource(&res);
+    if (!res) return;
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) || !tex)
+    {
+        res->Release();
+        return;
+    }
+    res->Release();
+    if (tex == g_rtTex)
+    {
+        tex->Release();
+        return;
+    }
+    D3D11_TEXTURE2D_DESC desc = {};
+    tex->GetDesc(&desc);
+    const bool sameSize = desc.Width == g_rtDesc.Width && desc.Height == g_rtDesc.Height;
+    const bool fmtOk = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+    if (!sameSize || !fmtOk || desc.SampleDesc.Count > 1)
+    {
+        const LONG r = InterlockedIncrement(&g_targetRejects);
+        if (r <= 12)
+            logf("渲染目标候选忽略 %ux%u fmt=%u 采样=%u", desc.Width, desc.Height,
+                 (unsigned)desc.Format, desc.SampleDesc.Count);
+        tex->Release();
+        return;
+    }
+    ID3D11Device* dev = nullptr;
+    res = nullptr;
+    tex->GetDevice(&dev);
+    if (!dev || dev != g_dev)
+    {
+        if (dev) dev->Release();
+        tex->Release();
+        return;
+    }
+    dev->Release();
+
+    ID3D11Texture2D* old = g_rtTex;
+    g_rtTex = tex; // 接管 QueryInterface 带来的引用
+    g_rtDesc = desc;
+    // 旧目标上画的玻璃状态不能带到新目标：释放整条管线，下一帧按新目标重建。
+    glass_pipe_release();
+    g_pipe.cleanValid = false;
+    g_pipe.lastUsed = 0;
+    const LONG n = InterlockedIncrement(&g_targetSwitches);
+    if (n <= 16)
+        logf("渲染目标切换 #%ld：%ux%u（旧 %p -> 新 %p）", (long)n, desc.Width, desc.Height, old, g_rtTex);
+    if (old) old->Release();
 }
 
 /// 按单条带半分辨率尺寸准备投影/内阴影离屏纹理；尺寸不变时复用。
@@ -2681,14 +2756,20 @@ extern "C" void DwmPassTick(void* self)
     g_lastDrawMs = now;
 
     // 玻璃管线不可用时退回近似的 CPU 实现，保证仍有画面可看。
-    if (!glass_pipe_frame())
+    // 自绘期间会绑定离屏目标，屏蔽上下文钩子，防止被误判为桌面目标切换。
+    InterlockedExchange(&g_inPayload, 1);
+    const bool drawn = glass_pipe_frame();
+    InterlockedExchange(&g_inPayload, 0);
+    if (!drawn)
     {
         static bool cpuDone = false;
         if (!cpuDone && frame == 1)
         {
             cpuDone = true;
             logf("玻璃 GPU：管线不可用，退回 CPU 近似");
+            InterlockedExchange(&g_inPayload, 1);
             apply_glass_demo();
+            InterlockedExchange(&g_inPayload, 0);
         }
     }
 }
