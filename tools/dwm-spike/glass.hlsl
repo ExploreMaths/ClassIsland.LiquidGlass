@@ -437,3 +437,13 @@ float4 PSComposite(VSOut i) : SV_TARGET
     outAlpha = outAlpha + shadow * shadowScale * (1.0 - outAlpha);
     return float4(outColor, saturate(outAlpha));
 }
+
+// —— DWM 载荷专用：把宿主前景图层（文字、图标；直通 alpha 转预乘 BGRA）叠回玻璃之上 ——
+// 参数约定：OX/OY=条带屏幕像素原点，BX/BY=条带尺寸，SX/SY=图层尺寸，TX/TY=图层屏幕像素原点。
+float4 PSOverlay(VSOut i) : SV_TARGET
+{
+    float2 screenPx = float2(OX, OY) + i.uv * float2(BX, BY);
+    float2 op = screenPx - float2(TX, TY);
+    if (op.x < 0.0 || op.y < 0.0 || op.x >= SX || op.y >= SY) return float4(0, 0, 0, 0);
+    return Src.Sample(Samp, op / float2(max(SX, 1.0), max(SY, 1.0)));
+}

@@ -324,6 +324,9 @@ public sealed class LiquidGlassSurface : Control
         _backdrop?.Dispose();
         _backdrop = null;
         _backdropTried = false;
+        _dwmWriter?.Dispose();
+        _dwmWriter = null;
+        DisposeDwmOverlay();
         _timer?.Stop();
         _timer = null;
         RestoreForeground();
@@ -582,6 +585,12 @@ public sealed class LiquidGlassSurface : Control
             WatchDwmPayload();
             if (!_dwmFallback)
             {
+                // 载荷在整帧合成之后才画玻璃，宿主自身的文字/图标需另行交给载荷叠回玻璃之上。
+                if (TryGetScreenRect(out var ovRect))
+                {
+                    PushDwmOverlay(ovRect, _windowPixelScale > 0.05f ? _windowPixelScale : 1.0);
+                }
+
                 // 载荷在线时不再创建回退窗口，但文字反色、行内 Run 同步与巡检节拍必须与 DComp 路径一致。
                 ApplyPendingForegroundIfPresented();
                 SyncTextForeground();
@@ -2330,6 +2339,132 @@ public sealed class LiquidGlassSurface : Control
         if (changed)
         {
             Avalonia.Threading.Dispatcher.UIThread.Post(() => StepAdaptiveForeground(0));
+        }
+    }
+
+    private RenderTargetBitmap? _ovRtb;
+    private WriteableBitmap? _ovWb;
+    private System.IO.FileStream? _ovStream;
+    private byte[]? _ovBuf;
+    private int _ovW;
+    private int _ovH;
+    private double _ovDpi;
+    private uint _ovVersion;
+    private long _ovAt;
+    private int _ovErrLogged;
+
+    private void DisposeDwmOverlay()
+    {
+        _ovRtb?.Dispose();
+        _ovRtb = null;
+        _ovWb?.Dispose();
+        _ovWb = null;
+        _ovStream?.Dispose();
+        _ovStream = null;
+        _ovBuf = null;
+    }
+
+    /// <summary>
+    /// 把宿主窗口的可见内容（文字、图标等，透明背景）离屏渲染成预乘 BGRA 位图并写入固定文件，
+    /// 供合成器载荷在画完玻璃之后按条带裁剪叠回，保证文字清晰且层级在玻璃之上（与 DComp 路径一致）。
+    /// 渲染按约 70ms 节流，仅在载荷在线（<c>!_dwmFallback</c>）时调用。
+    /// </summary>
+    private void PushDwmOverlay(Avalonia.Rect pxRect, double scale)
+    {
+        var now = Environment.TickCount64;
+        if (now - _ovAt < 70)
+        {
+            return;
+        }
+
+        _ovAt = now;
+        try
+        {
+            var visual = TopLevel.GetTopLevel(this) as Visual;
+            if (visual == null || scale <= 0.05)
+            {
+                return;
+            }
+
+            var w = Math.Max(1, (int)Math.Round(pxRect.Width));
+            var h = Math.Max(1, (int)Math.Round(pxRect.Height));
+            if (w > 4096 || h > 4096)
+            {
+                return;
+            }
+
+            var dpi = 96.0 * scale;
+            if (_ovRtb == null || _ovW != w || _ovH != h || Math.Abs(_ovDpi - dpi) > 0.01)
+            {
+                _ovRtb?.Dispose();
+                _ovWb?.Dispose();
+                _ovRtb = new RenderTargetBitmap(new PixelSize(w, h), new Vector(dpi, dpi));
+                _ovWb = new WriteableBitmap(new PixelSize(w, h), new Vector(dpi, dpi),
+                    Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
+                _ovW = w;
+                _ovH = h;
+                _ovDpi = dpi;
+                _ovBuf = new byte[w * h * 4];
+            }
+
+            using (var ctx = _ovRtb.CreateDrawingContext(true))
+            {
+                var brush = new VisualBrush(visual) { Stretch = Stretch.None };
+                ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w / scale, h / scale));
+            }
+
+            var buf = _ovBuf!;
+            using (var fb = _ovWb!.Lock())
+            {
+                _ovRtb.CopyPixels(fb, Avalonia.Platform.AlphaFormat.Premul);
+                var stride = fb.RowBytes;
+                if (stride == w * 4)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(fb.Address, buf, 0, buf.Length);
+                }
+                else
+                {
+                    for (var y = 0; y < h; y++)
+                    {
+                        System.Runtime.InteropServices.Marshal.Copy(fb.Address + y * stride, buf, y * w * 4, w * 4);
+                    }
+                }
+            }
+
+            var path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "Temp", "ClassIsland.LiquidGlass.dwmoverlay.bin");
+            var total = 32 + buf.Length;
+            if (_ovStream == null)
+            {
+                _ovStream = new System.IO.FileStream(path, System.IO.FileMode.Create,
+                    System.IO.FileAccess.ReadWrite, System.IO.FileShare.ReadWrite, 64 * 1024, System.IO.FileOptions.None);
+                _ovStream.SetLength(total);
+            }
+            else if (_ovStream.Length != total)
+            {
+                _ovStream.SetLength(total);
+            }
+
+            _ovStream.Seek(32, System.IO.SeekOrigin.Begin);
+            _ovStream.Write(buf, 0, buf.Length);
+            _ovVersion++;
+            var header = new byte[32];
+            BitConverter.GetBytes(0x314F564Cu).CopyTo(header, 0);
+            BitConverter.GetBytes(_ovVersion).CopyTo(header, 4);
+            BitConverter.GetBytes(w).CopyTo(header, 8);
+            BitConverter.GetBytes(h).CopyTo(header, 12);
+            BitConverter.GetBytes((int)Math.Round(pxRect.X)).CopyTo(header, 16);
+            BitConverter.GetBytes((int)Math.Round(pxRect.Y)).CopyTo(header, 20);
+            _ovStream.Seek(0, System.IO.SeekOrigin.Begin);
+            _ovStream.Write(header, 0, header.Length);
+            _ovStream.Flush();
+        }
+        catch (Exception ex)
+        {
+            if (_ovErrLogged++ < 3)
+            {
+                Diagnostics.Log("[DWM] 前景图层渲染失败 " + ex.GetType().Name + " " + ex.Message);
+            }
         }
     }
 
