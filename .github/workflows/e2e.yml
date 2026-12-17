@@ -1109,6 +1109,24 @@ jobs:
           $path = 'ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json'
           $json = Get-Content $path -Raw | ConvertFrom-Json
           $json | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $false -Force
+          # 比对场景改用「带全部效果」的自定义材质：模糊 8、饱和度 1.4、表面 5%、
+          # 内阴影 0.3、色散开启、深度折射开启；默认 Adaptive 预设下这些项为 0/关闭，
+          # 只比折射与边光不足以验证载荷的模糊、内阴影、色散分支。
+          # 表面只取 5%：等效亮度 = raw*0.95+0.05，渐变壁纸下约 0.385，仍低于白字阈值 0.42，
+          # 后续亮度反色断言维持白字档不变。
+          $json | Add-Member -NotePropertyName Preset -NotePropertyValue 'custom' -Force
+          $json | Add-Member -NotePropertyName RefractionHeight -NotePropertyValue 12 -Force
+          $json | Add-Member -NotePropertyName RefractionAmount -NotePropertyValue 24 -Force
+          $json | Add-Member -NotePropertyName BlurRadius -NotePropertyValue 8 -Force
+          $json | Add-Member -NotePropertyName Saturation -NotePropertyValue 1.4 -Force
+          $json | Add-Member -NotePropertyName SurfaceOpacity -NotePropertyValue 0.05 -Force
+          $json | Add-Member -NotePropertyName HighlightOpacity -NotePropertyValue 1 -Force
+          $json | Add-Member -NotePropertyName InnerShadowOpacity -NotePropertyValue 0.3 -Force
+          $json | Add-Member -NotePropertyName ShadowRadius -NotePropertyValue 24 -Force
+          $json | Add-Member -NotePropertyName DepthEffect -NotePropertyValue $true -Force
+          $json | Add-Member -NotePropertyName ChromaticAberration -NotePropertyValue $true -Force
+          $json | Add-Member -NotePropertyName AdaptiveForeground -NotePropertyValue $true -Force
+          $json | Add-Member -NotePropertyName AdaptiveBackground -NotePropertyValue $false -Force
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
 
           # 逐像素比对必须有一块平滑背景：CI 原来那张壁纸本身就是文字图案，
@@ -1296,6 +1314,11 @@ jobs:
           if ($ptext -notmatch '首帧写入完成') { throw '载荷没有完成首帧绘制' }
           if ($ptext -notmatch '首帧取证区域还原一致') { throw '载荷首帧测试色带没有正确还原' }
           if ($ptext -notmatch '已接上宿主的参数文件') { throw '载荷没有读到宿主的参数' }
+          # 全套材质必须真的写到了载荷：模糊/内阴影非零、色散与深度折射开启。
+          if ($ptext -notmatch '材质[^\r\n]*模糊=(?!0\.0)[0-9.]+') { throw '载荷材质参数没有模糊' }
+          if ($ptext -notmatch '材质[^\r\n]*内阴影=(?!0\.00)[0-9.]+') { throw '载荷材质参数没有内阴影' }
+          if ($ptext -notmatch '材质[^\r\n]*色散=1') { throw '载荷材质参数没有开启色散' }
+          if ($ptext -notmatch '材质[^\r\n]*深度=1') { throw '载荷材质参数没有开启深度折射' }
           # 第 N 帧的条带数应与宿主写入的一致，用来区分"读了参数"与"还在用默认布置"。
           $bandLine = ($ptext -split "`n" | Where-Object { $_ -match '玻璃管线：第 \d+ 帧' } | Select-Object -Last 1)
           if (-not $bandLine) { throw '载荷没有连续绘制的帧记录' }
