@@ -1354,10 +1354,10 @@ jobs:
           }
 
           # 逐像素直接相减会被岛屿文字污染：两张图的时钟秒数必然不同，笔画位置也差一两像素。
-          # 因此按 12×12 单元格取 3×3 采样的均值再比。
+          # 因此按单元格取 3×3 采样的均值再比；单元格取 6×6，让文字之间的平滑背景也能凑够样本量。
           # 掩膜用载荷导出的「画玻璃之前的整帧」：折射会把 20px 外的像素位移进来，
           # 邻域里只要出现笔画，这块玻璃就已经被污染，不参与判定。
-          $cell = 12
+          $cell = 6
           $inSum = 0.0; $inCells = 0; $inWorst = 0.0; $inSkipped = 0
           foreach ($band in $bands)
           {
@@ -1367,13 +1367,19 @@ jobs:
               for ($cx = $x0; $cx + $cell -le ($x0 + $ww); $cx += $cell)
               {
                 $ra = 0.0; $ga = 0.0; $ba = 0.0; $rb = 0.0; $gb = 0.0; $bb = 0.0
-                foreach ($oy in 3, ($cell / 2), ($cell - 4))
+                foreach ($oy in 1, ($cell / 2), ($cell - 2))
                 {
-                  foreach ($ox in 3, ($cell / 2), ($cell - 4))
+                  foreach ($ox in 1, ($cell / 2), ($cell - 2))
                   {
                     $ca = $layer.GetPixel($lx0 + ($cx - $x0) + $ox, $ly0 + ($cy - $y0) + $oy)
                     $cb = $b.GetPixel($cx + $ox, $cy + $oy)
-                    $ra += $ca.R; $ga += $ca.G; $ba += $ca.B
+                    $cs = $src.GetPixel($cx + $ox, $cy + $oy)
+                    # 参照图层导出的是「直通 alpha 的玻璃层 RGBA」，屏幕上的真实颜色是它按 alpha
+                    # 盖在桌面背景上的结果；直接拿图层 RGB 比载荷整帧会把 1-alpha 的背景差异也算进去。
+                    $la = $ca.A / 255.0
+                    $ra += $ca.R * $la + $cs.R * (1.0 - $la)
+                    $ga += $ca.G * $la + $cs.G * (1.0 - $la)
+                    $ba += $ca.B * $la + $cs.B * (1.0 - $la)
                     $rb += $cb.R; $gb += $cb.G; $bb += $cb.B
                   }
                 }

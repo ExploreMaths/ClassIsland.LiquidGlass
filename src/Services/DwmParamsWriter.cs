@@ -135,43 +135,44 @@ internal sealed class DwmParamsWriter : IDisposable
     /// 写入一帧参数。<paramref name="rects"/> 为窗口内 DIP 坐标，
     /// <paramref name="origin"/> 为窗口左上角的屏幕物理像素坐标，<paramref name="scale"/> 为缩放。
     /// </summary>
-    public void Update(GlassRect[] rects, int originX, int originY, double scale, GlassSettings settings,
-        Func<IntPtr>? glassHwnd)
+    public void Update(GlassRect[] rects, int originX, int originY, double scale, GlassStyle style,
+        GlassSettings settings, Func<IntPtr>? glassHwnd)
     {
-        if (_view == IntPtr.Zero || rects.Length == 0)
+        if (_view == IntPtr.Zero && _paramsFile == null)
         {
             return;
         }
 
-        var style = settings;
+        // 无可见行时仍须落盘一帧 Active=0 的参数：载荷据此停止作画并把上一帧玻璃从合成帧里还原，
+        // 否则玻璃会停在最后一帧不动，表现为长度与背景一起卡死。
         var block = new ParamsBlock
         {
             Version = 2,
-            Active = 1,
+            Active = rects.Length > 0 ? 1u : 0u,
             ScreenX = 0,
             ScreenY = 0,
             ScreenW = 0,
             ScreenH = 0,
-            // 折射高度、折射量、模糊半径与描边一样都是逻辑像素，必须和条带几何使用同一个缩放系数，
+            // 折射高度、折射量、模糊半径、阴影半径与描边一样都是逻辑像素，必须和条带几何使用同一个缩放系数，
             // 否则高 DPI 下玻璃的折射与模糊会比 DComp 路径弱一档（1.6 倍缩放时恰好差 60%）。
-            RefractionHeight = (float)(Math.Max(1, style.ActiveRefractionHeight) * scale),
-            RefractionAmount = (float)(style.ActiveRefractionAmount * scale),
-            BlurRadius = (float)(style.ActiveBlurRadius * scale),
-            Saturation = (float)style.ActiveSaturation,
-            Brightness = 0,
-            Contrast = 1,
-            SurfaceOpacity = (float)style.ActiveSurfaceOpacity,
-            HighlightOpacity = (float)style.ActiveHighlightOpacity,
-            InnerShadowOpacity = (float)style.ActiveInnerShadowOpacity,
+            RefractionHeight = (float)(Math.Max(1, style.RefractionHeight) * scale),
+            RefractionAmount = (float)(style.RefractionAmount * scale),
+            BlurRadius = (float)(style.BlurRadius * scale),
+            Saturation = (float)style.Saturation,
+            Brightness = (float)style.Brightness,
+            Contrast = (float)style.Contrast,
+            SurfaceOpacity = (float)style.SurfaceOpacity,
+            HighlightOpacity = (float)style.HighlightOpacity,
+            InnerShadowOpacity = (float)style.InnerShadowOpacity,
             StrokeWidth = (float)Math.Max(1.0, Math.Ceiling(0.5 * scale) * 2.0),
             StrokeBlur = (float)(0.25 * scale),
-            ShadowRadius = (float)style.ActiveShadowRadius,
-            Chromatic = (uint)(style.ActiveChromaticAberration ? 1 : 0),
-            DepthEffect = (uint)(style.ActiveDepthEffect ? 1 : 0),
-            HighlightStyle = style.ActiveHighlightStyle switch
+            ShadowRadius = (float)(style.ShadowRadius * scale),
+            Chromatic = (uint)(style.ChromaticAberration ? 1 : 0),
+            DepthEffect = (uint)(style.DepthEffect ? 1 : 0),
+            HighlightStyle = style.HighlightStyle switch
             {
-                "ambient" => 1u,
-                "plain" => 2u,
+                Rendering.HighlightStyle.Ambient => 1u,
+                Rendering.HighlightStyle.Plain => 2u,
                 _ => 0u
             },
             Bands = new BandParam[BandCapacity],
@@ -237,7 +238,10 @@ internal sealed class DwmParamsWriter : IDisposable
 
         block.OccluderCount = occ;
 
-        Marshal.StructureToPtr(block, _view, false);
+        if (_view != IntPtr.Zero)
+        {
+            Marshal.StructureToPtr(block, _view, false);
+        }
 
         if (_paramsFile != null)
         {
@@ -321,6 +325,34 @@ internal sealed class DwmParamsWriter : IDisposable
         finally
         {
             CloseHandle(map);
+        }
+    }
+
+    /// <summary>
+    /// 读取载荷回传的背景原始亮度（0..1）；尚未回传或无效时返回负数。
+    /// 载荷每约 70ms 把玻璃带中心 70% 区域的平均亮度写进参数文件头的保留字段（偏移 12）。
+    /// </summary>
+    public static float ReadReaderLuminance()
+    {
+        try
+        {
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+                "Temp", ParamsFileName);
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                FileShare.ReadWrite, 64, FileOptions.None);
+            var buf = new byte[4];
+            stream.Seek(12, SeekOrigin.Begin);
+            if (stream.Read(buf, 0, 4) != 4)
+            {
+                return -1f;
+            }
+
+            var value = BitConverter.ToSingle(buf, 0);
+            return float.IsFinite(value) && value > 0f && value <= 1.001f ? value : -1f;
+        }
+        catch (Exception)
+        {
+            return -1f;
         }
     }
 

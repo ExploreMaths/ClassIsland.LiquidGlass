@@ -463,11 +463,14 @@ public sealed class LiquidGlassSurface : Control
 
         // 2.0 仅有 DirectComposition 一条渲染路径：无 backdrop 时不绘制玻璃，
         // 失败原因记录于 LastCompositionError，并在设置页显示。
-        if (_backdrop == null)
+        // 合成器载荷路径（_dwmWriter 已建立）同样需要继续巡检：几何、材质与反色都靠这条链路写出，
+        // 因此只有两条路径都不可用时才提前退出。
+        if (_backdrop == null && _dwmWriter == null)
         {
             SetTickInterval(false, idle: true);
             return;
         }
+        var dwmActive = _dwmWriter != null && !_dwmFallback;
 
         if (_backdrop != null && _backdrop.HasStopped)
         {
@@ -493,7 +496,7 @@ public sealed class LiquidGlassSurface : Control
                 {
                     _dwmWriter.Update(Array.Empty<GlassRect>(), (int)Math.Round(emptyWin.X),
                         (int)Math.Round(emptyWin.Y), _windowPixelScale > 0.05f ? _windowPixelScale : 1.0,
-                        _settings, GetGlassHwnd);
+                        BuildStyle(), _settings, GetGlassHwnd);
                 }
 
                 Diagnostics.Log("[DRAW] 无可见行，隐藏玻璃");
@@ -505,16 +508,24 @@ public sealed class LiquidGlassSurface : Control
 
         // 自适应预设的模糊与饱和度均来源于亮度。DComp 路径没有旧抓屏管线，
         // 必须主动将亮度送入 StepAdaptive*，否则 _dynBlur 始终保持初值。
-        // 合成器路径（dwm）不创建回退窗口，这里必须整体跳过：
-        // 直接访问 _backdrop 会每拍抛 NullReferenceException，而 tick 的异常被吞掉，
-        // 表现为「行数为 0、参数一帧都不写」，且宿主日志里只有一行笼统的空引用。
-        if (_backdrop != null)
+        // 合成器路径（dwm）不创建回退窗口，直接访问 _backdrop 会每拍抛 NullReferenceException，
+        // 因此这里只在有回退窗口时写它的字段；载荷在线时由载荷回传亮度，下面的 PollDwmLuminance 接管。
+        if (_backdrop != null || dwmActive)
         {
-            _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+            if (_backdrop != null)
+            {
+                _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+            }
+
             SyncNotificationForeground();
             StepForegroundFreeze();
             if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
             {
+                if (dwmActive)
+                {
+                    PollDwmLuminance();
+                }
+
                 StepAdaptiveForeground(dt);
                 StepAdaptiveBackground(dt);
             }
@@ -558,7 +569,7 @@ public sealed class LiquidGlassSurface : Control
             if (TryGetScreenRect(out var winPx))
             {
                 _dwmWriter.Update(rects.ToArray(), (int)Math.Round(winPx.X), (int)Math.Round(winPx.Y),
-                    _windowPixelScale > 0.05f ? _windowPixelScale : 1.0, _settings, GetGlassHwnd);
+                    _windowPixelScale > 0.05f ? _windowPixelScale : 1.0, BuildStyle(), _settings, GetGlassHwnd);
                 _dwmWinRectOk = true;
             }
 
@@ -571,6 +582,11 @@ public sealed class LiquidGlassSurface : Control
             WatchDwmPayload();
             if (!_dwmFallback)
             {
+                // 载荷在线时不再创建回退窗口，但文字反色、行内 Run 同步与巡检节拍必须与 DComp 路径一致。
+                ApplyPendingForegroundIfPresented();
+                SyncTextForeground();
+                var springingDwm = !_wobble.IsIdle;
+                SetTickInterval(springingDwm, idle: _pendingGray < 0 && !springingDwm);
                 return;
             }
         }
@@ -2273,6 +2289,48 @@ public sealed class LiquidGlassSurface : Control
         _dwmFallback = true;
         Diagnostics.Log($"[DWM] 载荷心跳未出现（等待 {(now - _dwmWriterStartAt).TotalSeconds:F0}s），回退到插件自绘玻璃");
         StartBackdrop();
+    }
+
+    private readonly double[] _dwmLumHistory = new double[3];
+    private int _dwmLumIndex;
+    private int _dwmLumFilled;
+
+    /// <summary>
+    /// 读取合成器载荷回传的背景原始亮度（0..1；无效时为负），
+    /// 按 DComp 路径同一口径换成叠加表面后的等效亮度并做三点中位数，
+    /// 结果写入 <c>_luminanceTarget</c> 供文字反色与自适应材质使用。
+    /// </summary>
+    private void PollDwmLuminance()
+    {
+        var raw = Services.DwmParamsWriter.ReadReaderLuminance();
+        if (raw <= 0f || raw > 1.001f)
+        {
+            return;
+        }
+
+        var surface = Math.Clamp(_settings.ActiveSurfaceOpacity, 0.0, 1.0);
+        var lum = raw * (1.0 - surface) + surface;
+        _dwmLumHistory[_dwmLumIndex] = lum;
+        _dwmLumIndex = (_dwmLumIndex + 1) % _dwmLumHistory.Length;
+        if (_dwmLumFilled < _dwmLumHistory.Length)
+        {
+            _dwmLumFilled++;
+        }
+
+        if (_dwmLumFilled == _dwmLumHistory.Length)
+        {
+            var a = _dwmLumHistory[0];
+            var b = _dwmLumHistory[1];
+            var c = _dwmLumHistory[2];
+            lum = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
+        }
+
+        var changed = Math.Abs(_luminanceTarget - (float)lum) > 0.001f;
+        _luminanceTarget = (float)lum;
+        if (changed)
+        {
+            Avalonia.Threading.Dispatcher.UIThread.Post(() => StepAdaptiveForeground(0));
+        }
     }
 
     /// <summary>玻璃窗口句柄，遮挡判定需要从它沿 Z 序向上枚举。</summary>
