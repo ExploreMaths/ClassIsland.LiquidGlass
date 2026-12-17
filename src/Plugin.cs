@@ -63,6 +63,9 @@ public class Plugin : PluginBase
         // 仅供 CI：关闭弹簧后把主界面宽度瞬间收窄再恢复，录屏对照宿主默认行为。
         SpringDemo.StartIfRequested(Settings);
 
+        // 仅供 CI：标志文件触发一次正常退出，验证 DWM 路径退出清理。
+        ExitProbe.StartIfRequested();
+
         // 主界面行设置里的「是否显示玻璃」覆盖项，独立于插件设置另存。
         LineGlassStore.Initialize(PluginConfigFolder);
 
@@ -73,6 +76,19 @@ public class Plugin : PluginBase
         if (app != null)
         {
             app.AppStarted += OnAppStarted;
+            app.AppStopping += OnAppStopping;
+        }
+    }
+
+    private void OnAppStopping(object? sender, EventArgs e)
+    {
+        try
+        {
+            ClassIsland.Shared.IAppHost.GetService<LiquidGlassController>().DeactivateDwm();
+        }
+        catch (Exception)
+        {
+            // 退出阶段尽力而为，不影响宿主停止。
         }
     }
 

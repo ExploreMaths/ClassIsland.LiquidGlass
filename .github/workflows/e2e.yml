@@ -1251,6 +1251,10 @@ jobs:
           $springFlag = 'C:\Windows\Temp\lg-dwm-spring.flag'
           Remove-Item $springFlag -ErrorAction SilentlyContinue
           $env:LG_SPRING_PREVIEW = $springFlag
+          # 退出校验由标志文件触发一次宿主正常退出（等价托盘菜单「退出应用」）。
+          $exitFlag = 'C:\Windows\Temp\lg-dwm-exit.flag'
+          Remove-Item $exitFlag -ErrorAction SilentlyContinue
+          $env:LG_EXIT_FLAG = $exitFlag
           Start-Process $exe
 
           # 宿主要先加载插件、建出主界面、生成玻璃行之后才会接管合成器路径；
@@ -1601,16 +1605,21 @@ jobs:
           if ($glassDiff -lt 8) { throw ("壁纸变化没有透到玻璃：玻璃带内差值 {0:F2}（背景变化被旧帧冻结）" -f $glassDiff) }
           Write-Host 'PASS: 壁纸变化实时透到 DWM 玻璃'
 
-          # ---- 宿主退出：窗口关闭后载荷应收到零条带并把玻璃还原成桌面 ----
-          foreach ($proc in (Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' }))
+          # ---- 宿主退出：走正常退出流程后载荷应收到零条带并把玻璃还原成桌面 ----
+          Set-Content -LiteralPath $exitFlag -Value '1' -Encoding ascii
+          $deadline = (Get-Date).AddSeconds(20)
+          $exited = $false
+          while ((Get-Date) -lt $deadline)
           {
-            $null = $proc.CloseMainWindow()
+            Start-Sleep -Seconds 1
+            $hostAlive = @(Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' }).Count
+            if ($hostAlive -eq 0) { $exited = $true; break }
           }
-          Start-Sleep -Seconds 6
-          $hostAlive = @(Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' }).Count
-          Write-Host ("宿主正常关闭后剩余进程数：{0}" -f $hostAlive)
+          Write-Host ("宿主正常退出：{0}" -f $exited)
           $diagEnd = Get-Content $diagPath -Raw -Encoding UTF8
           if ($diagEnd -notmatch '\[DWM\] 卸载：写入零条带') { throw '宿主退出前没有写入零条带' }
+          if (-not $exited) { throw '宿主没有在 20 秒内退出' }
+          Start-Sleep -Seconds 4
           Save-ScreenPng 'out/dwm-after-exit.png'
           $gone = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-after-exit.png').Path)
           $ref = $gone.GetPixel(100, [Math]::Max(1, $by + 20))

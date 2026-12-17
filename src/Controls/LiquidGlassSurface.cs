@@ -314,6 +314,12 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
+    /// <summary>宿主退出前把零条带写给 DWM 载荷，让合成器清除最后一帧玻璃。</summary>
+    internal void DeactivateDwm()
+    {
+        _dwmWriter?.Deactivate();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _settings.PropertyChanged -= OnSettingsChanged;

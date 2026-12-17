@@ -236,6 +236,14 @@ public sealed class LiquidGlassController : IDisposable
         _patched.Clear();
     }
 
+    /// <summary>
+    /// 宿主退出前通知玻璃控件给 DWM 载荷写一帧零条带，让合成器把玻璃从桌面还原。
+    /// </summary>
+    public void DeactivateDwm()
+    {
+        _surface?.DeactivateDwm();
+    }
+
     public void Dispose()
     {
         _attachTimer?.Stop();
