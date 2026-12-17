@@ -2392,8 +2392,9 @@ public sealed class LiquidGlassSurface : Control
                 return;
             }
 
-            // 与宿主截图助手同款做法：位图按物理像素建、不指定 DPI，绘制矩形也用像素尺寸。
-            // VisualBrush 渲染窗口时已含窗口的缩放，再按 DIP 绘制会被放大第二次。
+            // 位图按窗口物理像素尺寸建、使用默认 96 DPI；VisualBrush 绘制窗口时已包含窗口的
+            // 渲染缩放（输出即物理像素），因此必须按 1:1 平铺，不能再拉伸填满矩形，否则会被
+            // 二次放大成 1.6 倍。
             if (_ovRtb == null || _ovW != w || _ovH != h)
             {
                 _ovRtb?.Dispose();
@@ -2408,7 +2409,12 @@ public sealed class LiquidGlassSurface : Control
 
             using (var ctx = _ovRtb.CreateDrawingContext(true))
             {
-                var brush = new VisualBrush(visual) { Stretch = Stretch.Fill };
+                var brush = new VisualBrush(visual)
+                {
+                    Stretch = Stretch.None,
+                    AlignmentX = AlignmentX.Left,
+                    AlignmentY = AlignmentY.Top,
+                };
                 ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w, h));
             }
 
