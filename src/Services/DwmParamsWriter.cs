@@ -38,6 +38,7 @@ internal sealed class DwmParamsWriter : IDisposable
     private FileStream? _paramsFile;
     private byte[]? _paramsBytes;
     private GCHandle _paramsPin;
+    private ParamsBlock? _lastBlock;
 
     [StructLayout(LayoutKind.Sequential, Pack = 1)]
     private struct BandParam
@@ -239,6 +240,7 @@ internal sealed class DwmParamsWriter : IDisposable
         }
 
         block.OccluderCount = occ;
+        _lastBlock = block;
 
         if (_view != IntPtr.Zero)
         {
@@ -366,8 +368,48 @@ internal sealed class DwmParamsWriter : IDisposable
         }
     }
 
+    /// <summary>
+    /// 宿主退出前写入一帧「零条带」，让载荷把上一帧玻璃从合成画面里还原。
+    /// 否则载荷会一直按最后一份参数作画，ClassIsland 关了玻璃还留在桌面上。
+    /// </summary>
+    public void Deactivate()
+    {
+        if (!_lastBlock.HasValue)
+        {
+            return;
+        }
+
+        var block = _lastBlock.Value;
+        block.Active = 0;
+        block.BandCount = 0;
+        block.OccluderCount = 0;
+        _lastBlock = block;
+        Diagnostics.Log("[DWM] 卸载：写入零条带，通知载荷清除玻璃");
+
+        if (_view != IntPtr.Zero)
+        {
+            Marshal.StructureToPtr(block, _view, false);
+        }
+
+        if (_paramsFile != null && _paramsBytes != null && _paramsPin.IsAllocated)
+        {
+            try
+            {
+                Marshal.StructureToPtr(block, _paramsPin.AddrOfPinnedObject(), false);
+                _paramsFile.Seek(ParamsFileHeader, SeekOrigin.Begin);
+                _paramsFile.Write(_paramsBytes, 0, _paramsBytes.Length);
+                _paramsFile.Flush();
+            }
+            catch (Exception)
+            {
+                // 退出阶段写盘失败不阻塞释放；载荷仍可凭共享内存读到零条带。
+            }
+        }
+    }
+
     public void Dispose()
     {
+        Deactivate();
         if (_paramsPin.IsAllocated)
         {
             _paramsPin.Free();

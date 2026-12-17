@@ -1534,6 +1534,98 @@ jobs:
           Write-Host 'PASS: 弹簧示例期间载荷持续收到形变几何并出帧'
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
+          # ---- 实时背景更新：截图走真实屏幕，验证 DWM 每帧合成下壁纸变化能透过玻璃看到 ----
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class LgWallDwm { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int u, int w, string p, int f); }'
+          function Save-ScreenPng([string]$path)
+          {
+            $vs = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $vs.Width, $vs.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($vs.Left, $vs.Top, 0, 0, $bmp.Size)
+            $g.Dispose()
+            $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+          }
+          function Measure-BandDiff([string]$pa, [string]$pb, [int]$x, [int]$y, [int]$w, [int]$h)
+          {
+            $ia = [System.Drawing.Bitmap]::FromFile((Resolve-Path $pa).Path)
+            $ib = [System.Drawing.Bitmap]::FromFile((Resolve-Path $pb).Path)
+            $sum = 0.0; $n = 0
+            for ($yy = $y; $yy -lt $y + $h; $yy += 4)
+            {
+              for ($xx = $x; $xx -lt $x + $w; $xx += 4)
+              {
+                $ca = $ia.GetPixel($xx, $yy); $cb = $ib.GetPixel($xx, $yy)
+                $sum += [Math]::Abs($ca.R - $cb.R) + [Math]::Abs($ca.G - $cb.G) + [Math]::Abs($ca.B - $cb.B)
+                $n += 3
+              }
+            }
+            $ia.Dispose(); $ib.Dispose()
+            if ($n -eq 0) { return 0.0 }
+            return $sum / $n
+          }
+          $b0 = $bands[0]
+          $bx = [int]$b0[0]; $by = [int]$b0[1]; $bw = [int]$b0[2]; $bh = [int]$b0[3]
+          Start-Sleep -Seconds 2
+          Save-ScreenPng 'out/dwm-live-before.png'
+
+          $wp2 = New-Object System.Drawing.Bitmap 1920, 1080
+          $gfx2 = [System.Drawing.Graphics]::FromImage($wp2)
+          $gfx2.Clear([System.Drawing.Color]::FromArgb(24, 72, 156))
+          $gfx2.Dispose()
+          $wp2Path = 'C:\Windows\Temp\lg-cmp-wallpaper2.png'
+          $wp2.Save($wp2Path, [System.Drawing.Imaging.ImageFormat]::Png)
+          $wp2.Dispose()
+          Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name Wallpaper -Value $wp2Path
+          Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name WallpaperStyle -Value '10'
+          Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name TileWallpaper -Value '0'
+          foreach ($attempt in 1..3)
+          {
+            [LgWallDwm]::SystemParametersInfo(20, 0, $wp2Path, 3) | Out-Null
+            & rundll32.exe user32.dll,UpdatePerUserSystemParameters 2, 1
+            Start-Sleep -Seconds 3
+          }
+          Start-Sleep -Seconds 3
+          Save-ScreenPng 'out/dwm-live-after.png'
+          $ctrlDiff = Measure-BandDiff 'out/dwm-live-before.png' 'out/dwm-live-after.png' 60 500 200 120
+          $glassDiff = Measure-BandDiff 'out/dwm-live-before.png' 'out/dwm-live-after.png' ($bx + 24) ($by + 10) ($bw - 48) ($bh - 20)
+          Write-Host ("实时背景更新：壁纸区差值 {0:F2}，玻璃带内差值 {1:F2}" -f $ctrlDiff, $glassDiff)
+          if ($ctrlDiff -lt 25) { throw ("壁纸没有切换成功，无法验证玻璃实时更新：壁纸区差值 {0:F2}" -f $ctrlDiff) }
+          if ($glassDiff -lt 8) { throw ("壁纸变化没有透到玻璃：玻璃带内差值 {0:F2}（背景变化被旧帧冻结）" -f $glassDiff) }
+          Write-Host 'PASS: 壁纸变化实时透到 DWM 玻璃'
+
+          # ---- 宿主退出：窗口关闭后载荷应收到零条带并把玻璃还原成桌面 ----
+          foreach ($proc in (Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' }))
+          {
+            $null = $proc.CloseMainWindow()
+          }
+          Start-Sleep -Seconds 6
+          $hostAlive = @(Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' }).Count
+          Write-Host ("宿主正常关闭后剩余进程数：{0}" -f $hostAlive)
+          $diagEnd = Get-Content $diagPath -Raw -Encoding UTF8
+          if ($diagEnd -notmatch '\[DWM\] 卸载：写入零条带') { throw '宿主退出前没有写入零条带' }
+          Save-ScreenPng 'out/dwm-after-exit.png'
+          $gone = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-after-exit.png').Path)
+          $ref = $gone.GetPixel(100, [Math]::Max(1, $by + 20))
+          $sumG = 0.0; $nG = 0
+          for ($yy = $by + 12; $yy -lt $by + $bh - 12; $yy += 4)
+          {
+            for ($xx = $bx + 40; $xx -lt $bx + $bw - 40; $xx += 4)
+            {
+              $c = $gone.GetPixel($xx, $yy)
+              $sumG += [Math]::Abs($c.R - $ref.R) + [Math]::Abs($c.G - $ref.G) + [Math]::Abs($c.B - $ref.B)
+              $nG += 3
+            }
+          }
+          $gone.Dispose()
+          $goneDiff = if ($nG -gt 0) { $sumG / $nG } else { 0.0 }
+          Write-Host ("宿主退出后原玻璃区与桌面底色差值 {0:F2}" -f $goneDiff)
+          if ($goneDiff -gt 4) { throw ("宿主退出后玻璃残留在桌面上：差值 {0:F2}" -f $goneDiff) }
+          Write-Host 'PASS: 宿主退出后玻璃被清理'
+          Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
+
       - name: Collect dwm frames
         if: always()
         shell: pwsh
