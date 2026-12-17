@@ -1152,6 +1152,7 @@ jobs:
           $env:LG_DCOMP_DUMP = '2'
           $env:LG_DCOMP_DUMP_ALPHA = '1'
           Remove-Item (Join-Path $env:LOCALAPPDATA 'ClassIsland\liquidglass-dcomp-*.png') -ErrorAction SilentlyContinue
+          $refLaunchAt = (Get-Date).AddSeconds(-2)
           Start-Process $exe
 
           # 等宿主真的把玻璃画上屏：诊断日志出现合成记录。
@@ -1174,8 +1175,8 @@ jobs:
           $deadline = (Get-Date).AddSeconds(180)
           while ((Get-Date) -lt $deadline)
           {
-            $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-*.png' -ErrorAction SilentlyContinue |
-              Where-Object { $_.Name -notmatch 'raw|live' } | Sort-Object LastWriteTime -Descending)
+            $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland') -Filter 'liquidglass-dcomp-*.png' -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -notmatch 'raw|live' -and $_.LastWriteTime -gt $refLaunchAt } | Sort-Object LastWriteTime -Descending)
             if ($cands.Count -gt 0 -and $cands[0].Length -gt 2000) { $layer = $cands[0].FullName; break }
             Start-Sleep -Seconds 3
           }
@@ -1184,12 +1185,13 @@ jobs:
             Copy-Item -LiteralPath $diagPath -Destination out/vs-dcomp-diag.log -Force
             Get-Process | Where-Object { $_.ProcessName -like 'ClassIsland*' } | Stop-Process -Force
             Start-Sleep -Seconds 3
+            $refLaunchAt = (Get-Date).AddSeconds(-2)
             Start-Process $exe
             $deadline = (Get-Date).AddSeconds(180)
             while ((Get-Date) -lt $deadline)
             {
-              $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland'), (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-dcomp-*.png' -ErrorAction SilentlyContinue |
-                Where-Object { $_.Name -notmatch 'raw|live' } | Sort-Object LastWriteTime -Descending)
+              $cands = @(Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'ClassIsland') -Filter 'liquidglass-dcomp-*.png' -ErrorAction SilentlyContinue |
+                Where-Object { $_.Name -notmatch 'raw|live' -and $_.LastWriteTime -gt $refLaunchAt } | Sort-Object LastWriteTime -Descending)
               if ($cands.Count -gt 0 -and $cands[0].Length -gt 2000) { $layer = $cands[0].FullName; break }
               Start-Sleep -Seconds 3
             }
@@ -1327,30 +1329,27 @@ jobs:
           $src = [System.Drawing.Bitmap]::FromFile($srcPath)
           $layer = [System.Drawing.Bitmap]::FromFile((Resolve-Path $shotA).Path)
 
-          # 图层画布里找到真正有内容的那块（alpha > 200 的外接矩形），它就是玻璃带。
-          $lx0 = [int]::MaxValue; $ly0 = [int]::MaxValue; $lx1 = -1; $ly1 = -1
-          for ($y = 0; $y -lt $layer.Height; $y += 2)
-          {
-            for ($x = 0; $x -lt $layer.Width; $x += 2)
-            {
-              if ($layer.GetPixel($x, $y).A -gt 200)
-              {
-                if ($x -lt $lx0) { $lx0 = $x }
-                if ($y -lt $ly0) { $ly0 = $y }
-                if ($x -gt $lx1) { $lx1 = $x }
-                if ($y -gt $ly1) { $ly1 = $y }
-              }
-            }
-          }
-          if ($lx1 -lt 0) { throw 'DComp 参照图层整张透明，没有画出玻璃' }
-          $lw = $lx1 - $lx0 + 1; $lh = $ly1 - $ly0 + 1
-          Write-Host ("参照图层玻璃块：({0},{1}) {2}×{3}" -f $lx0, $ly0, $lw, $lh)
+          # DComp 导出的图层是整块交换链画布（含玻璃四周的阴影/边光留白），不能按 alpha 外接框定位。
+          # 参照阶段宿主日志末尾的 [GEOM] 给出画布像素原点与玻璃带在画布里的位置：
+          #   屏幕坐标 = 画布坐标 + 画布原点，且 带屏幕位置 = 带画布位置 + 画布原点。
+          $refDiag = Get-Content (Resolve-Path 'out/vs-dcomp-diag.log') -Raw -Encoding UTF8
+          $geoms = [regex]::Matches($refDiag, '\[GEOM\] 控件=\d+×\d+ 像素=(-?\d+),(-?\d+) \d+×\d+ 带=\((\d+),(\d+)\) (\d+)×(\d+)')
+          if ($geoms.Count -eq 0) { throw 'DComp 参照诊断里没有 [GEOM] 几何记录，无法定位图层原点' }
+          $gm = $geoms[$geoms.Count - 1]
+          $cOriginX = [int]$gm.Groups[1].Value; $cOriginY = [int]$gm.Groups[2].Value
+          $cBandX = [int]$gm.Groups[3].Value; $cBandY = [int]$gm.Groups[4].Value
+          $cBandW = [int]$gm.Groups[5].Value; $cBandH = [int]$gm.Groups[6].Value
 
           $band0 = $bands[0]
           $bw = $band0[2]; $bh = $band0[3]
-          if ([Math]::Abs($lw - $bw) -gt 6 -or [Math]::Abs($lh - $bh) -gt 6)
+          Write-Host ("DComp 参照几何：画布原点=({0},{1}) 画布内玻璃带=({2},{3}) {4}×{5}" -f $cOriginX, $cOriginY, $cBandX, $cBandY, $cBandW, $cBandH)
+          if ([Math]::Abs($cBandW - $bw) -gt 6 -or [Math]::Abs($cBandH - $bh) -gt 6)
           {
-            throw ("两侧玻璃带尺寸差过大：图层 {0}×{1} 对载荷 {2}×{3}" -f $lw, $lh, $bw, $bh)
+            throw ("两侧玻璃带尺寸差过大：参照 {0}×{1} 对载荷 {2}×{3}" -f $cBandW, $cBandH, $bw, $bh)
+          }
+          if ([Math]::Abs(($cBandX + $cOriginX) - $band0[0]) -gt 2 -or [Math]::Abs(($cBandY + $cOriginY) - $band0[1]) -gt 2)
+          {
+            throw ("两侧玻璃带屏幕位置不一致：参照 ({0},{1}) 对载荷 ({2},{3})" -f ($cBandX + $cOriginX), ($cBandY + $cOriginY), $band0[0], $band0[1])
           }
 
           # 逐像素直接相减会被岛屿文字污染：两张图的时钟秒数必然不同，笔画位置也差一两像素。
@@ -1371,9 +1370,15 @@ jobs:
                 {
                   foreach ($ox in 1, ($cell / 2), ($cell - 2))
                   {
-                    $ca = $layer.GetPixel($lx0 + ($cx - $x0) + $ox, $ly0 + ($cy - $y0) + $oy)
-                    $cb = $b.GetPixel($cx + $ox, $cy + $oy)
-                    $cs = $src.GetPixel($cx + $ox, $cy + $oy)
+                    $sxPix = $cx + $ox; $syPix = $cy + $oy
+                    $qx = $sxPix - $cOriginX; $qy = $syPix - $cOriginY
+                    if ($qx -lt 0 -or $qy -lt 0 -or $qx -ge $layer.Width -or $qy -ge $layer.Height)
+                    {
+                      throw ("参照图层取样越界：屏幕 ({0},{1}) 对应画布 ({2},{3})，画布 {4}×{5}" -f $sxPix, $syPix, $qx, $qy, $layer.Width, $layer.Height)
+                    }
+                    $ca = $layer.GetPixel($qx, $qy)
+                    $cb = $b.GetPixel($sxPix, $syPix)
+                    $cs = $src.GetPixel($sxPix, $syPix)
                     # 参照图层导出的是「直通 alpha 的玻璃层 RGBA」，屏幕上的真实颜色是它按 alpha
                     # 盖在桌面背景上的结果；直接拿图层 RGB 比载荷整帧会把 1-alpha 的背景差异也算进去。
                     $la = $ca.A / 255.0

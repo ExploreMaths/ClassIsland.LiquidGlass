@@ -2409,7 +2409,7 @@ public sealed class LiquidGlassSurface : Control
 
             using (var ctx = _ovRtb.CreateDrawingContext(true))
             {
-                var brush = new VisualBrush(visual) { Stretch = Stretch.None };
+                var brush = new VisualBrush(visual) { Stretch = Stretch.Fill };
                 ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w / scale, h / scale));
             }
 
