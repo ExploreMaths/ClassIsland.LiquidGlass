@@ -2986,21 +2986,26 @@ static void sw_test_write(const char* where);
 static bool safe_read_ptr(const void* p, void* out);
 static const char* which_module(const void* p, unsigned long* rva)
 {
-    static const char* names[] = { "dwmcore.dll", "d3d11.dll", "dxgi.dll", "d3d10warp.dll" };
-    for (int i = 0; i < 4; i++)
-    {
-        HMODULE h = GetModuleHandleA(names[i]);
-        if (!h) continue;
-        const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)h;
-        const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const char*)h + dos->e_lfanew);
-        const unsigned char* b = (const unsigned char*)h;
-        if ((const unsigned char*)p >= b && (const unsigned char*)p < b + nt->OptionalHeader.SizeOfImage)
-        {
-            if (rva) *rva = (unsigned long)((const unsigned char*)p - b);
-            return names[i];
-        }
-    }
-    return nullptr;
+    if (!p) return nullptr;
+    HMODULE h = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCSTR)p, &h) || !h)
+        return nullptr;
+    char path[MAX_PATH] = {};
+    if (!GetModuleFileNameA(h, path, MAX_PATH)) return nullptr;
+    const char* base = path;
+    for (const char* q = path; *q; q++) if (*q == '\\' || *q == '/') base = q + 1;
+    // 调用方会同时持有多条日志语句的模块名，分配到小环形缓冲防止互相覆盖。
+    static char ring[16][64];
+    static int slot = 0;
+    char* out = ring[slot++ & 15];
+    lstrcpynA(out, base, 64);
+    const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)h;
+    const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const char*)h + dos->e_lfanew);
+    const unsigned char* b = (const unsigned char*)h;
+    if ((const unsigned char*)p >= b && (const unsigned char*)p < b + nt->OptionalHeader.SizeOfImage)
+        if (rva) *rva = (unsigned long)((const unsigned char*)p - b);
+    return out;
 }
 
 static void* g_swCapture = nullptr;
@@ -3456,6 +3461,10 @@ extern "C" void DwmDiscTick(void* self, int id)
         }
         if (c)
         {
+            unsigned long long cq[8] = {};
+            memcpy(cq, c, sizeof(cq));
+            logf("  this+0x108 内容: %016llX %016llX %016llX %016llX %016llX %016llX %016llX %016llX (g_rtTex=%p)",
+                 cq[0], cq[1], cq[2], cq[3], cq[4], cq[5], cq[6], cq[7], g_rtTex);
             IUnknown* unk = (IUnknown*)c;
             void* o = nullptr;
             if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11Texture2D), &o)) && o) { logf("  this+0x108 支持 ID3D11Texture2D"); ((IUnknown*)o)->Release(); }
