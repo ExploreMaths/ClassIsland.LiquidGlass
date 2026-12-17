@@ -55,11 +55,6 @@ on:
         description: '[MEM] 日志间隔（帧，默认 600；内存/句柄排查时可填 120）'
         type: string
         default: '600'
-      dwmhl:
-        description: 'DWM 像素比对用边光样式（custom 材质）：default=45°对称高光，ambient=单侧环境光，plain=纯色描边'
-        type: choice
-        options: [default, ambient, plain]
-        default: default
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗（runner 上壁纸不生效时用）'
         type: choice
@@ -71,9 +66,9 @@ on:
         options: ['off', 'on']
         default: 'off'
       glassshot:
-        description: '取景档：只让玻璃自己能进截图，宿主照常排除（截图里玻璃+一层文字，不自抓）'
+        description: '取景档：on=只让玻璃自己能进截图（截图里玻璃+一层文字，不自抓）；ambient/plain=仅把 DWM 像素比对的边光样式换成环境光/纯色描边'
         type: choice
-        options: ['off', 'on']
+        options: ['off', 'on', 'ambient', 'plain']
         default: 'off'
       recsec:
         description: '连续录屏秒数（截图循环，配合 hold 冻结玻璃+解除排除，才拍得到遮罩）'
@@ -1105,7 +1100,7 @@ jobs:
       - name: Capture DComp glass for pixel comparison
         shell: pwsh
         env:
-          DWM_HL: ${{ github.event.inputs.dwmhl || 'default' }}
+          DWM_HL: ${{ github.event.inputs.glassshot == 'ambient' && 'ambient' || github.event.inputs.glassshot == 'plain' && 'plain' || 'default' }}
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName System.Drawing
@@ -1239,7 +1234,7 @@ jobs:
       - name: Check dwm payload path
         shell: pwsh
         env:
-          DWM_HL: ${{ github.event.inputs.dwmhl || 'default' }}
+          DWM_HL: ${{ github.event.inputs.glassshot == 'ambient' && 'ambient' || github.event.inputs.glassshot == 'plain' && 'plain' || 'default' }}
         run: |
           $ErrorActionPreference = 'Stop'
 
