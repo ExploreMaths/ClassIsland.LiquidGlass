@@ -3420,6 +3420,38 @@ extern "C" void DwmDiscTick(void* self, int id)
         // 用屏幕截图区分「画早了被 DWM 覆盖」还是「这块目标根本没上屏」。
         g_ctx->CopySubresourceRegion(g_rtTex, 0, 640, id == 5 ? 300 : 480, 0, g_band, 0, &mb);
     }
+    if (id == 2 && n <= 3)
+    {
+        // CLegacySwapChain::Present 实际调用的是 [[this+0x28]+0xe0] 的第 +0x68 个虚方法，
+        // 并把 [this+0x108] 作为第二个参数传下去；打印这几个对象确认它们是什么。
+        void* a = nullptr; void* b = nullptr; void* c = nullptr; void* vtA = nullptr;
+        safe_read_ptr((const char*)self + 0x28, &a);
+        if (a) { safe_read_ptr(a, &vtA); safe_read_ptr((const char*)a + 0xe0, &b); }
+        safe_read_ptr((const char*)self + 0x108, &c);
+        unsigned long ra = 0, rb = 0, rvt = 0, rf = 0, rc = 0;
+        const char* ma = a ? which_module(a, &ra) : nullptr;
+        const char* mb = b ? which_module(b, &rb) : nullptr;
+        const char* mvt = vtA ? which_module(vtA, &rvt) : nullptr;
+        const char* mc = c ? which_module(c, &rc) : nullptr;
+        void* fn = nullptr; void* fvt = nullptr; unsigned long rfv = 0;
+        if (b) {
+            safe_read_ptr(b, &fvt);
+            if (fvt) { if (which_module(fvt, &rfv)) {} safe_read_ptr((const char*)((unsigned char*)fvt + 0x68), &fn); }
+        }
+        logf("id2 明细: this+0x28=%p(%s+0x%lX) vt=%s+0x%lX; +0xe0=%p(%s+0x%lX) bvt=%s+0x%lX fn+0x68=%p; this+0x108=%p(%s+0x%lX)",
+             a, ma ? ma : "?", ra, mvt ? mvt : "?", rvt, b, mb ? mb : "?", rb,
+             fvt ? "?" : "?", rfv, fn, c, mc ? mc : "?", rc);
+        if (b)
+        {
+            IUnknown* unk = (IUnknown*)b;
+            IID iidSC = __uuidof(IDXGISwapChain); IID iidOut = __uuidof(IDXGIOutput); IID iidSurf = __uuidof(IDXGISurface); IID iidTex = __uuidof(ID3D11Texture2D);
+            void* o = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(iidSC, &o)) && o) { logf("  +0xe0 支持 IDXGISwapChain"); ((IUnknown*)o)->Release(); }
+            if (SUCCEEDED(unk->QueryInterface(iidOut, &o)) && o) { logf("  +0xe0 支持 IDXGIOutput"); ((IUnknown*)o)->Release(); }
+            if (SUCCEEDED(unk->QueryInterface(iidSurf, &o)) && o) { logf("  +0xe0 支持 IDXGISurface"); ((IUnknown*)o)->Release(); }
+            if (SUCCEEDED(unk->QueryInterface(iidTex, &o)) && o) { logf("  +0xe0 支持 ID3D11Texture2D"); ((IUnknown*)o)->Release(); }
+        }
+    }
     if (n > 8) return;
     char buf[1400];
     int off = 0;
