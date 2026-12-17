@@ -315,7 +315,10 @@ extern "C" void DwmCtxTick(void* self, int slot)
     const ULONG_PTR numViews = g_slotArg0;
     const ULONG_PTR viewArray = g_slotArg1;
 
-    if (!g_ctx)
+    D3D11_DEVICE_CONTEXT_TYPE ctxType = D3D11_DEVICE_CONTEXT_IMMEDIATE;
+    ((ID3D11DeviceContext*)self)->GetType(&ctxType);
+
+    if (!g_ctx && ctxType == D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
         g_ctx = (ID3D11DeviceContext*)self;
         InterlockedExchange(&g_ready, 1);
@@ -328,11 +331,36 @@ extern "C" void DwmCtxTick(void* self, int slot)
     if (!viewArray || numViews < 1) return;
     if (g_ctx && self != (void*)g_ctx)
     {
+        // 延迟上下文等非立即上下文：仅探测其绑定的目标，记录去重后的候选纹理。
+        static void* seen[12] = {};
+        static int seenCount = 0;
         static volatile LONG otherCtx = 0;
+        ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)viewArray;
+        if (rtv)
+        {
+            ID3D11Resource* ores = nullptr;
+            rtv->GetResource(&ores);
+            ID3D11Texture2D* otex = nullptr;
+            if (ores && SUCCEEDED(ores->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&otex)) && otex)
+            {
+                bool known = false;
+                for (int i = 0; i < seenCount; i++) if (seen[i] == otex) { known = true; break; }
+                if (!known && seenCount < 12)
+                {
+                    seen[seenCount++] = otex;
+                    D3D11_TEXTURE2D_DESC od = {};
+                    otex->GetDesc(&od);
+                    logf("其他上下文绑定目标 #%d：tex=%p %ux%u fmt=%u 采样=%u 上下文=%p 类型=%d",
+                         seenCount, otex, od.Width, od.Height, (unsigned)od.Format, od.SampleDesc.Count, self, (int)ctxType);
+                }
+                otex->Release();
+            }
+            if (ores) ores->Release();
+        }
         const LONG oc = InterlockedIncrement(&otherCtx);
         if (oc <= 8)
-            logf("其他上下文 %p（当前 %p，槽位 %d，视图数 %llu）", self, g_ctx, slot,
-                 (unsigned long long)numViews);
+            logf("其他上下文 %p（当前 %p，槽位 %d，视图数 %llu，类型 %d）", self, g_ctx, slot,
+                 (unsigned long long)numViews, (int)ctxType);
         return;
     }
 
@@ -433,6 +461,26 @@ static bool prepare(ID3D11RenderTargetView* bound)
 
     res->GetDevice(&g_dev);
     res->Release();
+    {
+        // DWM 可能用延迟上下文录制绘制命令再整包提交；延迟上下文的虚表实现地址与立即上下文不同，
+        // 这里借同一设备创建一个探针延迟上下文，把它的渲染目标设置槽位也挂上以便发现真正的呈现目标。
+        static bool deferredHooked = false;
+        if (!deferredHooked && g_dev)
+        {
+            deferredHooked = true;
+            ID3D11DeviceContext* def = nullptr;
+            if (SUCCEEDED(g_dev->CreateDeferredContext(0, &def)) && def)
+            {
+                hook_context_slots(def);
+                def->Release();
+                logf("延迟上下文槽位挂钩完成");
+            }
+            else
+            {
+                logf("探针延迟上下文创建失败");
+            }
+        }
+    }
 
     if (g_rtDesc.SampleDesc.Count > 1)
     {
