@@ -1942,6 +1942,17 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     }
     D3D11_TEXTURE2D_DESC desc = {};
     tex->GetDesc(&desc);
+    // 换壁纸重呈现期间 DWM 会先绑到 1080+8 行的主呈现目标，随后又短暂绑回旧的 1080 目标；
+    // 后者只是过渡阶段的旧表面，继续画进去屏幕上看不到，因此持有高 8 行的目标时不回退到较矮目标。
+    if (desc.Width == g_rtDesc.Width && desc.Height + 8 == g_rtDesc.Height)
+    {
+        static volatile LONG lowBack = 0;
+        const LONG lb = InterlockedIncrement(&lowBack);
+        if (lb <= 12)
+            logf("忽略回退到较矮渲染目标：%ux%u（当前 %p，候选 %p）", desc.Width, desc.Height, g_rtTex, tex);
+        tex->Release();
+        return;
+    }
     // DWM 在换壁纸等重呈现场景会换成高度多出几行（1080 -> 1088）的主目标，左上角仍与屏幕对齐，
     // 因此宽度必须一致、高度只允许小幅对齐差；其他尺寸多为合成中间表面，忽略。
     const bool sameSize = desc.Width == g_rtDesc.Width &&
