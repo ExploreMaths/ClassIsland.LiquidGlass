@@ -1079,7 +1079,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\resolve-symbols.ps1
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\resolve-symbols.ps1 -Masks '*Composit*,*Present*,*Frame*,*Render*,*SwapChain*,*Legacy*' -MaxPerMask 250
           if ($LASTEXITCODE -ne 0) { throw ("符号解析失败，退出码 {0}" -f $LASTEXITCODE) }
 
           $report = Get-Content out\dwm-symbols.txt -Encoding UTF8
