@@ -513,7 +513,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var routeBox = new ComboBox
         {
             Width = 160,
-            ItemsSource = new[] { "自动（依次尝试）", "filebin", "qu.ax", "gofile" },
+            ItemsSource = new[] { "自动（依次尝试）", "filebin.net", "qu.ax", "gofile.io" },
             SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, _settings.LogShareRoute)),
             HorizontalAlignment = HorizontalAlignment.Center
         };
