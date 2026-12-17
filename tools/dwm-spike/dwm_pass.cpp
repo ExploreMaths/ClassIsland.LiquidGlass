@@ -87,9 +87,15 @@ void DwmPresentThunk(void);
 void* g_discTramp2 = nullptr;
 void* g_discTramp3 = nullptr;
 void* g_discTramp4 = nullptr;
+void* g_discTramp5 = nullptr;
+void* g_discTramp6 = nullptr;
+void* g_discTramp7 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
+void DwmDiscThunk5(void);
+void DwmDiscThunk6(void);
+void DwmDiscThunk7(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -3036,11 +3042,11 @@ static bool safe_read_ptr(const void* p, void* out)
 /// 通用入口探测：记录命中次数，并在对象/首参数内存中寻找 ID3D11Texture2D 指针。
 extern "C" void DwmDiscTick(void* self, int id)
 {
-    static volatile LONG hits[5] = {};
-    if (id < 1 || id > 4) return;
+    static volatile LONG hits[8] = {};
+    if (id < 1 || id > 7) return;
     const LONG n = InterlockedIncrement(&hits[id]);
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
-    if (id == 4 && n > 2 && g_ctx && g_rtTex && g_band &&
+    if (id == 5 && n > 2 && g_ctx && g_rtTex && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
     {
         D3D11_BOX mb = {};
@@ -3237,12 +3243,15 @@ static DWORD WINAPI boot(LPVOID)
     {
         struct DiscSpec { const char* name; void* thunk; void** tramp; };
         DiscSpec specs[] = {
-            { "CDDisplayRenderTarget::RenderAndPresent", (void*)&DwmPresentThunk, &g_presentTrampoline },
-            { "CDDisplaySwapChain::PresentDFlip", (void*)&DwmDiscThunk2, &g_discTramp2 },
-            { "CDDisplaySwapChain::ExecutePresent", (void*)&DwmDiscThunk3, &g_discTramp3 },
-            { "CComposition::ProcessComposition", (void*)&DwmDiscThunk4, &g_discTramp4 },
+            { "CCompSwapChain::Present", (void*)&DwmDiscThunk2, &g_discTramp2 },
+            { "Present_DFlip", (void*)&DwmDiscThunk3, &g_discTramp3 },
+            { "CD3DDevice::PresentMPO", (void*)&DwmDiscThunk4, &g_discTramp4 },
+            { "CComposition::ProcessComposition", (void*)&DwmDiscThunk5, &g_discTramp5 },
+            { "COverlayContext::Present", (void*)&DwmDiscThunk6, &g_discTramp6 },
+            { "CConversionSwapChain::PresentMPO", (void*)&DwmDiscThunk7, &g_discTramp7 },
+            { "CLegacyRenderTarget::RenderAndPresent", (void*)&DwmPresentThunk, &g_presentTrampoline },
         };
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < 7; i++)
         {
             const unsigned long prva = read_rva_named(specs[i].name);
             if (!prva) { logf("配置里没有 %s", specs[i].name); continue; }
