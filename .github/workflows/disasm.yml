@@ -1,0 +1,14 @@
+name: Disasm Probe
+on:
+  workflow_dispatch:
+    inputs:
+      funcs:
+        description: 'funcs'
+        required: false
+        default: ''
+jobs:
+  disasm:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python tools/dwm-spike/disasm.py
