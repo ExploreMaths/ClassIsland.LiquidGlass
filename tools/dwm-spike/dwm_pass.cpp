@@ -3166,6 +3166,50 @@ extern "C" void DwmPresentTick(void* self)
             logf("扫描第 %ld 次命中：self+0x68=%p 第一次扫描前的对象层级如下", (long)n, sw);
             scan_gpu_objects("self", self, 0x200, 1);
             scan_gpu_objects("sw", sw, 0x300, 2);
+            void* c8 = nullptr;
+            if (safe_read_ptr((const char*)self + 0xc8, &c8) && c8)
+            {
+                void* vt = nullptr; unsigned long vr = 0;
+                if (safe_read_ptr(c8, &vt) && which_module(vt, &vr))
+                    logf("self+0xc8=%p vt=dwm+0x%lX 扫描", c8, vr);
+                scan_gpu_objects("c8", c8, 0x400, 2);
+                void* c818 = nullptr;
+                if (safe_read_ptr((const char*)c8 + 0x18, &c818) && c818)
+                {
+                    scan_gpu_objects("c8+18", c818, 0x300, 1);
+                    scan_gpu_objects("c8+18-?self", c818 - 0x18, 0x80, 0);
+                }
+            }
+            void* dx = nullptr;
+            if (safe_read_ptr((const char*)sw + 0x120, &dx) && dx)
+            {
+                void* vt = nullptr; unsigned long vr = 0;
+                if (safe_read_ptr(dx, &vt) && which_module(vt, &vr))
+                    logf("sw+0x120=%p vt=dxgi+0x%lX 探测交换链接口", dx, vr);
+                IUnknown* unk = (IUnknown*)dx;
+                static const IID iidSC = __uuidof(IDXGISwapChain);
+                static const IID iidSC1 = __uuidof(IDXGISwapChain1);
+                IDXGISwapChain* sc = nullptr;
+                if (SUCCEEDED(unk->QueryInterface(iidSC, (void**)&sc)) && sc)
+                {
+                    DXGI_SWAP_CHAIN_DESC dd = {};
+                    if (SUCCEEDED(sc->GetDesc(&dd)))
+                        logf("真实交换链：缓冲=%u %ux%u fmt=%u 用法=%u 窗口=%p", dd.BufferCount, dd.BufferDesc.Width, dd.BufferDesc.Height, (unsigned)dd.BufferDesc.Format, (unsigned)dd.BufferUsage, dd.OutputWindow);
+                    for (UINT bi = 0; bi < 4; bi++)
+                    {
+                        ID3D11Texture2D* bb = nullptr;
+                        if (SUCCEEDED(sc->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                        {
+                            D3D11_TEXTURE2D_DESC td = {}; bb->GetDesc(&td);
+                            logf("真实交换链缓冲 #%u：tex=%p %ux%u 与自持目标相同=%d", bi, bb, td.Width, td.Height, bb == g_rtTex ? 1 : 0);
+                            bb->Release();
+                        }
+                        else break;
+                    }
+                    sc->Release();
+                }
+                else logf("sw+0x120 不是 IDXGISwapChain");
+            }
             void* bb = nullptr;
             if (safe_read_ptr((const char*)sw + 0x110, &bb) && bb)
             {
@@ -3174,7 +3218,6 @@ extern "C" void DwmPresentTick(void* self)
             }
         }
     }
-    if (n >= 10 && (n % 5) == 0) sw_test_write("RenderAndPresent");
     // self+0x60 是一个 dxgi.dll 的 COM 对象，确认它是否是呈现交换链并取后备缓冲。
     void* com = nullptr;
     if (safe_read_ptr((const char*)self + 0x60, &com) && com)
@@ -3281,7 +3324,6 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[8] = {};
     if (id < 1 || id > 7) return;
     const LONG n = InterlockedIncrement(&hits[id]);
-    if (id == 6) sw_test_write("OverlayPresent");
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
     if (id == 5 && n > 2 && g_ctx && g_rtTex && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
