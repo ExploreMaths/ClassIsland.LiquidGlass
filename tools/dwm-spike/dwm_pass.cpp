@@ -3438,9 +3438,12 @@ extern "C" void DwmDiscTick(void* self, int id)
             safe_read_ptr(b, &fvt);
             if (fvt) { if (which_module(fvt, &rfv)) {} safe_read_ptr((const char*)((unsigned char*)fvt + 0x68), &fn); }
         }
-        logf("id2 明细: this+0x28=%p(%s+0x%lX) vt=%s+0x%lX; +0xe0=%p(%s+0x%lX) bvt=%s+0x%lX fn+0x68=%p; this+0x108=%p(%s+0x%lX)",
+        unsigned long rfn = 0, rbf = 0;
+        const char* mfn = fn ? which_module(fn, &rfn) : nullptr;
+        const char* mbf = fvt ? which_module(fvt, &rbf) : nullptr;
+        logf("id2 明细: this+0x28=%p(%s+0x%lX) vt=%s+0x%lX; +0xe0=%p(%s+0x%lX) bvt=%s+0x%lX fn+0x68=%p(%s+0x%lX); this+0x108=%p(%s+0x%lX)",
              a, ma ? ma : "?", ra, mvt ? mvt : "?", rvt, b, mb ? mb : "?", rb,
-             fvt ? "?" : "?", rfv, fn, c, mc ? mc : "?", rc);
+             mbf ? mbf : "?", rbf, fn, mfn ? mfn : "?", rfn, c, mc ? mc : "?", rc);
         if (b)
         {
             IUnknown* unk = (IUnknown*)b;
@@ -3450,6 +3453,13 @@ extern "C" void DwmDiscTick(void* self, int id)
             if (SUCCEEDED(unk->QueryInterface(iidOut, &o)) && o) { logf("  +0xe0 支持 IDXGIOutput"); ((IUnknown*)o)->Release(); }
             if (SUCCEEDED(unk->QueryInterface(iidSurf, &o)) && o) { logf("  +0xe0 支持 IDXGISurface"); ((IUnknown*)o)->Release(); }
             if (SUCCEEDED(unk->QueryInterface(iidTex, &o)) && o) { logf("  +0xe0 支持 ID3D11Texture2D"); ((IUnknown*)o)->Release(); }
+        }
+        if (c)
+        {
+            IUnknown* unk = (IUnknown*)c;
+            void* o = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11Texture2D), &o)) && o) { logf("  this+0x108 支持 ID3D11Texture2D"); ((IUnknown*)o)->Release(); }
+            if (SUCCEEDED(unk->QueryInterface(__uuidof(IDXGISurface), &o)) && o) { logf("  this+0x108 支持 IDXGISurface"); ((IUnknown*)o)->Release(); }
         }
     }
     if (n > 8) return;
