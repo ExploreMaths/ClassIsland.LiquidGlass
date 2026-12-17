@@ -1083,7 +1083,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw ("符号解析失败，退出码 {0}" -f $LASTEXITCODE) }
 
           $report = Get-Content out\dwm-symbols.txt -Encoding UTF8
-          $wanted = @('CComposition::PreRender')
+          $wanted = @('CComposition::PostRender')
           $lines = @()
           foreach ($name in $wanted) {
             $pattern = '^\s*' + [regex]::Escape($name) + '\s+RVA=0x([0-9A-Fa-f]+)'
@@ -1237,6 +1237,7 @@ jobs:
           DWM_HL: ${{ github.event.inputs.glassshot == 'ambient' && 'ambient' || github.event.inputs.glassshot == 'plain' && 'plain' || 'default' }}
         run: |
           $ErrorActionPreference = 'Stop'
+          try {
 
           # 顺序很重要：先让宿主切到合成器路径并建好参数块，再注入载荷。
           # 反过来的话载荷会先按默认布置画，等宿主起来时可能已经过了探针的帧上限。
@@ -1715,6 +1716,13 @@ jobs:
           if ($goneDiff -gt 4) { throw ("宿主退出后玻璃残留在桌面上：差值 {0:F2}" -f $goneDiff) }
           Write-Host 'PASS: 宿主退出后玻璃被清理'
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
+
+          } catch {
+            $_ | Out-String | Set-Content -LiteralPath out/step28-error.txt -Encoding UTF8
+            if ($diagPath) { Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force -ErrorAction SilentlyContinue }
+            if ($pass -and (Test-Path $pass)) { Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force -ErrorAction SilentlyContinue }
+            throw
+          }
 
       - name: Collect dwm frames
         if: always()

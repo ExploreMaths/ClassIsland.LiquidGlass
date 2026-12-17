@@ -79,7 +79,7 @@ static int read_rva(unsigned long *out_rva)
 
     while (fgets(line, sizeof(line), f)) {
         char *sep = strstr(line, "=0x");
-        if (sep && strstr(line, "PreRender")) {
+        if (sep && (strstr(line, "PostRender") || strstr(line, "PreRender"))) {
             unsigned long v = strtoul(sep + 3, NULL, 16);
             if (v) { *out_rva = v; found = 1; }
             break;

@@ -2855,7 +2855,7 @@ static int read_rva(unsigned long* out)
     CloseHandle(h);
 
     char* sep = strstr(buf, "=0x");
-    if (!sep || !strstr(buf, "PreRender")) return 0;
+    if (!sep || !(strstr(buf, "PostRender") || strstr(buf, "PreRender"))) return 0;
 
     unsigned long v = strtoul(sep + 3, nullptr, 16);
     if (!v) return 0;
@@ -2878,7 +2878,7 @@ static DWORD WINAPI boot(LPVOID)
     unsigned long rva = 0;
 
     if (!g_d3d11 || !dwmcore) { logf("缺少 d3d11.dll 或 dwmcore.dll"); return 0; }
-    if (!read_rva(&rva)) { logf("读不到 PreRender 的 RVA"); return 0; }
+    if (!read_rva(&rva)) { logf("读不到 Render 挂钩点的 RVA"); return 0; }
 
     void* target = (void*)((unsigned char*)dwmcore + rva);
     logf("target=%p rva=0x%lX", target, rva);
