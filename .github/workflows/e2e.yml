@@ -1496,6 +1496,25 @@ jobs:
           $lumVal = [double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture)
           Write-Host ("载荷亮度回传：raw={0:F3}" -f $lumVal)
           if ($lumVal -lt 0.30 -or $lumVal -gt 0.45) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.45）" -f $lumVal) }
+          # 诊断：Present 入口写入的品红色带是否出现在真实屏幕截图上。
+          Add-Type -AssemblyName System.Drawing
+          {
+            $bmp2 = New-Object System.Drawing.Bitmap 1920, 1080
+            $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+            $g2.CopyFromScreen(0, 0, 0, 0, $bmp2.Size)
+            $bmp2.Save((Join-Path (Get-Location) 'out/dwm-band-check.png'))
+            foreach ($bandY in @(300, 480)) {
+              $cnt = 0
+              for ($yy = $bandY + 8; $yy -lt $bandY + 88; $yy += 4) {
+                for ($xx = 648; $xx -lt 1272; $xx += 8) {
+                  $c = $bmp2.GetPixel($xx, $yy)
+                  if ($c.R -gt 200 -and $c.G -lt 80 -and $c.B -gt 200) { $cnt++ }
+                }
+              }
+              Write-Host ("Present 色带检查 y={0} 品红采样点={1}" -f $bandY, $cnt)
+            }
+            $g2.Dispose(); $bmp2.Dispose()
+          }
           if ($text -notmatch '\[DWM\] 载荷亮度回传') { throw '宿主没有收到载荷回传的亮度' }
           $tailAfterTakeover = $text.Substring($text.LastIndexOf('[DWM] 宿主侧接管'))
           # 有效亮度低于 0.42 时切白字档；位于迟滞区间（0.42~0.60）则维持接管时的黑字档。
