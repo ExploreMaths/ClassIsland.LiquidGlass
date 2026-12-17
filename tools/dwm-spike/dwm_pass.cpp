@@ -2974,58 +2974,79 @@ extern "C" void DwmPassTick(void* self)
 
 /// CDDisplayRenderTarget::RenderAndPresent 的入口回调：只做目标发现，
 /// 不在这里访问 g_ctx，避免跨线程操作 DWM 的立即上下文。
+static const char* which_module(const void* p, unsigned long* rva)
+{
+    static const char* names[] = { "dwmcore.dll", "d3d11.dll", "dxgi.dll", "d3d10warp.dll" };
+    for (int i = 0; i < 4; i++)
+    {
+        HMODULE h = GetModuleHandleA(names[i]);
+        if (!h) continue;
+        const IMAGE_DOS_HEADER* dos = (const IMAGE_DOS_HEADER*)h;
+        const IMAGE_NT_HEADERS* nt = (const IMAGE_NT_HEADERS*)((const char*)h + dos->e_lfanew);
+        const unsigned char* b = (const unsigned char*)h;
+        if ((const unsigned char*)p >= b && (const unsigned char*)p < b + nt->OptionalHeader.SizeOfImage)
+        {
+            if (rva) *rva = (unsigned long)((const unsigned char*)p - b);
+            return names[i];
+        }
+    }
+    return nullptr;
+}
+
+/// CLegacyRenderTarget::RenderAndPresent 的入口回调：扫描对象里的 COM 指针与内嵌对象。
 extern "C" void DwmPresentTick(void* self)
 {
     const LONG n = InterlockedIncrement(&g_presentHits);
-    if (n > 8) return;
-    char buf[1024];
+    if (n > 1) return;
+    char buf[4096];
     int off = 0;
-    off += snprintf(buf + off, sizeof(buf) - off, "RenderAndPresent 命中 #%ld self=%p arg1=%p arg2=%p 纹理指针:",
-                    (long)n, self, (void*)g_presentArg1, (void*)g_presentArg2);
-    void* ptrs[3] = { self, (void*)g_presentArg1, (void*)g_presentArg2 };
-    for (int pi = 0; pi < 3 && off < (int)sizeof(buf) - 140; pi++)
+    off += snprintf(buf + off, sizeof(buf) - off, "LegacyRenderAndPresent self=%p arg1=%p arg2=%p",
+                    self, (void*)g_presentArg1, (void*)g_presentArg2);
+    logf("%s", buf);
+    const void* bases[2] = { self, (const void*)g_presentArg1 };
+    const size_t lims[2] = { 0x2000, 0x400 };
+    for (int pi = 0; pi < 2; pi++)
     {
-        void* base = ptrs[pi];
+        const char* base = (const char*)bases[pi];
         if (!base) continue;
         MEMORY_BASIC_INFORMATION mbi;
         if (VirtualQuery(base, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
         if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
-        const size_t limit = pi == 0 ? 0x180 : 0x80;
-        for (size_t o = 0; o + sizeof(void*) <= limit && off < (int)sizeof(buf) - 140; o += sizeof(void*))
+        const size_t avail = (size_t)((const char*)mbi.BaseAddress + mbi.RegionSize - base);
+        const size_t limit = avail < lims[pi] ? avail : lims[pi];
+        off = 0;
+        off += snprintf(buf + off, sizeof(buf) - off, "扫描 base%d:", pi);
+        for (size_t o = 0; o + 8 <= limit && off < (int)sizeof(buf) - 180; o += 8)
         {
             void* v = nullptr;
-            memcpy(&v, (const char*)base + o, sizeof(void*));
+            if (!safe_read_ptr(base + o, &v)) continue;
             if (!v || (uintptr_t)v < 0x10000) continue;
-            MEMORY_BASIC_INFORMATION vm;
-            if (VirtualQuery(v, &vm, sizeof(vm)) != sizeof(vm)) continue;
-            if (vm.State != MEM_COMMIT || (vm.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
-            void* vt = nullptr;
-            memcpy(&vt, v, sizeof(void*));
-            if (g_texVt && vt == g_texVt)
+            unsigned long vr = 0;
+            const char* vmname = which_module(v, &vr);
+            if (vmname)
             {
-                D3D11_TEXTURE2D_DESC dd = {};
-                ((ID3D11Texture2D*)v)->GetDesc(&dd);
-                off += snprintf(buf + off, sizeof(buf) - off, " [tex%d+0x%zX=%p %ux%u fmt=%u]",
-                                pi, o, v, dd.Width, dd.Height, (unsigned)dd.Format);
+                off += snprintf(buf + off, sizeof(buf) - off, " [+0x%zX->%s+0x%lX]", o, vmname, vr);
+                continue;
             }
-            else if (g_rtvVt && vt == g_rtvVt)
+            void* vt = nullptr;
+            if (!safe_read_ptr(v, &vt)) continue;
+            const char* vtm = which_module(vt, &vr);
+            if (!vtm) continue;
+            if (vtm[0] == 'd' && vtm[1] == 'w')   // dwmcore 内嵌的 C++ 对象
             {
-                ID3D11Resource* rr = nullptr;
-                ((ID3D11RenderTargetView*)v)->GetResource(&rr);
-                ID3D11Texture2D* tt = nullptr;
-                if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tt)) && tt)
+                MEMORY_BASIC_INFORMATION vm;
+                if (VirtualQuery(v, &vm, sizeof(vm)) && vm.State == MEM_COMMIT && vm.RegionSize >= 0x100)
                 {
-                    D3D11_TEXTURE2D_DESC dd = {};
-                    tt->GetDesc(&dd);
-                    off += snprintf(buf + off, sizeof(buf) - off, " [rtv%d+0x%zX=%p->%p %ux%u fmt=%u]",
-                                    pi, o, v, tt, dd.Width, dd.Height, (unsigned)dd.Format);
-                    tt->Release();
+                    off += snprintf(buf + off, sizeof(buf) - off, " [+0x%zX obj=%p vt=dwm+0x%lX]", o, v, vr);
                 }
-                if (rr) rr->Release();
+            }
+            else
+            {
+                off += snprintf(buf + off, sizeof(buf) - off, " [+0x%zX com=%p vt=%s+0x%lX]", o, v, vtm, vr);
             }
         }
+        logf("%s", buf);
     }
-    logf("%s", buf);
 }
 
 static bool safe_read_ptr(const void* p, void* out)
