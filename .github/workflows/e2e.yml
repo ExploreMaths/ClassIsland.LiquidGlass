@@ -1277,7 +1277,9 @@ jobs:
             if ($diagCandidates.Count -eq 0) { continue }
             $diagPath = $diagCandidates[0].FullName
             $probe = Get-Content $diagPath -Raw -Encoding UTF8
-            if ($probe -match '\[DWM\] 参数文件已建立') { break }
+            # 参数文件建立和宿主侧接管是紧邻的两条日志，只等前者会撞上两行之间的毫秒级空隙，
+            # 导致刚读到的内容里还没有接管记录；两者齐了再继续。
+            if ($probe -match '\[DWM\] 参数文件已建立' -and $probe -match '\[DWM\] 宿主侧接管') { break }
           }
           if (-not $diagPath) { throw '没有宿主诊断日志' }
           foreach ($c in (Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending))
