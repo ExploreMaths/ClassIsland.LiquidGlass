@@ -1938,7 +1938,10 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     }
     D3D11_TEXTURE2D_DESC desc = {};
     tex->GetDesc(&desc);
-    const bool sameSize = desc.Width == g_rtDesc.Width && desc.Height == g_rtDesc.Height;
+    // DWM 在换壁纸等重呈现场景会换成高度多出几行（1080 -> 1088）的主目标，左上角仍与屏幕对齐，
+    // 因此宽度必须一致、高度只允许小幅对齐差；其他尺寸多为合成中间表面，忽略。
+    const bool sameSize = desc.Width == g_rtDesc.Width &&
+        (desc.Height == g_rtDesc.Height || desc.Height == g_rtDesc.Height + 8 || desc.Height + 8 == g_rtDesc.Height);
     const bool fmtOk = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
     if (!sameSize || !fmtOk || desc.SampleDesc.Count > 1)
     {
