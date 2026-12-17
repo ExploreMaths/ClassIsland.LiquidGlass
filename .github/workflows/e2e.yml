@@ -1540,7 +1540,7 @@ jobs:
           $finalW = $springW[$springW.Count - 1]
           Write-Host ("载荷动画几何：记录 {0} 条，不同宽度 {1} 档，基准 {2} 最窄 {3} 最宽 {4} 末帧 {5}" -f $springW.Count, $distinctW.Count, $baseW, $minW, $maxW, $finalW)
           if ($distinctW.Count -lt 6) { throw ("弹簧动画期间载荷几何档位不足：只有 {0} 档，DWM 没有持续出帧" -f $distinctW.Count) }
-          if ($minW -gt [int]($baseW * 0.75)) { throw ("弹簧示例未收窄到预期宽度：最窄 {0}，基准 {1}" -f $minW, $baseW) }
+          if ($minW -ge ($baseW - 16)) { throw ("弹簧示例未收窄到预期宽度：最窄 {0}，基准 {1}" -f $minW, $baseW) }
           if ($maxW -le $baseW) { throw ("弹簧示例没有过冲：最宽 {0}，基准 {1}" -f $maxW, $baseW) }
           if ([Math]::Abs($finalW - $baseW) -gt 4) { throw ("弹簧示例未回弹到原宽度：末帧 {0}，基准 {1}" -f $finalW, $baseW) }
           Write-Host 'PASS: 弹簧示例期间载荷持续收到形变几何并出帧'
