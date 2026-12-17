@@ -3163,21 +3163,21 @@ extern "C" void DwmPresentTick(void* self)
         void* sw = nullptr;
         if (safe_read_ptr((const char*)self + 0x68, &sw) && sw)
         {
-            logf("扫描第 %ld 次命中：self+0x68=%p 第一次扫描前的对象层级如下", (long)n, sw);
-            scan_gpu_objects("self", self, 0x200, 1);
-            scan_gpu_objects("sw", sw, 0x300, 2);
+            logf("扫描第 %ld 次命中：self+0x68=%p", (long)n, sw);
             void* c8 = nullptr;
             if (safe_read_ptr((const char*)self + 0xc8, &c8) && c8)
             {
                 void* vt = nullptr; unsigned long vr = 0;
                 if (safe_read_ptr(c8, &vt) && which_module(vt, &vr))
                     logf("self+0xc8=%p vt=dwm+0x%lX 扫描", c8, vr);
-                scan_gpu_objects("c8", c8, 0x400, 2);
+                // 只浅扫一层，避免深度递归拖死 DWM 合成线程。
+                g_scanLogs = 0;
+                scan_gpu_objects("c8", c8, 0x400, 0);
                 void* c818 = nullptr;
                 if (safe_read_ptr((const char*)c8 + 0x18, &c818) && c818)
                 {
-                    scan_gpu_objects("c8+18", c818, 0x300, 1);
-                    scan_gpu_objects("c8+18-?self", (const char*)c818 - 0x18, 0x80, 0);
+                    logf("c8+0x18=%p", c818);
+                    scan_gpu_objects("c8+18", c818, 0x200, 0);
                 }
             }
             void* dx = nullptr;
@@ -3188,7 +3188,6 @@ extern "C" void DwmPresentTick(void* self)
                     logf("sw+0x120=%p vt=dxgi+0x%lX 探测交换链接口", dx, vr);
                 IUnknown* unk = (IUnknown*)dx;
                 static const IID iidSC = __uuidof(IDXGISwapChain);
-                static const IID iidSC1 = __uuidof(IDXGISwapChain1);
                 IDXGISwapChain* sc = nullptr;
                 if (SUCCEEDED(unk->QueryInterface(iidSC, (void**)&sc)) && sc)
                 {
@@ -3209,12 +3208,6 @@ extern "C" void DwmPresentTick(void* self)
                     sc->Release();
                 }
                 else logf("sw+0x120 不是 IDXGISwapChain");
-            }
-            void* bb = nullptr;
-            if (safe_read_ptr((const char*)sw + 0x110, &bb) && bb)
-            {
-                logf("sw+0x110=%p（GetBackBuffer 源），扫描该对象", bb);
-                scan_gpu_objects("bb", bb, 0x200, 1);
             }
         }
     }
