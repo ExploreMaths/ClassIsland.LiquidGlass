@@ -3177,7 +3177,7 @@ extern "C" void DwmPresentTick(void* self)
                 if (safe_read_ptr((const char*)c8 + 0x18, &c818) && c818)
                 {
                     scan_gpu_objects("c8+18", c818, 0x300, 1);
-                    scan_gpu_objects("c8+18-?self", c818 - 0x18, 0x80, 0);
+                    scan_gpu_objects("c8+18-?self", (const char*)c818 - 0x18, 0x80, 0);
                 }
             }
             void* dx = nullptr;

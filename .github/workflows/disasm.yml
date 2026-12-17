@@ -1,7 +1,5 @@
 name: Disasm Probe
 on:
-  push:
-    branches: [dwm]
   workflow_dispatch:
     inputs:
       funcs:
