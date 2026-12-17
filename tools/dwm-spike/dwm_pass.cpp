@@ -2192,7 +2192,15 @@ static bool glass_pipe_frame()
         if (g_pipe.lumPending && g_pipe.lumStage)
         {
             D3D11_MAPPED_SUBRESOURCE m = {};
-            if (SUCCEEDED(g_ctx->Map(g_pipe.lumStage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+            // 前一帧的拷贝距今已有整个帧间隔，GPU 基本已完成；此处用阻塞读确保首帧采样一定回读成功
+            // （DO_NOT_WAIT 在 DWM 的上下文中实测连续失败，亮度永远回传不出去）。
+            const HRESULT mhr = g_ctx->Map(g_pipe.lumStage, 0, D3D11_MAP_READ, 0, &m);
+            if (FAILED(mhr))
+            {
+                static int lumFailLogged = 0;
+                if (lumFailLogged < 3) { lumFailLogged++; logf("玻璃管线：亮度回读失败 hr=0x%08lX", (unsigned long)mhr); }
+            }
+            if (SUCCEEDED(mhr))
             {
                 double sum = 0.0;
                 for (UINT y = 0; y < 5; y++)
@@ -2216,6 +2224,8 @@ static bool glass_pipe_frame()
             g_pipe.lumTex.tex && g_pipe.lumStage)
         {
             g_pipe.lastLumMs = nowMs;
+            static int lumSampleLogged = 0;
+            if (lumSampleLogged < 2) { lumSampleLogged++; logf("玻璃管线：亮度采样发起 %ld,%ld", (long)minX, (long)minY); }
             const LONG focusW = maxX - minX, focusH = maxY - minY;
             LONG fw = (LONG)(focusW * 0.7f + 0.5f); if (fw < 2) fw = 2;
             LONG fh = (LONG)(focusH * 0.7f + 0.5f); if (fh < 2) fh = 2;
