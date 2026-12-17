@@ -1294,6 +1294,20 @@ jobs:
           {
             Write-Host ("候选诊断日志：{0}（{1}，{2} 字节）" -f $c.FullName, $c.LastWriteTime.ToString('HH:mm:ss'), $c.Length)
           }
+          # 统一用短轮询读取日志，直到指定标记出现，避免读到写盘中的旧版本内容。
+          function Wait-Diag([string]$pat, [int]$sec)
+          {
+            $dl = (Get-Date).AddSeconds($sec)
+            $t = ''
+            do
+            {
+              $t = Get-Content $diagPath -Raw -Encoding UTF8
+              if ($t -match $pat) { return $t }
+              Start-Sleep -Milliseconds 500
+            } while ((Get-Date) -lt $dl)
+            return $t
+          }
+          $text = Wait-Diag '\[DWM\] 宿主侧接管' 20
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 宿主侧接管')
           {
@@ -1303,13 +1317,7 @@ jobs:
           if ($text -notmatch '\[DWM\] 参数文件已建立') { throw '宿主没有建立参数文件' }
 
           # 首帧参数要等主界面第一次 tick 才写出来，继续轮询。
-          $deadline = (Get-Date).AddSeconds(60)
-          while ((Get-Date) -lt $deadline)
-          {
-            $text = Get-Content $diagPath -Raw -Encoding UTF8
-            if ($text -match '\[DWM\] 首帧参数') { break }
-            Start-Sleep -Seconds 5
-          }
+          $text = Wait-Diag '\[DWM\] 首帧参数' 60
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 首帧参数') { throw '宿主没有提交过任何一帧参数' }
 
