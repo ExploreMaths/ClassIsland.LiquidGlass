@@ -315,8 +315,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
     const ULONG_PTR numViews = g_slotArg0;
     const ULONG_PTR viewArray = g_slotArg1;
 
-    D3D11_DEVICE_CONTEXT_TYPE ctxType = D3D11_DEVICE_CONTEXT_IMMEDIATE;
-    ((ID3D11DeviceContext*)self)->GetType(&ctxType);
+    const D3D11_DEVICE_CONTEXT_TYPE ctxType = ((ID3D11DeviceContext*)self)->GetType();
 
     if (!g_ctx && ctxType == D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
