@@ -1636,6 +1636,14 @@ jobs:
             $p = Join-Path 'C:\Windows\Temp' $n
             if (Test-Path $p) { Copy-Item -LiteralPath $p -Destination out -Force }
           }
+      - name: Upload artifacts (staged in out/)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-result
+          path: |
+            out/*
+
       - name: 校验 README 能在宿主同款引擎里排版（Windows 字体下）
         if: always()
         shell: pwsh
@@ -1649,14 +1657,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
           dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/README.md
           if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
-
-      - name: Upload artifacts (staged in out/)
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-result
-          path: |
-            out/*
 
   # ------------------------------------------------------------------
   # DWM 注入可行性探针（实验分支 exp/dwm-timing 追加）
