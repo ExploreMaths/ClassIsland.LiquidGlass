@@ -2348,7 +2348,6 @@ public sealed class LiquidGlassSurface : Control
     private byte[]? _ovBuf;
     private int _ovW;
     private int _ovH;
-    private double _ovDpi;
     private uint _ovVersion;
     private long _ovAt;
     private int _ovErrLogged;
@@ -2393,24 +2392,24 @@ public sealed class LiquidGlassSurface : Control
                 return;
             }
 
-            var dpi = 96.0 * scale;
-            if (_ovRtb == null || _ovW != w || _ovH != h || Math.Abs(_ovDpi - dpi) > 0.01)
+            // 与宿主截图助手同款做法：位图按物理像素建、不指定 DPI，绘制矩形也用像素尺寸。
+            // VisualBrush 渲染窗口时已含窗口的缩放，再按 DIP 绘制会被放大第二次。
+            if (_ovRtb == null || _ovW != w || _ovH != h)
             {
                 _ovRtb?.Dispose();
                 _ovWb?.Dispose();
-                _ovRtb = new RenderTargetBitmap(new PixelSize(w, h), new Vector(dpi, dpi));
-                _ovWb = new WriteableBitmap(new PixelSize(w, h), new Vector(dpi, dpi),
+                _ovRtb = new RenderTargetBitmap(new PixelSize(w, h));
+                _ovWb = new WriteableBitmap(new PixelSize(w, h), new Vector(96, 96),
                     Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
                 _ovW = w;
                 _ovH = h;
-                _ovDpi = dpi;
                 _ovBuf = new byte[w * h * 4];
             }
 
             using (var ctx = _ovRtb.CreateDrawingContext(true))
             {
                 var brush = new VisualBrush(visual) { Stretch = Stretch.Fill };
-                ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w / scale, h / scale));
+                ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w, h));
             }
 
             var buf = _ovBuf!;
