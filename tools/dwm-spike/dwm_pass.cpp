@@ -2526,11 +2526,15 @@ static bool glass_pipe_frame()
     glass_reader_tick();
     glass_tick_file();
 
-    // 每帧只打一条心跳，避免日志把 IO 拖慢。
+    // 每帧只打一条心跳，避免日志把 IO 拖慢；弹簧/尺寸变化期间（≈动画）限频记录每档几何。
     static LONG frameLogged = 0;
+    static LONG lastGeomW = -1, lastGeomH = -1, lastGeomLogMs = 0;
     const LONG frame = InterlockedIncrement(&frameLogged);
-    if (frame == 1 || frame % 120 == 0)
+    const LONG geomNowMs = GetTickCount();
+    const bool geomChanged = (cw != lastGeomW || ch != lastGeomH) && (geomNowMs - lastGeomLogMs >= 40);
+    if (frame == 1 || frame % 120 == 0 || geomChanged)
     {
+        lastGeomW = cw; lastGeomH = ch; lastGeomLogMs = geomNowMs;
         logf("玻璃管线：第 %ld 帧 条带=%u 画布=%ld,%ld %ldx%ld 遮挡=%u",
              (long)frame, used, minX, minY, cw, ch, g_params.OccluderCount);
     }

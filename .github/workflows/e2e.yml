@@ -1229,6 +1229,10 @@ jobs:
           $env:LG_DCOMP_NO_EXCLUDE = '1'
           # 打开几何明细：合成器路径下行数为零时，需要区分"行源不可见"与"行被开关注销"。
           $env:LG_DUMP_GEOM = '1'
+          # 弹簧示例由标志文件触发：本阶段稍后创建该文件，校验载荷在动画期间持续收到新几何并出帧。
+          $springFlag = 'C:\Windows\Temp\lg-dwm-spring.flag'
+          Remove-Item $springFlag -ErrorAction SilentlyContinue
+          $env:LG_SPRING_PREVIEW = $springFlag
           Start-Process $exe
 
           # 宿主要先加载插件、建出主界面、生成玻璃行之后才会接管合成器路径；
@@ -1464,6 +1468,39 @@ jobs:
           $tailAfterTakeover = $text.Substring($text.LastIndexOf('[DWM] 宿主侧接管'))
           if ($tailAfterTakeover -notmatch '\[FG\] 亮度=[\d.]+ 档位=1\.00') { throw '宿主收到载荷亮度后没有切到白字档' }
           Write-Host 'PASS: 载荷背景亮度回传与宿主反色'
+
+          # 弹簧示例：DWM 只在窗口更新时组合新帧，宿主必须在动画期间逐拍驱动重绘，
+          # 否则载荷的 PreRender 不会运行，玻璃形变会停住。这里触发一次示例并观察载荷日志里的几何变化。
+          Set-Content -LiteralPath $springFlag -Value '1' -Encoding ascii
+          $deadline = (Get-Date).AddSeconds(40)
+          $triggered = $false
+          while ((Get-Date) -lt $deadline)
+          {
+            Start-Sleep -Seconds 1
+            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            if ($text -match '\[SPRING\] 触发') { $triggered = $true; break }
+          }
+          if (-not $triggered) { throw '弹簧示例未触发（宿主没等到标志文件或玻璃控件）' }
+          Start-Sleep -Seconds 4
+          $ptext3 = Get-Content $pass -Raw -Encoding UTF8
+          Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
+          Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
+          $springW = @()
+          foreach ($ln in ($ptext3 -split "`n"))
+          {
+            if ($ln -match '玻璃管线：第 \d+ 帧 条带=\d+ 画布=-?\d+,-?\d+ (\d+)x(\d+)')
+            {
+              $springW += [int]$matches[1]
+            }
+          }
+          $distinctW = @($springW | Sort-Object -Unique)
+          $minW = ($distinctW | Measure-Object -Minimum).Minimum
+          $maxW = ($distinctW | Measure-Object -Maximum).Maximum
+          Write-Host ("载荷动画几何：记录 {0} 条，不同宽度 {1} 档，最窄 {2} 最宽 {3}" -f $springW.Count, $distinctW.Count, $minW, $maxW)
+          if ($distinctW.Count -lt 6) { throw ("弹簧动画期间载荷几何档位不足：只有 {0} 档，DWM 没有持续出帧" -f $distinctW.Count) }
+          if ($minW -gt 700) { throw ("弹簧示例未收窄到预期宽度：最窄 {0}" -f $minW) }
+          if ($maxW -lt 1000) { throw ("弹簧示例未回弹到原宽度：最宽 {0}" -f $maxW) }
+          Write-Host 'PASS: 弹簧示例期间载荷持续收到形变几何并出帧'
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
       - name: Collect dwm frames

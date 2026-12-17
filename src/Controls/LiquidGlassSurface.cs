@@ -595,7 +595,14 @@ public sealed class LiquidGlassSurface : Control
                 ApplyPendingForegroundIfPresented();
                 SyncTextForeground();
                 var springingDwm = !_wobble.IsIdle;
-                SetTickInterval(springingDwm, idle: _pendingGray < 0 && !springingDwm);
+                var animatingDwm = springingDwm || DemoShrink || _springPreviewStart != DateTime.MinValue;
+                if (animatingDwm)
+                {
+                    // DWM 只在窗口有更新时才组合新帧，而载荷寄宿在 PreRender 上；
+                    // 弹簧/演示动画期间由宿主逐拍让窗口重绘一次，驱动合成器持续出帧。
+                    _window.InvalidateVisual();
+                }
+                SetTickInterval(animatingDwm, idle: _pendingGray < 0 && !animatingDwm);
                 return;
             }
         }
