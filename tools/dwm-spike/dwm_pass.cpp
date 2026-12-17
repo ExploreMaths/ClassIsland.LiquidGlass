@@ -82,6 +82,12 @@ static int g_bandY = 0;
 extern "C" {
 void* g_trampoline = nullptr;
 void DwmPassThunk(void);
+void* g_presentTrampoline = nullptr;
+void DwmPresentThunk(void);
+ULONG_PTR g_presentArg1 = 0;
+ULONG_PTR g_presentArg2 = 0;
+static volatile LONG g_presentHits = 0;
+static void* g_texVt = nullptr;
 
 // 上下文捕获跳板与各自保存的原实现地址（方案与汇编中的 g_ctxOrigNN 对应）。
 void DwmCtxThunk12(void);
@@ -454,6 +460,7 @@ static bool prepare(ID3D11RenderTargetView* bound)
     }
 
     g_rtTex->GetDesc(&g_rtDesc);
+    if (!g_texVt) g_texVt = *(void**)g_rtTex;
     logf("rt=%ux%u fmt=%u mip=%u array=%u sample=%ux%u",
          g_rtDesc.Width, g_rtDesc.Height, (unsigned)g_rtDesc.Format, g_rtDesc.MipLevels,
          g_rtDesc.ArraySize, g_rtDesc.SampleDesc.Count, g_rtDesc.SampleDesc.Quality);
@@ -2941,6 +2948,47 @@ extern "C" void DwmPassTick(void* self)
     }
 }
 
+/// CDDisplayRenderTarget::RenderAndPresent 的入口回调：只做目标发现，
+/// 不在这里访问 g_ctx，避免跨线程操作 DWM 的立即上下文。
+extern "C" void DwmPresentTick(void* self)
+{
+    const LONG n = InterlockedIncrement(&g_presentHits);
+    if (n > 8) return;
+    char buf[1024];
+    int off = 0;
+    off += snprintf(buf + off, sizeof(buf) - off, "RenderAndPresent 命中 #%ld self=%p arg1=%p arg2=%p 纹理指针:",
+                    (long)n, self, (void*)g_presentArg1, (void*)g_presentArg2);
+    void* ptrs[3] = { self, (void*)g_presentArg1, (void*)g_presentArg2 };
+    for (int pi = 0; pi < 3 && off < (int)sizeof(buf) - 140; pi++)
+    {
+        void* base = ptrs[pi];
+        if (!base) continue;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(base, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
+        const size_t limit = pi == 0 ? 0x180 : 0x80;
+        for (size_t o = 0; o + sizeof(void*) <= limit && off < (int)sizeof(buf) - 140; o += sizeof(void*))
+        {
+            void* v = nullptr;
+            memcpy(&v, (const char*)base + o, sizeof(void*));
+            if (!v || (uintptr_t)v < 0x10000) continue;
+            MEMORY_BASIC_INFORMATION vm;
+            if (VirtualQuery(v, &vm, sizeof(vm)) != sizeof(vm)) continue;
+            if (vm.State != MEM_COMMIT || (vm.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
+            void* vt = nullptr;
+            memcpy(&vt, v, sizeof(void*));
+            if (g_texVt && vt == g_texVt)
+            {
+                D3D11_TEXTURE2D_DESC dd = {};
+                ((ID3D11Texture2D*)v)->GetDesc(&dd);
+                off += snprintf(buf + off, sizeof(buf) - off, " [base%d+0x%zX=%p %ux%u fmt=%u]",
+                                pi, o, v, dd.Width, dd.Height, (unsigned)dd.Format);
+            }
+        }
+    }
+    logf("%s", buf);
+}
+
 static DWORD WINAPI worker(LPVOID)
 {
     WaitForSingleObject(g_firstHit, 30000);
@@ -2988,6 +3036,27 @@ static int read_rva(unsigned long* out)
     if (!v) return 0;
     *out = v;
     return 1;
+}
+
+static unsigned long read_rva_named(const char* name)
+{
+    HANDLE h = CreateFileA(CFG_PATH, GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    char buf[2048] = {};
+    DWORD got = 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
+    CloseHandle(h);
+    const size_t nl = strlen(name);
+    char* p = buf;
+    while (p && *p)
+    {
+        if (strncmp(p, name, nl) == 0 && strncmp(p + nl, "=0x", 3) == 0)
+            return strtoul(p + nl + 3, nullptr, 16);
+        char* e = strchr(p, '\n');
+        p = e ? e + 1 : nullptr;
+    }
+    return 0;
 }
 
 static DWORD WINAPI boot(LPVOID)
@@ -3072,6 +3141,28 @@ static DWORD WINAPI boot(LPVOID)
     }
     if (MH_EnableHook(target) != MH_OK) { logf("MH_EnableHook 失败"); return 0; }
     logf("hooked trampoline=%p", g_trampoline);
+
+    {
+        const unsigned long prva = read_rva_named("CDDisplayRenderTarget::RenderAndPresent");
+        if (prva)
+        {
+            void* ptarget = (void*)((unsigned char*)dwmcore + prva);
+            MH_STATUS ps = MH_CreateHook(ptarget, (LPVOID)&DwmPresentThunk, &g_presentTrampoline);
+            if (ps == MH_OK)
+            {
+                ps = MH_EnableHook(ptarget);
+                logf("RenderAndPresent 钩子 target=%p trampoline=%p 启用=%d", ptarget, g_presentTrampoline, (int)ps);
+            }
+            else
+            {
+                logf("RenderAndPresent MH_CreateHook 失败 st=%d", (int)ps);
+            }
+        }
+        else
+        {
+            logf("配置里没有 CDDisplayRenderTarget::RenderAndPresent");
+        }
+    }
 
     HANDLE w = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
     if (w) CloseHandle(w);

@@ -4,6 +4,8 @@
 ; 另有四个上下文捕获跳板：DWM 每帧都会调用 ID3D11DeviceContext 的绘制类方法，
 ; 在进入这些方法时从 rcx 直接读走真实的上下文指针，避免在堆里猜设备对象。
 EXTERN DwmPassTick:PROC
+EXTERN DwmPresentTick:PROC
+EXTERN g_presentTrampoline:QWORD
 EXTERN DwmCtxTick:PROC
 EXTERN g_trampoline:QWORD
 EXTERN g_ctxOrig12:QWORD
@@ -12,6 +14,8 @@ EXTERN g_ctxOrig33:QWORD
 EXTERN g_ctxOrig34:QWORD
 EXTERN g_slotArg0:QWORD
 EXTERN g_slotArg1:QWORD
+EXTERN g_presentArg1:QWORD
+EXTERN g_presentArg2:QWORD
 
 .code
 DwmPassThunk PROC
@@ -91,5 +95,42 @@ DwmCtxThunk34 PROC
     DwmCtxSaveAndCall 34
     jmp     qword ptr [g_ctxOrig34]
 DwmCtxThunk34 ENDP
+
+
+DwmPresentThunk PROC
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    mov     rcx, qword ptr [rsp+0B8h]
+    mov     qword ptr [g_presentArg1], rdx
+    mov     qword ptr [g_presentArg2], r8
+    call    DwmPresentTick
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    jmp     qword ptr [g_presentTrampoline]
+DwmPresentThunk ENDP
 
 END
