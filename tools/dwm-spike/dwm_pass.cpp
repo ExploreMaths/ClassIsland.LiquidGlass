@@ -322,7 +322,15 @@ extern "C" void DwmCtxTick(void* self, int slot)
     // 绑定渲染目标的那一刻参数里就有视图数组，直接取用，比事后再问上下文更可靠。
     if (slot != 33 && slot != 34) return;
     if (!viewArray || numViews < 1) return;
-    if (g_ctx && self != (void*)g_ctx) return;
+    if (g_ctx && self != (void*)g_ctx)
+    {
+        static volatile LONG otherCtx = 0;
+        const LONG oc = InterlockedIncrement(&otherCtx);
+        if (oc <= 8)
+            logf("其他上下文 %p（当前 %p，槽位 %d，视图数 %llu）", self, g_ctx, slot,
+                 (unsigned long long)numViews);
+        return;
+    }
 
     ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)viewArray;
     if (!rtv) return;
@@ -2760,6 +2768,38 @@ extern "C" void DwmPassTick(void* self)
     InterlockedExchange(&g_inPayload, 1);
     const bool drawn = glass_pipe_frame();
     InterlockedExchange(&g_inPayload, 0);
+    // 定期记录一次合成器当前绑定的渲染目标，便于排查壁纸切换等场景下画面为何不可见。
+    {
+        static DWORD lastDiagMs = 0;
+        static int diagCount = 0;
+        const DWORD diagNow = GetTickCount();
+        if (lastDiagMs == 0) lastDiagMs = diagNow;
+        if (diagNow - lastDiagMs >= 2000 && diagCount < 80)
+        {
+            lastDiagMs = diagNow;
+            diagCount++;
+            ID3D11RenderTargetView* br = nullptr;
+            g_ctx->OMGetRenderTargets(1, &br, nullptr);
+            void* btex = nullptr;
+            if (br)
+            {
+                ID3D11Resource* bres = nullptr;
+                br->GetResource(&bres);
+                if (bres)
+                {
+                    ID3D11Texture2D* bt = nullptr;
+                    if (SUCCEEDED(bres->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&bt)) && bt)
+                    {
+                        btex = bt;
+                        bt->Release();
+                    }
+                    bres->Release();
+                }
+                br->Release();
+            }
+            logf("玻璃管线：心跳 帧=%ld 自持目标=%p 当前绑定=%p 绘制=%d", frame, g_rtTex, btex, drawn ? 1 : 0);
+        }
+    }
     if (!drawn)
     {
         static bool cpuDone = false;
