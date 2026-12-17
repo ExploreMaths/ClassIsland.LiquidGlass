@@ -540,6 +540,35 @@ static bool read_band_pixel(ID3D11Texture2D* tex, unsigned char out[4])
     return true;
 }
 
+/// 回读指定纹理内某一点的 BGRA 四字节，用于确认自绘制后目标纹理本身确实发生变化。
+static bool read_pixel_at(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char out[4])
+{
+    D3D11_TEXTURE2D_DESC sd = {};
+    tex->GetDesc(&sd);
+    if (x < 2 || y < 2 || x + 2 > sd.Width || y + 2 > sd.Height) return false;
+    sd.Width = 4; sd.Height = 4; sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.Usage = D3D11_USAGE_STAGING; sd.BindFlags = 0; sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    sd.MiscFlags = 0; sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+    ID3D11Texture2D* stage = nullptr;
+    if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &stage)) || !stage) return false;
+    D3D11_BOX box = {};
+    box.left = x - 2; box.top = y - 2; box.front = 0;
+    box.right = box.left + 4; box.bottom = box.top + 4; box.back = 1;
+    g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
+    g_ctx->Flush();
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    bool ok = false;
+    if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m)))
+    {
+        const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
+        out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
+        g_ctx->Unmap(stage, 0);
+        ok = true;
+    }
+    stage->Release();
+    return ok;
+}
+
 /// 回读渲染目标 4×4 像素，确认刚才那次拷贝确实写进去了。
 static void verify_readback()
 {
@@ -2841,7 +2870,14 @@ extern "C" void DwmPassTick(void* self)
                 }
                 br->Release();
             }
-            logf("玻璃管线：心跳 帧=%ld 自持目标=%p 当前绑定=%p 绘制=%d", frame, g_rtTex, btex, drawn ? 1 : 0);
+            unsigned char nowPx[4] = {}, srcPx[4] = {};
+            const bool gotNow = read_pixel_at(g_rtTex, (UINT)g_pipe.lastX[0] + (UINT)g_pipe.lastW[0] - 24, (UINT)g_pipe.lastY[0] + (UINT)g_pipe.lastH[0] / 2, nowPx);
+            const bool gotSrc = g_pipe.source.tex ? read_pixel_at(g_pipe.source.tex, (UINT)g_pipe.lastX[0] + (UINT)g_pipe.lastW[0] - 24, (UINT)g_pipe.lastY[0] + (UINT)g_pipe.lastH[0] / 2, srcPx) : false;
+            logf("玻璃管线：心跳 帧=%ld 自持目标=%p 当前绑定=%p 绘制=%d 目标像素=%02X%02X%02X 采样源=%02X%02X%02X get=%d%d",
+                 frame, g_rtTex, btex, drawn ? 1 : 0,
+                 gotNow ? nowPx[2] : 0, gotNow ? nowPx[1] : 0, gotNow ? nowPx[0] : 0,
+                 gotSrc ? srcPx[2] : 0, gotSrc ? srcPx[1] : 0, gotSrc ? srcPx[0] : 0,
+                 gotNow ? 1 : 0, gotSrc ? 1 : 0);
         }
     }
     if (!drawn)
