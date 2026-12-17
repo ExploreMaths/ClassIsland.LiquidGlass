@@ -3054,10 +3054,17 @@ extern "C" void DwmPresentTick(void* self)
     if (safe_read_ptr((const char*)self + 0x60, &com) && com)
     {
         IUnknown* unk = (IUnknown*)com;
-        const IID* probes[] = { &IID_IDXGISwapChain, &IID_IDXGISwapChain1, &IID_IDXGISwapChain2,
-                                &IID_IDXGISwapChain3, &IID_IDXGISwapChain4,
-                                &IID_ID3D11Device, &IID_ID3D11DeviceContext,
-                                &IID_ID3D11Texture2D, &IID_ID3D11RenderTargetView };
+        static const IID iidSC = __uuidof(IDXGISwapChain);
+        static const IID iidSC1 = __uuidof(IDXGISwapChain1);
+        static const IID iidSC2 = __uuidof(IDXGISwapChain2);
+        static const IID iidSC3 = __uuidof(IDXGISwapChain3);
+        static const IID iidSC4 = __uuidof(IDXGISwapChain4);
+        static const IID iidDev = __uuidof(ID3D11Device);
+        static const IID iidCtx = __uuidof(ID3D11DeviceContext);
+        static const IID iidTex = __uuidof(ID3D11Texture2D);
+        static const IID iidRtv = __uuidof(ID3D11RenderTargetView);
+        const IID* probes[] = { &iidSC, &iidSC1, &iidSC2, &iidSC3, &iidSC4,
+                                &iidDev, &iidCtx, &iidTex, &iidRtv };
         const char* names[] = { "IDXGISwapChain", "IDXGISwapChain1", "IDXGISwapChain2",
                                 "IDXGISwapChain3", "IDXGISwapChain4",
                                 "ID3D11Device", "ID3D11DeviceContext",
