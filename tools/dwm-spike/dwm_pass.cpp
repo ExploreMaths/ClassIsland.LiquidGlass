@@ -3211,6 +3211,32 @@ extern "C" void DwmPresentTick(void* self)
         if (safe_read_ptr((const char*)self + 0x68, &sw) && sw)
         {
             logf("扫描第 %ld 次命中：self+0x68=%p", (long)n, sw);
+            {
+                // 直接打印 CLegacySwapChain 头部，并解析 PresentMPO 用到的 +0x18 子对象及其虚表槽。
+                unsigned long long q[8] = {};
+                memcpy(q, sw, sizeof(q)); // 先保证可读；DWM 对象头部必然映射
+                logf("sw 头部: +0=%016llX +8=%016llX +10=%016llX +18=%016llX +20=%016llX +28=%016llX +30=%016llX +38=%016llX",
+                     q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+                void* v18 = nullptr;
+                if (safe_read_ptr((const char*)sw + 0x18, &v18) && v18)
+                {
+                    unsigned long vr18 = 0, vrv = 0;
+                    const char* m18 = which_module(v18, &vr18);
+                    void* vt = nullptr;
+                    safe_read_ptr(v18, &vt);
+                    const char* mv = vt ? which_module(vt, &vrv) : nullptr;
+                    logf("sw+0x18=%p module=%s+0x%lX [0]=%p vt=%s+0x%lX", v18,
+                         m18 ? m18 : "?", vr18, vt, mv ? mv : "?", vrv);
+                    void* f0c0 = nullptr; void* f0c8 = nullptr;
+                    safe_read_ptr((const char*)vt + 0xc0, &f0c0);
+                    safe_read_ptr((const char*)vt + 0xc8, &f0c8);
+                    unsigned long r0 = 0, r1 = 0;
+                    logf("sw+0x18 vt+0xc0=%p(%s+0x%lX) vt+0xc8=%p(%s+0x%lX)", f0c0,
+                         f0c0 && which_module(f0c0, &r0) ? which_module(f0c0, &r0) : "?", r0, f0c8,
+                         f0c8 && which_module(f0c8, &r1) ? which_module(f0c8, &r1) : "?", r1);
+                }
+                else logf("sw+0x18 不可读或为空 %p", v18);
+            }
             void* c8 = nullptr;
             if (safe_read_ptr((const char*)self + 0xc8, &c8) && c8)
             {
@@ -3584,8 +3610,8 @@ static DWORD WINAPI boot(LPVOID)
     {
         struct DiscSpec { const char* name; void* thunk; void** tramp; };
         DiscSpec specs[] = {
-            { "CCompSwapChain::Present", (void*)&DwmDiscThunk2, &g_discTramp2 },
-            { "Present_DFlip", (void*)&DwmDiscThunk3, &g_discTramp3 },
+            { "CLegacySwapChain::Present", (void*)&DwmDiscThunk2, &g_discTramp2 },
+            { "CLegacySwapChain::PresentDFlip", (void*)&DwmDiscThunk3, &g_discTramp3 },
             { "CD3DDevice::PresentMPO", (void*)&DwmDiscThunk4, &g_discTramp4 },
             { "CComposition::ProcessComposition", (void*)&DwmDiscThunk5, &g_discTramp5 },
             { "COverlayContext::Present", (void*)&DwmDiscThunk6, &g_discTramp6 },
