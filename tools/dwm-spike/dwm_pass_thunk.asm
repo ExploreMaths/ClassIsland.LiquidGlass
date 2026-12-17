@@ -206,4 +206,51 @@ DwmDiscThunk7 PROC
     jmp     qword ptr [g_discTramp7]
 DwmDiscThunk7 ENDP
 
+EXTERN DwmScTick:PROC
+EXTERN g_scTramp8:QWORD
+EXTERN g_scTramp22:QWORD
+DwmScSaveAndCall MACRO idv
+    push    rax
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    sub     rsp, 90h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    ; 原始 rcx 在 [rsp+90h+7*8-8] = [rsp+0xC8]? 这里按压栈顺序取：push 顺序 rax,rcx,rdx,r8,r9,r10,r11，
+    ; 之后 sub 90h，因此 rcx 位于 rsp + 90h + 5*8 = rsp + 0xB8。
+    mov     rcx, [rsp+0B8h]
+    mov     edx, idv
+    call    DwmScTick
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 90h
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    pop     rax
+ENDM
+DwmScThunk8 PROC
+    DwmScSaveAndCall 8
+    jmp     qword ptr [g_scTramp8]
+DwmScThunk8 ENDP
+DwmScThunk22 PROC
+    DwmScSaveAndCall 22
+    jmp     qword ptr [g_scTramp22]
+DwmScThunk22 ENDP
+
 END

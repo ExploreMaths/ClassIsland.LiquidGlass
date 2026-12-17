@@ -100,6 +100,14 @@ ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
 static void* g_texVt = nullptr;
+void* g_scTramp8 = nullptr;
+void* g_scTramp22 = nullptr;
+void DwmScThunk8(void);
+void DwmScThunk22(void);
+static volatile LONG g_scHits8 = 0;
+static volatile LONG g_scHits22 = 0;
+static volatile LONG g_scBandWrites = 0;
+
 static void* g_rtvVt = nullptr;
 static volatile LONG g_ctxTid = 0;
 
@@ -3094,6 +3102,45 @@ static void scan_gpu_objects(const char* tag, const void* base, size_t limit, in
     }
 }
 
+
+/// 真实交换链（CLegacySwapChain 内嵌的 IDXGISwapChain）的 Present/Present1 钩子：
+/// 记录调用次数、对比缓冲，并在呈递前写入一条品红色带验证「在呈递瞬间写入」能否上屏。
+extern "C" void DwmScTick(void* sc, int id)
+{
+    const LONG n = InterlockedIncrement(id == 8 ? &g_scHits8 : &g_scHits22);
+    if (n <= 6)
+    {
+        char lb[256];
+        int lo = snprintf(lb, sizeof(lb), "交换链 Present 钩子 id=%d 命中 #%ld sc=%p tid=%lu ctxTid=%ld",
+                          id, (long)n, sc, (unsigned long)GetCurrentThreadId(), (long)g_ctxTid);
+        IDXGISwapChain* chain = (IDXGISwapChain*)sc;
+        for (UINT bi = 0; bi < 2 && lo < (int)sizeof(lb) - 60; bi++)
+        {
+            ID3D11Texture2D* bb = nullptr;
+            if (SUCCEEDED(chain->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+            {
+                lo += snprintf(lb + lo, sizeof(lb) - lo, " [buf%u=%p same=%d]", bi, bb, bb == g_rtTex ? 1 : 0);
+                bb->Release();
+            }
+        }
+        logf("%s", lb);
+    }
+    if (g_ctx && g_band && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
+    {
+        IDXGISwapChain* chain = (IDXGISwapChain*)sc;
+        ID3D11Texture2D* bb = nullptr;
+        if (SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+        {
+            D3D11_BOX mb = {};
+            mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
+            g_ctx->CopySubresourceRegion(bb, 0, 640, 480, 0, g_band, 0, &mb);
+            const LONG w = InterlockedIncrement(&g_scBandWrites);
+            if (w <= 3) logf("交换链 Present 钩子：第 %ld 次写入品红色带到 buf0=%p", (long)w, bb);
+            bb->Release();
+        }
+    }
+}
+
 /// CLegacyRenderTarget::RenderAndPresent 的入口回调：扫描对象里的 COM 指针与内嵌对象。
 extern "C" void DwmPresentTick(void* self)
 {
@@ -3204,6 +3251,26 @@ extern "C" void DwmPresentTick(void* self)
                             bb->Release();
                         }
                         else break;
+                    }
+                    // 在真实交换链实例的虚表上挂钩 Present(8)/Present1(22)，验证呈递瞬间写入能否上屏。
+                    void** vt = *(void***)sc;
+                    void* p8 = vt[8]; void* p22 = vt[22];
+                    {
+                        unsigned long r8 = 0, r22 = 0;
+                        logf("交换链虚表=%p Present(8)=%p(%s+0x%lX) Present1(22)=%p(%s+0x%lX)",
+                             (void*)vt, p8, which_module(p8, &r8) ? which_module(p8, &r8) : "?", r8,
+                             p22, which_module(p22, &r22) ? which_module(p22, &r22) : "?", r22);
+                    }
+                    static bool scHooked = false;
+                    if (!scHooked && p8 && p22)
+                    {
+                        scHooked = true;
+                        MH_STATUS s8 = MH_CreateHook(p8, (LPVOID)&DwmScThunk8, &g_scTramp8);
+                        MH_STATUS e8 = s8 == MH_OK ? MH_EnableHook(p8) : s8;
+                        MH_STATUS s22 = MH_CreateHook(p22, (LPVOID)&DwmScThunk22, &g_scTramp22);
+                        MH_STATUS e22 = s22 == MH_OK ? MH_EnableHook(p22) : s22;
+                        logf("交换链 Present 挂钩：Present st=%d/%d tramp=%p；Present1 st=%d/%d tramp=%p",
+                             (int)s8, (int)e8, g_scTramp8, (int)s22, (int)e22, g_scTramp22);
                     }
                     sc->Release();
                 }
