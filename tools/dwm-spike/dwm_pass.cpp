@@ -3415,6 +3415,47 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[8] = {};
     if (id < 1 || id > 7) return;
     const LONG n = InterlockedIncrement(&hits[id]);
+    if (id == 6 && n == 1 && g_swCapture)
+    {
+        // PresentMPO 会以 sw+0x18 为 this 调用其虚表 +0xc0/+0xc8 取呈现表面；这里提前调用同样的方法，
+        // 看看它返回的表面到底是哪张纹理、是否就是自持目标。
+        void* obj = (char*)g_swCapture + 0x18;
+        void* vt = nullptr;
+        if (safe_read_ptr(obj, &vt) && vt)
+        {
+            for (int k = 0; k < 2; k++)
+            {
+                const size_t slot = k == 0 ? 0xc0 : 0xc8;
+                void* fn = nullptr;
+                if (!safe_read_ptr((const char*)vt + slot, &fn) || !fn) continue;
+                unsigned long rf = 0;
+                const char* mf = which_module(fn, &rf);
+                typedef void* (__fastcall *GetSurfFn)(void*);
+                void* r = ((GetSurfFn)fn)(obj);
+                logf("PresentMPO 前置探测 虚表+0x%zX fn=%s+0x%lX 返回=%p 自持目标=%p 相同=%d",
+                     slot, mf ? mf : "?", rf, r, g_rtTex, r == g_rtTex ? 1 : 0);
+                if (r)
+                {
+                    ID3D11Texture2D* t = nullptr;
+                    if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+                    {
+                        D3D11_TEXTURE2D_DESC d = {};
+                        t->GetDesc(&d);
+                        logf("  返回对象是 ID3D11Texture2D %ux%u fmt=%u", d.Width, d.Height, (unsigned)d.Format);
+                        t->Release();
+                    }
+                    else
+                    {
+                        unsigned long rr = 0;
+                        void* rvt = nullptr;
+                        const char* mr = which_module(r, &rr);
+                        safe_read_ptr(r, &rvt);
+                        logf("  返回对象不是 ID3D11Texture2D：模块=%s+0x%lX 首字=%p", mr ? mr : "?", rr, rvt);
+                    }
+                }
+            }
+        }
+    }
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
     if ((id == 5 || id == 6) && n > 2 && g_ctx && g_rtTex && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
