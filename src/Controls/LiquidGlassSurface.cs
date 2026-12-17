@@ -122,6 +122,9 @@ public sealed class LiquidGlassSurface : Control
     // 主界面中有少量文本将颜色写为本地值（如「无作业日」与课表汇总），
     // 宿主切换前景色时不会一并更新，此处单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
+    // 行内 Run（「距上课还剩」「秒」「本节」「长」等带 l-instructive 说明样式的标签）的前景由样式类
+    // 独立设置、覆盖 TextBlock 前景，仅改 TextBlock.Foreground 管不到，需单独记录与反色（Issue #4 第1条）。
+    private readonly List<(WeakReference<Run> Target, IBrush? Original)> _patchedRuns = new();
     private DateTime _lastTextSync;
     // 上一次文本跟色所用档位。档位变化时立即重刷，不再等待 2 秒节流（实测文字变色明显滞后于画面）。
 
@@ -1559,6 +1562,10 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
+                // 先处理行内 Run：带说明样式的标签（距上课还剩/秒/本节/长）前景独立于 TextBlock，
+                // 即使 TextBlock 本身已接近目标色被跳过，这些 Run 也要单独反色。
+                SyncInlineRuns(tb, adaptiveTarget, adaptiveLum);
+
                 if (tb.Foreground is not ISolidColorBrush brush)
                 {
                     LogTextSkip(tb, "非纯色画刷");
@@ -1772,10 +1779,68 @@ public sealed class LiquidGlassSurface : Control
         _patchedText.Add((new WeakReference<TextBlock>(tb), original));
     }
 
+    /// <summary>将 TextBlock 内带独立前景的行内 Run（说明性标签）按档位反色；彩色 Run 保持不动。</summary>
+    private void SyncInlineRuns(TextBlock tb, Color adaptiveTarget, double adaptiveLum)
+    {
+        if (tb.Inlines == null || tb.Inlines.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var run in tb.Inlines.OfType<Run>())
+        {
+            if (run.Foreground is not ISolidColorBrush brush)
+            {
+                continue;
+            }
+
+            var c = brush.Color;
+            if (c.A == 0)
+            {
+                continue;
+            }
+
+            // 彩色 Run（强调/链接）保持原色
+            var max = Math.Max(c.R, Math.Max(c.G, c.B));
+            var min = Math.Min(c.R, Math.Min(c.G, c.B));
+            if (max - min > 24)
+            {
+                continue;
+            }
+
+            var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
+            if (Math.Abs(lum - adaptiveLum) < 0.12 && c.A >= 240)
+            {
+                continue;
+            }
+
+            RememberRun(run, run.Foreground);
+            run.Foreground = new SolidColorBrush(Color.FromRgb(adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
+        }
+    }
+
+    private void RememberRun(Run run, IBrush? original)
+    {
+        if (_patchedRuns.Count > 128)
+        {
+            _patchedRuns.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
+        foreach (var entry in _patchedRuns)
+        {
+            if (entry.Target.TryGetTarget(out var r) && ReferenceEquals(r, run))
+            {
+                return;
+            }
+        }
+
+        _patchedRuns.Add((new WeakReference<Run>(run), original));
+    }
+
     /// <summary>关闭自适应时将修改过的文字颜色还原。</summary>
     private void RestorePatchedText()
     {
-        if (_patchedText.Count == 0)
+        if (_patchedText.Count == 0 && _patchedRuns.Count == 0)
         {
             return;
         }
@@ -1789,6 +1854,16 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _patchedText.Clear();
+
+        foreach (var (target, original) in _patchedRuns)
+        {
+            if (target.TryGetTarget(out var run))
+            {
+                run.Foreground = original;
+            }
+        }
+
+        _patchedRuns.Clear();
     }
 
     private DateTime _lastAdaptiveLog;

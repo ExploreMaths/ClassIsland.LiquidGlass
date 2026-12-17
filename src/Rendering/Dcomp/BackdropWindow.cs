@@ -909,7 +909,7 @@ internal sealed class BackdropWindow : IDisposable
                             Diagnostics.Log("[CAP] 排除丢失，当场补并丢帧");
                         }
 
-                        PresentTransparent();
+                        // 保留上一帧：排除丢失只补排除并跳过本轮，玻璃不清空，避免凭空消失。
                         continue;
                     }
                 }
@@ -918,8 +918,7 @@ internal sealed class BackdropWindow : IDisposable
 
                 if (!_exclusionReady)
                 {
-                    // 不可出图时把交换链清空并提交，避免上一帧的玻璃停在屏上被当成「玻璃卡住」。
-                    PresentTransparent();
+                    // 排除未就绪时同样保留上一帧（不抓不画），而非清空提交——玻璃应保持上一帧画面。
                     Thread.Sleep(4);
                     continue;
                 }
