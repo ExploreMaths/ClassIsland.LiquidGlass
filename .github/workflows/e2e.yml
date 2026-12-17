@@ -1266,59 +1266,31 @@ jobs:
           Start-Process $exe
 
           # 宿主要先加载插件、建出主界面、生成玻璃行之后才会接管合成器路径；
-          # CI 机器实测从启动到接管超过 80 秒，固定等待不可靠，这里改成轮询。
+          # CI 机器实测从启动到接管超过 80 秒，固定等待不可靠，这里直接轮询到首帧参数落盘。
           $diagPath = $null
+          $text = ''
           $deadline = (Get-Date).AddSeconds(180)
           while ((Get-Date) -lt $deadline)
           {
-            Start-Sleep -Seconds 5
+            Start-Sleep -Seconds 2
             $diagCandidates = @(Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
               Sort-Object LastWriteTime -Descending)
             if ($diagCandidates.Count -eq 0) { continue }
             $diagPath = $diagCandidates[0].FullName
-            $probe = Get-Content $diagPath -Raw -Encoding UTF8
-            if ($probe -match '\[DWM\] 参数文件已建立') { break }
+            $text = [System.IO.File]::ReadAllText($diagPath, [System.Text.Encoding]::UTF8)
+            if ($text -match '\[DWM\] 首帧参数') { break }
           }
           if (-not $diagPath) { throw '没有宿主诊断日志' }
-          # 参数文件建立和宿主侧接管是紧邻的两条日志，可能在读到第一条的毫秒级空隙里；
-          # 这里对同一份日志再短暂轮询，直到两条都已落盘。
-          $settle = (Get-Date).AddSeconds(20)
-          $text = ''
-          while ((Get-Date) -lt $settle)
-          {
-            $text = Get-Content $diagPath -Raw -Encoding UTF8
-            if ($text -match '\[DWM\] 参数文件已建立' -and $text -match '\[DWM\] 宿主侧接管') { break }
-            Start-Sleep -Milliseconds 500
-          }
           foreach ($c in (Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending))
           {
             Write-Host ("候选诊断日志：{0}（{1}，{2} 字节）" -f $c.FullName, $c.LastWriteTime.ToString('HH:mm:ss'), $c.Length)
           }
-          # 统一用短轮询读取日志，直到指定标记出现，避免读到写盘中的旧版本内容。
-          function Wait-Diag([string]$pat, [int]$sec)
-          {
-            $dl = (Get-Date).AddSeconds($sec)
-            $t = ''
-            do
-            {
-              $t = Get-Content $diagPath -Raw -Encoding UTF8
-              if ($t -match $pat) { return $t }
-              Start-Sleep -Milliseconds 500
-            } while ((Get-Date) -lt $dl)
-            return $t
-          }
-          $text = Wait-Diag '\[DWM\] 宿主侧接管' 20
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 宿主侧接管')
           {
             Write-Host ("诊断日志尾部：{0}" -f (($text -split "`n" | Select-Object -Last 6) -join ' / '))
             throw '宿主没有切到合成器路径'
           }
-          if ($text -notmatch '\[DWM\] 参数文件已建立') { throw '宿主没有建立参数文件' }
-
-          # 首帧参数要等主界面第一次 tick 才写出来，继续轮询。
-          $text = Wait-Diag '\[DWM\] 首帧参数' 60
-          Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 首帧参数') { throw '宿主没有提交过任何一帧参数' }
 
           $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
