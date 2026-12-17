@@ -2998,12 +2998,15 @@ static const char* which_module(const void* p, unsigned long* rva)
 extern "C" void DwmPresentTick(void* self)
 {
     const LONG n = InterlockedIncrement(&g_presentHits);
-    if (n > 1) return;
+    if (n != 1 && n != 30) return;
+    const bool first = n == 1;
     char buf[4096];
     int off = 0;
     off += snprintf(buf + off, sizeof(buf) - off, "LegacyRenderAndPresent self=%p arg1=%p arg2=%p",
                     self, (void*)g_presentArg1, (void*)g_presentArg2);
     logf("%s", buf);
+    if (first)
+    {
     const void* bases[2] = { self, (const void*)g_presentArg1 };
     const size_t lims[2] = { 0x2000, 0x400 };
     for (int pi = 0; pi < 2; pi++)
@@ -3048,12 +3051,40 @@ extern "C" void DwmPresentTick(void* self)
         }
         logf("%s", buf);
     }
+    }
 
     // self+0x60 是一个 dxgi.dll 的 COM 对象，确认它是否是呈现交换链并取后备缓冲。
     void* com = nullptr;
     if (safe_read_ptr((const char*)self + 0x60, &com) && com)
     {
         IUnknown* unk = (IUnknown*)com;
+        logf("探测 self+0x60=%p 第 %ld 次命中 ctxTid=%ld g_ctx=%p", com, (long)n, (long)g_ctxTid, g_ctx);
+        {
+            static const IID iidObj = __uuidof(IDXGIObject);
+            static const IID iidDev0 = __uuidof(IDXGIDevice);
+            static const IID iidDev1 = __uuidof(IDXGIDevice1);
+            static const IID iidDev2 = __uuidof(IDXGIDevice2);
+            static const IID iidDev3 = __uuidof(IDXGIDevice3);
+            static const IID iidAd0 = __uuidof(IDXGIAdapter);
+            static const IID iidAd1 = __uuidof(IDXGIAdapter1);
+            static const IID iidFa0 = __uuidof(IDXGIFactory);
+            static const IID iidFa1 = __uuidof(IDXGIFactory1);
+            static const IID iidFa2 = __uuidof(IDXGIFactory2);
+            static const IID iidSurf = __uuidof(IDXGISurface);
+            static const IID iidSurf1 = __uuidof(IDXGISurface1);
+            static const IID iidOut = __uuidof(IDXGIOutput);
+            const IID* more[] = { &iidObj, &iidDev0, &iidDev1, &iidDev2, &iidDev3, &iidAd0, &iidAd1, &iidFa0, &iidFa1, &iidFa2, &iidSurf, &iidSurf1, &iidOut };
+            const char* moreNames[] = { "IDXGIObject", "IDXGIDevice", "IDXGIDevice1", "IDXGIDevice2", "IDXGIDevice3", "IDXGIAdapter", "IDXGIAdapter1", "IDXGIFactory", "IDXGIFactory1", "IDXGIFactory2", "IDXGISurface", "IDXGISurface1", "IDXGIOutput" };
+            char mb[512]; int mo = 0;
+            mo += snprintf(mb + mo, sizeof(mb) - mo, "更多接口:");
+            for (int i = 0; i < 13 && mo < (int)sizeof(mb) - 40; i++)
+            {
+                void* o = nullptr;
+                if (SUCCEEDED(unk->QueryInterface(*more[i], &o)) && o) { mo += snprintf(mb + mo, sizeof(mb) - mo, " %s", moreNames[i]); ((IUnknown*)o)->Release(); }
+                else if (i < 3) { mo += snprintf(mb + mo, sizeof(mb) - mo, " [%s hr=0x%08X]", moreNames[i], (unsigned)0); }
+            }
+            logf("%s", mb);
+        }
         static const IID iidSC = __uuidof(IDXGISwapChain);
         static const IID iidSC1 = __uuidof(IDXGISwapChain1);
         static const IID iidSC2 = __uuidof(IDXGISwapChain2);
