@@ -1,4 +1,4 @@
-import struct, sys
+import struct, sys, os, re
 try:
     import capstone
 except ImportError:
@@ -27,6 +27,22 @@ def rva2off(rva):
     return None
 
 md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
+syms = {}
+for cand in ['out/dwm-symbols.txt', r'C:\Windows\Temp\dwm-symbols.txt']:
+    if os.path.exists(cand):
+        for line in open(cand, encoding='utf-8', errors='replace'):
+            m = re.match(r'\s*(.+?)\s+RVA=(0x[0-9A-Fa-f]+)', line)
+            if m:
+                syms[int(m.group(2), 16)] = m.group(1).strip()
+        print('SYMS', cand, len(syms))
+        break
+def annot(ins):
+    if ins.mnemonic in ('call', 'jmp', 'je', 'jne', 'jns', 'js', 'jbe', 'ja') and ins.op_str.startswith('0x'):
+        try:
+            t = int(ins.op_str, 16)
+            if t in syms: return '  ; ' + syms[t]
+        except Exception: pass
+    return ''
 targets = {
     'CLegacyRenderTarget::RenderAndPresent': 0xCF9E0,
     'CLegacyRenderTarget::PresentNeeded': 0xCECD8,
@@ -36,18 +52,21 @@ targets = {
 }
 want = sys.argv[1:] or list(targets)
 for name in want:
-    rva = targets[name]
+    if name.startswith('0x'):
+        rva = int(name, 16); name = hex(rva)
+    else:
+        rva = targets[name]
     off = rva2off(rva)
     print('=====', name, hex(rva), 'off', hex(off) if off else None)
     if off is None: continue
-    code = data[off:off+0x600]
+    code = data[off:off+0x500]
     n = 0
     for ins in md.disasm(code, rva):
-        line = '%08X  %-8s %s' % (ins.address, ins.mnemonic, ins.op_str)
+        line = '%08X  %-8s %s%s' % (ins.address, ins.mnemonic, ins.op_str, annot(ins))
         print(line)
         n += 1
         if ins.mnemonic in ('ret', 'int3') and n > 4:
             if data[off+n:off+n+1] == b'\xCC' or True:
                 # 一段 ret 后继续看一点，最多到 0x180 再停
                 if ins.address - rva > 0x180: break
-        if n > 260: break
+        if n > 180: break
