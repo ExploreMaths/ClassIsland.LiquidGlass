@@ -55,6 +55,11 @@ on:
         description: '[MEM] 日志间隔（帧，默认 600；内存/句柄排查时可填 120）'
         type: string
         default: '600'
+      dwmhl:
+        description: 'DWM 像素比对用边光样式（custom 材质）：default=45°对称高光，ambient=单侧环境光，plain=纯色描边'
+        type: choice
+        options: [default, ambient, plain]
+        default: default
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感），grad=蓝绿渐变底窗（runner 上壁纸不生效时用）'
         type: choice
@@ -1109,7 +1114,7 @@ jobs:
           $path = 'ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json'
           $json = Get-Content $path -Raw | ConvertFrom-Json
           $json | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $false -Force
-          # 比对场景改用「带全部效果」的自定义材质：模糊 8、饱和度 1.4、表面 5%、
+          # 比对场景改用「带全部效果」的自定义材质：模糊 8、饱和度 1.4、表面 2%、
           # 内阴影 0.3、色散开启、深度折射开启；默认 Adaptive 预设下这些项为 0/关闭，
           # 只比折射与边光不足以验证载荷的模糊、内阴影、色散分支。
           # 表面只取 2%：等效亮度 = raw*0.98+0.02；渐变壁纸下中心 70% 的平均亮度随行数
@@ -1125,6 +1130,9 @@ jobs:
           $json | Add-Member -NotePropertyName ShadowRadius -NotePropertyValue 24 -Force
           $json | Add-Member -NotePropertyName DepthEffect -NotePropertyValue $true -Force
           $json | Add-Member -NotePropertyName ChromaticAberration -NotePropertyValue $true -Force
+          $hlStyle = '${{ github.event.inputs.dwmhl }}'
+          if ([string]::IsNullOrWhiteSpace($hlStyle)) { $hlStyle = 'default' }
+          $json | Add-Member -NotePropertyName HighlightStyle -NotePropertyValue $hlStyle -Force
           $json | Add-Member -NotePropertyName AdaptiveForeground -NotePropertyValue $true -Force
           $json | Add-Member -NotePropertyName AdaptiveBackground -NotePropertyValue $false -Force
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
@@ -1323,6 +1331,8 @@ jobs:
           if ($ptext -notmatch '材质[^\r\n]*内阴影=(?!0\.00)[0-9.]+') { throw '载荷材质参数没有内阴影' }
           if ($ptext -notmatch '材质[^\r\n]*色散=1') { throw '载荷材质参数没有开启色散' }
           if ($ptext -notmatch '材质[^\r\n]*深度=1') { throw '载荷材质参数没有开启深度折射' }
+          $hlExpected = switch ('${{ github.event.inputs.dwmhl }}') { 'ambient' { 1 } 'plain' { 2 } default { 0 } }
+          if ($ptext -notmatch ("材质[^\r\n]*高光式=" + $hlExpected)) { throw ("载荷材质参数的高光样式不是 {0}" -f $hlExpected) }
           # 第 N 帧的条带数应与宿主写入的一致，用来区分"读了参数"与"还在用默认布置"。
           $bandLine = ($ptext -split "`n" | Where-Object { $_ -match '玻璃管线：第 \d+ 帧' } | Select-Object -Last 1)
           if (-not $bandLine) { throw '载荷没有连续绘制的帧记录' }
