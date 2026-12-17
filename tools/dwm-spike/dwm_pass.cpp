@@ -2011,18 +2011,12 @@ static bool glass_pipe_frame()
         }
     }
 
-    g_pipe.lastUsed = used > 8 ? 8 : used;
-    for (UINT i = 0; i < g_pipe.lastUsed; i++)
-    {
-        g_pipe.lastX[i] = bx[i];
-        g_pipe.lastY[i] = by[i];
-        g_pipe.lastW[i] = bw[i];
-        g_pipe.lastH[i] = bh[i];
-    }
-
     const LONG cw = maxX - minX, ch = maxY - minY;
 
     // 还原上一帧画过玻璃的矩形：这些位置现在装的是我们自己的玻璃，不能当背景采样。
+    // 必须用「上一帧」的几何（g_pipe.last*）还原，再覆盖成这一帧的几何；
+    // 若先写入新几何，弹簧/改行宽时旧形状露在新矩形之外的部分会残留在渲染目标里，
+    // 被当作桌面背景采样，形成玻璃自己的残影。
     if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0)
     {
         for (UINT i = 0; i < g_pipe.lastUsed; i++)
@@ -2040,6 +2034,15 @@ static bool glass_pipe_frame()
                                              g_pipe.clean, 0, &cb);
             }
         }
+    }
+
+    g_pipe.lastUsed = used > 8 ? 8 : used;
+    for (UINT i = 0; i < g_pipe.lastUsed; i++)
+    {
+        g_pipe.lastX[i] = bx[i];
+        g_pipe.lastY[i] = by[i];
+        g_pipe.lastW[i] = bw[i];
+        g_pipe.lastH[i] = bh[i];
     }
 
     g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
