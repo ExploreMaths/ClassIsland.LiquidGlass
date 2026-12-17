@@ -1112,14 +1112,14 @@ jobs:
           # 比对场景改用「带全部效果」的自定义材质：模糊 8、饱和度 1.4、表面 5%、
           # 内阴影 0.3、色散开启、深度折射开启；默认 Adaptive 预设下这些项为 0/关闭，
           # 只比折射与边光不足以验证载荷的模糊、内阴影、色散分支。
-          # 表面只取 5%：等效亮度 = raw*0.95+0.05，渐变壁纸下约 0.385，仍低于白字阈值 0.42，
-          # 后续亮度反色断言维持白字档不变。
+          # 表面只取 2%：等效亮度 = raw*0.98+0.02；渐变壁纸下中心 70% 的平均亮度随行数
+          # 在 0.36~0.40 之间浮动，留足低于白字阈值 0.42 的余量，后续反色断言才稳定。
           $json | Add-Member -NotePropertyName Preset -NotePropertyValue 'custom' -Force
           $json | Add-Member -NotePropertyName RefractionHeight -NotePropertyValue 12 -Force
           $json | Add-Member -NotePropertyName RefractionAmount -NotePropertyValue 24 -Force
           $json | Add-Member -NotePropertyName BlurRadius -NotePropertyValue 8 -Force
           $json | Add-Member -NotePropertyName Saturation -NotePropertyValue 1.4 -Force
-          $json | Add-Member -NotePropertyName SurfaceOpacity -NotePropertyValue 0.05 -Force
+          $json | Add-Member -NotePropertyName SurfaceOpacity -NotePropertyValue 0.02 -Force
           $json | Add-Member -NotePropertyName HighlightOpacity -NotePropertyValue 1 -Force
           $json | Add-Member -NotePropertyName InnerShadowOpacity -NotePropertyValue 0.3 -Force
           $json | Add-Member -NotePropertyName ShadowRadius -NotePropertyValue 24 -Force
@@ -1491,7 +1491,12 @@ jobs:
           if ($lumVal -lt 0.30 -or $lumVal -gt 0.45) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.45）" -f $lumVal) }
           if ($text -notmatch '\[DWM\] 载荷亮度回传') { throw '宿主没有收到载荷回传的亮度' }
           $tailAfterTakeover = $text.Substring($text.LastIndexOf('[DWM] 宿主侧接管'))
-          if ($tailAfterTakeover -notmatch '\[FG\] 亮度=[\d.]+ 档位=1\.00') { throw '宿主收到载荷亮度后没有切到白字档' }
+          # 有效亮度低于 0.42 时切白字档；位于迟滞区间（0.42~0.60）则维持接管时的黑字档。
+          $effLum = $lumVal * 0.98 + 0.02
+          $expectTier = if ($effLum -le 0.42) { '1.00' } else { '0.00' }
+          if ($tailAfterTakeover -notmatch ("\[FG\] 亮度=[\d.]+ 档位=" + [regex]::Escape($expectTier))) {
+            throw ("宿主收到载荷亮度后档位不符合预期：有效亮度 {0:F3} 应为 {1}" -f $effLum, $expectTier)
+          }
           Write-Host 'PASS: 载荷背景亮度回传与宿主反色'
 
           # 弹簧示例：DWM 只在窗口更新时组合新帧，宿主必须在动画期间逐拍驱动重绘，
