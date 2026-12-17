@@ -1442,6 +1442,28 @@ jobs:
           if ($inCells -lt 15) { throw ("平滑背景样本只有 {0} 格，不足以判定两条路径是否一致" -f $inCells) }
           if ($inMean -gt 16) { throw ("带内平均差 {0:F2} 超阈：dwm 路径与 DComp 路径不一致" -f $inMean) }
           Write-Host ("PASS: 双路同址比对 带内平均差 {0:F2} 带外 {1:F2}" -f $inMean, $outMean)
+
+          # 载荷在线后应把背景亮度写回参数文件，宿主读回后完成反色：
+          # CI 渐变壁纸下玻璃带中心 70% 的 Rec.709 亮度约为 0.375，低于白字阈值 0.42，文字应切到白字档。
+          $deadline = (Get-Date).AddSeconds(40)
+          $ptext2 = ''
+          while ((Get-Date) -lt $deadline)
+          {
+            Start-Sleep -Seconds 2
+            $ptext2 = Get-Content $pass -Raw -Encoding UTF8
+            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            if (($ptext2 -match '玻璃管线：亮度回传') -and ($text -match '\[DWM\] 载荷亮度回传')) { break }
+          }
+          Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
+          Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
+          if ($ptext2 -notmatch '玻璃管线：亮度回传 (\d+\.\d+)') { throw '载荷没有回传背景亮度' }
+          $lumVal = [double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture)
+          Write-Host ("载荷亮度回传：raw={0:F3}" -f $lumVal)
+          if ($lumVal -lt 0.30 -or $lumVal -gt 0.45) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.45）" -f $lumVal) }
+          if ($text -notmatch '\[DWM\] 载荷亮度回传') { throw '宿主没有收到载荷回传的亮度' }
+          $tailAfterTakeover = $text.Substring($text.LastIndexOf('[DWM] 宿主侧接管'))
+          if ($tailAfterTakeover -notmatch '\[FG\] 亮度=[\d.]+ 档位=1\.00') { throw '宿主收到载荷亮度后没有切到白字档' }
+          Write-Host 'PASS: 载荷背景亮度回传与宿主反色'
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
       - name: Collect dwm frames

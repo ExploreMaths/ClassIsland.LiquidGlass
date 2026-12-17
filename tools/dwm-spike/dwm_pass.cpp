@@ -1527,6 +1527,12 @@ static HANDLE g_fileHb = INVALID_HANDLE_VALUE;
 static void glass_write_luminance(float v)
 {
     if (g_fileHb == INVALID_HANDLE_VALUE) return;
+    static bool s_lumLogged = false;
+    if (!s_lumLogged)
+    {
+        s_lumLogged = true;
+        logf("玻璃管线：亮度回传 %.3f", (double)v);
+    }
     DWORD written = 0;
     SetFilePointer(g_fileHb, 12, nullptr, FILE_BEGIN);
     WriteFile(g_fileHb, &v, 4, &written, nullptr);

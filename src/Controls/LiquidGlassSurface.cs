@@ -2173,6 +2173,9 @@ public sealed class LiquidGlassSurface : Control
             _dwmWriterStartAt = DateTime.UtcNow;
             _dwmMissCount = 0;
             _dwmWatchFrame = 0;
+            _dwmLumLogged = false;
+            _dwmLumFilled = 0;
+            _dwmLumIndex = 0;
             return;
         }
 
@@ -2303,6 +2306,7 @@ public sealed class LiquidGlassSurface : Control
     private readonly double[] _dwmLumHistory = new double[3];
     private int _dwmLumIndex;
     private int _dwmLumFilled;
+    private bool _dwmLumLogged;
 
     /// <summary>
     /// 读取合成器载荷回传的背景原始亮度（0..1；无效时为负），
@@ -2315,6 +2319,12 @@ public sealed class LiquidGlassSurface : Control
         if (raw <= 0f || raw > 1.001f)
         {
             return;
+        }
+
+        if (!_dwmLumLogged)
+        {
+            _dwmLumLogged = true;
+            Diagnostics.Log($"[DWM] 载荷亮度回传：raw={raw:0.000}");
         }
 
         var surface = Math.Clamp(_settings.ActiveSurfaceOpacity, 0.0, 1.0);
