@@ -6,6 +6,10 @@
 EXTERN DwmPassTick:PROC
 EXTERN DwmPresentTick:PROC
 EXTERN g_presentTrampoline:QWORD
+EXTERN DwmDiscTick:PROC
+EXTERN g_discTramp2:QWORD
+EXTERN g_discTramp3:QWORD
+EXTERN g_discTramp4:QWORD
 EXTERN DwmCtxTick:PROC
 EXTERN g_trampoline:QWORD
 EXTERN g_ctxOrig12:QWORD
@@ -132,5 +136,56 @@ DwmPresentThunk PROC
     pop     r11
     jmp     qword ptr [g_presentTrampoline]
 DwmPresentThunk ENDP
+
+
+; 通用发现跳板：rcx 保持为 this，edx 传编号，调用 DwmDiscTick 后恢复现场。
+DwmDiscSaveAndCall MACRO idVal
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    mov     rcx, qword ptr [rsp+0B8h]
+    mov     edx, idVal
+    call    DwmDiscTick
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+ENDM
+
+DwmDiscThunk2 PROC
+    DwmDiscSaveAndCall 2
+    jmp     qword ptr [g_discTramp2]
+DwmDiscThunk2 ENDP
+
+DwmDiscThunk3 PROC
+    DwmDiscSaveAndCall 3
+    jmp     qword ptr [g_discTramp3]
+DwmDiscThunk3 ENDP
+
+DwmDiscThunk4 PROC
+    DwmDiscSaveAndCall 4
+    jmp     qword ptr [g_discTramp4]
+DwmDiscThunk4 ENDP
 
 END

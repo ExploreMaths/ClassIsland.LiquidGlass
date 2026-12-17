@@ -84,6 +84,12 @@ void* g_trampoline = nullptr;
 void DwmPassThunk(void);
 void* g_presentTrampoline = nullptr;
 void DwmPresentThunk(void);
+void* g_discTramp2 = nullptr;
+void* g_discTramp3 = nullptr;
+void* g_discTramp4 = nullptr;
+void DwmDiscThunk2(void);
+void DwmDiscThunk3(void);
+void DwmDiscThunk4(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -2989,6 +2995,56 @@ extern "C" void DwmPresentTick(void* self)
     logf("%s", buf);
 }
 
+static bool safe_read_ptr(const void* p, void* out)
+{
+    if (!p || (uintptr_t)p < 0x10000) return false;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    if ((uintptr_t)p + sizeof(void*) > (uintptr_t)mbi.BaseAddress + mbi.RegionSize) return false;
+    memcpy(out, p, sizeof(void*));
+    return true;
+}
+
+/// 通用入口探测：记录命中次数，并在对象/首参数内存中寻找 ID3D11Texture2D 指针。
+extern "C" void DwmDiscTick(void* self, int id)
+{
+    static volatile LONG hits[5] = {};
+    if (id < 1 || id > 4) return;
+    const LONG n = InterlockedIncrement(&hits[id]);
+    if (n > 8) return;
+    char buf[1024];
+    int off = 0;
+    off += snprintf(buf + off, sizeof(buf) - off, "发现钩子 id=%d 命中 #%ld self=%p", id, (long)n, self);
+    const void* bases[3] = { self, (const void*)g_presentArg1, (const void*)g_presentArg2 };
+    for (int pi = 0; pi < 3 && off < (int)sizeof(buf) - 140; pi++)
+    {
+        const void* base = bases[pi];
+        if (!base) continue;
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(base, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
+        if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
+        const size_t avail = (size_t)((const char*)mbi.BaseAddress + mbi.RegionSize - (const char*)base);
+        const size_t limit = pi == 0 ? (avail < 0x180 ? avail : 0x180) : 0x40;
+        for (size_t o = 0; o + sizeof(void*) <= limit && off < (int)sizeof(buf) - 140; o += sizeof(void*))
+        {
+            void* v = nullptr;
+            if (!safe_read_ptr((const char*)base + o, &v)) continue;
+            if (!v || (uintptr_t)v < 0x10000) continue;
+            void* vt = nullptr;
+            if (!safe_read_ptr(v, &vt)) continue;
+            if (g_texVt && vt == g_texVt)
+            {
+                D3D11_TEXTURE2D_DESC dd = {};
+                ((ID3D11Texture2D*)v)->GetDesc(&dd);
+                off += snprintf(buf + off, sizeof(buf) - off, " [base%d+0x%zX=%p %ux%u fmt=%u]",
+                                pi, o, v, dd.Width, dd.Height, (unsigned)dd.Format);
+            }
+        }
+    }
+    logf("%s", buf);
+}
+
 static DWORD WINAPI worker(LPVOID)
 {
     WaitForSingleObject(g_firstHit, 30000);
@@ -3143,24 +3199,28 @@ static DWORD WINAPI boot(LPVOID)
     logf("hooked trampoline=%p", g_trampoline);
 
     {
-        const unsigned long prva = read_rva_named("CDDisplayRenderTarget::RenderAndPresent");
-        if (prva)
+        struct DiscSpec { const char* name; void* thunk; void** tramp; };
+        DiscSpec specs[] = {
+            { "CDDisplayRenderTarget::RenderAndPresent", (void*)&DwmPresentThunk, &g_presentTrampoline },
+            { "CDDisplaySwapChain::PresentDFlip", (void*)&DwmDiscThunk2, &g_discTramp2 },
+            { "CDDisplaySwapChain::ExecutePresent", (void*)&DwmDiscThunk3, &g_discTramp3 },
+            { "CComposition::ProcessComposition", (void*)&DwmDiscThunk4, &g_discTramp4 },
+        };
+        for (int i = 0; i < 4; i++)
         {
+            const unsigned long prva = read_rva_named(specs[i].name);
+            if (!prva) { logf("配置里没有 %s", specs[i].name); continue; }
             void* ptarget = (void*)((unsigned char*)dwmcore + prva);
-            MH_STATUS ps = MH_CreateHook(ptarget, (LPVOID)&DwmPresentThunk, &g_presentTrampoline);
+            MH_STATUS ps = MH_CreateHook(ptarget, (LPVOID)specs[i].thunk, specs[i].tramp);
             if (ps == MH_OK)
             {
                 ps = MH_EnableHook(ptarget);
-                logf("RenderAndPresent 钩子 target=%p trampoline=%p 启用=%d", ptarget, g_presentTrampoline, (int)ps);
+                logf("发现钩子 %s target=%p tramp=%p 启用=%d", specs[i].name, ptarget, *specs[i].tramp, (int)ps);
             }
             else
             {
-                logf("RenderAndPresent MH_CreateHook 失败 st=%d", (int)ps);
+                logf("发现钩子 %s 创建失败 st=%d", specs[i].name, (int)ps);
             }
-        }
-        else
-        {
-            logf("配置里没有 CDDisplayRenderTarget::RenderAndPresent");
         }
     }
 
