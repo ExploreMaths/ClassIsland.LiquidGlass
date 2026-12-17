@@ -523,19 +523,6 @@ static void verify_readback()
     }
 }
 
-/// 还原后校验：渲染目标该处必须与备份前的 source.tex 原始像素一致。
-static void verify_restore_equal()
-{
-    unsigned char now[4] = {}, orig[4] = {};
-    if (read_band_pixel(g_rtTex, now) && read_band_pixel(g_pipe.source.tex, orig))
-    {
-        const bool same = now[0] == orig[0] && now[1] == orig[1] && now[2] == orig[2] && now[3] == orig[3];
-        logf("首帧取证区域还原%s now=%02X%02X%02X%02X orig=%02X%02X%02X%02X",
-             same ? "一致" : "不一致", now[0], now[1], now[2], now[3], orig[0], orig[1], orig[2], orig[3]);
-    }
-}
-
-
 // ---------------------------------------------------------------------------
 // 玻璃演示：在 dwm 已合成完当前帧的渲染目标上，就地取出一块圆角区域做
 // 半分辨率稠密模糊，并按圆角边缘法线做向内折射，再写回同一张纹理。
@@ -2669,7 +2656,17 @@ extern "C" void DwmPassTick(void* self)
             g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0,
                                          g_pipe.source.tex, 0, &restore);
             g_ctx->Flush();
-            verify_restore_equal();
+            {
+                // 还原后校验：渲染目标该处必须与备份前 source.tex 的原始像素一致。
+                unsigned char nowPx[4] = {}, origPx[4] = {};
+                if (read_band_pixel(g_rtTex, nowPx) && read_band_pixel(g_pipe.source.tex, origPx))
+                {
+                    const bool same = nowPx[0] == origPx[0] && nowPx[1] == origPx[1] &&
+                                      nowPx[2] == origPx[2] && nowPx[3] == origPx[3];
+                    logf("首帧取证区域还原%s now=%02X%02X%02X%02X orig=%02X%02X%02X%02X",
+                         same ? "一致" : "不一致", nowPx[0], nowPx[1], nowPx[2], nowPx[3], origPx[0], origPx[1], origPx[2], origPx[3]);
+                }
+            }
             logf("首帧取证区域已还原");
         }
     }
