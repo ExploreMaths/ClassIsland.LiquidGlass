@@ -1459,6 +1459,12 @@ static LONG g_lastDrawMs = 0;
 #define GLASS_PARAMS_FILE "C:\\Windows\\Temp\\ClassIsland.LiquidGlass.dwmparams.bin"
 #define GLASS_PARAMS_MAGIC 0x3147504Cu
 
+/// 载荷 → 宿主的回传通道（心跳与背景亮度），独立小文件，由载荷自己创建。
+/// 头 16 字节：[0] magic 0x31455244（"DRE1"）、[4] uint 心跳计数、[8] float 背景亮度、[12] 保留。
+/// 不与宿主创建的参数文件混用，避免写句柄打不开时心跳和亮度一起丢失。
+#define GLASS_READER_FILE "C:\\Windows\\Temp\\ClassIsland.LiquidGlass.dwmreader.bin"
+#define GLASS_READER_MAGIC 0x31455244u
+
 /// 从落盘文件读一帧参数。dwm 里读不到具名共享内存（实测 err=2，两端同会话）时靠这条通道。
 static bool glass_read_params_file()
 {
@@ -1520,42 +1526,54 @@ static bool glass_read_params_file()
     return true;
 }
 
-/// 心跳：载荷每帧把文件头里的计数 +1，宿主据此判断载荷是否还在画。
+/// 心跳与亮度的写句柄；载荷每帧把文件头里的心跳计数 +1，宿主据此判断载荷是否还在画。
 static HANDLE g_fileHb = INVALID_HANDLE_VALUE;
 
 static void glass_tick_file();
 
-/// 把背景原始亮度写到参数文件头保留字段（偏移 12，float），供宿主做文字反色。
+/// 把背景原始亮度写到回传文件（偏移 8，float），供宿主做文字反色。
 static void glass_write_luminance(float v)
 {
-    // 首帧的亮度在 glass_tick_file 之前产出，这里按需打开写句柄，避免丢弃第一份采样。
-    if (g_fileHb == INVALID_HANDLE_VALUE) glass_tick_file();
-    if (g_fileHb == INVALID_HANDLE_VALUE) return;
     static bool s_lumLogged = false;
     if (!s_lumLogged)
     {
         s_lumLogged = true;
         logf("玻璃管线：亮度回传 %.3f", (double)v);
     }
+    if (g_fileHb == INVALID_HANDLE_VALUE) glass_tick_file();
+    if (g_fileHb == INVALID_HANDLE_VALUE) return;
     DWORD written = 0;
-    SetFilePointer(g_fileHb, 12, nullptr, FILE_BEGIN);
+    SetFilePointer(g_fileHb, 8, nullptr, FILE_BEGIN);
     WriteFile(g_fileHb, &v, 4, &written, nullptr);
 }
 
 static void glass_tick_file()
 {
     static unsigned int tick = 0;
+    static bool openFailLogged = false;
 
     if (g_fileHb == INVALID_HANDLE_VALUE)
     {
-        g_fileHb = CreateFileA(GLASS_PARAMS_FILE, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (g_fileHb == INVALID_HANDLE_VALUE) return;
+        g_fileHb = CreateFileA(GLASS_READER_FILE, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (g_fileHb == INVALID_HANDLE_VALUE)
+        {
+            if (!openFailLogged)
+            {
+                openFailLogged = true;
+                logf("玻璃管线：回传文件创建失败 err=%lu", (unsigned long)GetLastError());
+            }
+            return;
+        }
+        unsigned int hdr[4] = {GLASS_READER_MAGIC, 0u, 0u, 0u};
+        DWORD hw = 0;
+        SetFilePointer(g_fileHb, 0, nullptr, FILE_BEGIN);
+        WriteFile(g_fileHb, hdr, sizeof(hdr), &hw, nullptr);
     }
 
     ++tick;
     DWORD written = 0;
-    SetFilePointer(g_fileHb, 8, nullptr, FILE_BEGIN);
+    SetFilePointer(g_fileHb, 4, nullptr, FILE_BEGIN);
     WriteFile(g_fileHb, &tick, 4, &written, nullptr);
 }
 

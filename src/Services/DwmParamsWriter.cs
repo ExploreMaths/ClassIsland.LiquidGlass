@@ -22,6 +22,8 @@ internal sealed class DwmParamsWriter : IDisposable
     /// </summary>
     private const string ParamsFileName = "ClassIsland.LiquidGlass.dwmparams.bin";
     private const uint ParamsFileMagic = 0x3147504C;
+    private const string ReaderFileName = "ClassIsland.LiquidGlass.dwmreader.bin";
+    private const uint ReaderFileMagic = 0x31455244;
     private const int ParamsFileHeader = 16;
     private const string MappingNameReader = @"Local\ClassIsland.LiquidGlass.DwmReader";
     private const int BandCapacity = 8;
@@ -279,15 +281,13 @@ internal sealed class DwmParamsWriter : IDisposable
         try
         {
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                "Temp", ParamsFileName);
+                "Temp", ReaderFileName);
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite, 64, FileOptions.None);
-            var buf = new byte[4];
-            stream.Seek(8, SeekOrigin.Begin);
-            var read = stream.Read(buf, 0, 4);
-            if (read == 4)
+            var buf = new byte[16];
+            if (stream.Read(buf, 0, 16) == 16 && BitConverter.ToUInt32(buf, 0) == ReaderFileMagic)
             {
-                var tick = BitConverter.ToUInt32(buf, 0);
+                var tick = BitConverter.ToUInt32(buf, 4);
                 if (tick != 0)
                 {
                     return tick;
@@ -296,7 +296,7 @@ internal sealed class DwmParamsWriter : IDisposable
         }
         catch (Exception)
         {
-            // 文件还没建立时走下面的共享内存路径。
+            // 回传文件还没建立时走下面的共享内存路径。
         }
 
         var map = OpenFileMappingW(FileMapRead, false, MappingNameReader);
@@ -330,24 +330,23 @@ internal sealed class DwmParamsWriter : IDisposable
 
     /// <summary>
     /// 读取载荷回传的背景原始亮度（0..1）；尚未回传或无效时返回负数。
-    /// 载荷每约 70ms 把玻璃带中心 70% 区域的平均亮度写进参数文件头的保留字段（偏移 12）。
+    /// 载荷每约 70ms 把玻璃带中心 70% 区域的平均亮度写进回传文件（偏移 8，float）。
     /// </summary>
     public static float ReadReaderLuminance()
     {
         try
         {
             var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-                "Temp", ParamsFileName);
+                "Temp", ReaderFileName);
             using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
                 FileShare.ReadWrite, 64, FileOptions.None);
-            var buf = new byte[4];
-            stream.Seek(12, SeekOrigin.Begin);
-            if (stream.Read(buf, 0, 4) != 4)
+            var buf = new byte[16];
+            if (stream.Read(buf, 0, 16) != 16 || BitConverter.ToUInt32(buf, 0) != ReaderFileMagic)
             {
                 return -1f;
             }
 
-            var value = BitConverter.ToSingle(buf, 0);
+            var value = BitConverter.ToSingle(buf, 8);
             return float.IsFinite(value) && value > 0f && value <= 1.001f ? value : -1f;
         }
         catch (Exception)

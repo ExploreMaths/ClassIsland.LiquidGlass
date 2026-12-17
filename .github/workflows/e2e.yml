@@ -1272,6 +1272,7 @@ jobs:
 
           $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
           Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
+          Remove-Item 'C:\Windows\Temp\ClassIsland.LiquidGlass.dwmreader.bin' -ErrorAction SilentlyContinue
           # -Keep：不卸载。默认行为是探针式的（注入、验证、FreeLibrary），那样玻璃根本不会出现。
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate -Keep
           if ($LASTEXITCODE -ne 0) { throw ("载荷注入失败，退出码 {0}" -f $LASTEXITCODE) }
@@ -1811,6 +1812,7 @@ jobs:
 
           Copy-Item -LiteralPath 'tools\dwm-spike\glass.hlsl' -Destination 'C:\Windows\Temp\glass.hlsl' -Force
           Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
+          Remove-Item 'C:\Windows\Temp\ClassIsland.LiquidGlass.dwmreader.bin' -ErrorAction SilentlyContinue
           $dll = Join-Path $root 'out\dwm_pass.dll'
           pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target $dll -NoSelfElevate
           if ($LASTEXITCODE -ne 0) { throw "绘制载荷注入失败，退出码 $LASTEXITCODE" }
