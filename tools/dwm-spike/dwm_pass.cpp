@@ -94,6 +94,8 @@ ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
 static void* g_texVt = nullptr;
+static void* g_rtvVt = nullptr;
+static volatile LONG g_ctxTid = 0;
 
 // 上下文捕获跳板与各自保存的原实现地址（方案与汇编中的 g_ctxOrigNN 对应）。
 void DwmCtxThunk12(void);
@@ -332,6 +334,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
     if (!g_ctx && ctxType == D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
         g_ctx = (ID3D11DeviceContext*)self;
+        g_ctxTid = (LONG)GetCurrentThreadId();
         InterlockedExchange(&g_ready, 1);
         logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu，视图数 %llu）",
              self, slot, (unsigned long)GetCurrentThreadId(), (unsigned long long)numViews);
@@ -439,6 +442,7 @@ static bool prepare(ID3D11RenderTargetView* bound)
 
     ID3D11RenderTargetView* rtv = bound;
     const bool owned = bound != nullptr;
+    if (!g_rtvVt && rtv) g_rtvVt = *(void**)rtv;
     if (!rtv)
     {
         g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
@@ -2776,6 +2780,14 @@ static bool glass_pipe_frame()
         }
     }
 
+    // 临时诊断：每帧把测试色带原样写进自持目标，供真实屏幕截图确认该目标是否被呈现。
+    if (g_band && g_rtTex)
+    {
+        D3D11_BOX mb = {};
+        mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
+        g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &mb);
+    }
+
     restore_state(g_ctx, &saved);
 
     glass_reader_tick();
@@ -2987,8 +2999,23 @@ extern "C" void DwmPresentTick(void* self)
             {
                 D3D11_TEXTURE2D_DESC dd = {};
                 ((ID3D11Texture2D*)v)->GetDesc(&dd);
-                off += snprintf(buf + off, sizeof(buf) - off, " [base%d+0x%zX=%p %ux%u fmt=%u]",
+                off += snprintf(buf + off, sizeof(buf) - off, " [tex%d+0x%zX=%p %ux%u fmt=%u]",
                                 pi, o, v, dd.Width, dd.Height, (unsigned)dd.Format);
+            }
+            else if (g_rtvVt && vt == g_rtvVt)
+            {
+                ID3D11Resource* rr = nullptr;
+                ((ID3D11RenderTargetView*)v)->GetResource(&rr);
+                ID3D11Texture2D* tt = nullptr;
+                if (rr && SUCCEEDED(rr->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tt)) && tt)
+                {
+                    D3D11_TEXTURE2D_DESC dd = {};
+                    tt->GetDesc(&dd);
+                    off += snprintf(buf + off, sizeof(buf) - off, " [rtv%d+0x%zX=%p->%p %ux%u fmt=%u]",
+                                    pi, o, v, tt, dd.Width, dd.Height, (unsigned)dd.Format);
+                    tt->Release();
+                }
+                if (rr) rr->Release();
             }
         }
     }
@@ -3013,9 +3040,10 @@ extern "C" void DwmDiscTick(void* self, int id)
     if (id < 1 || id > 4) return;
     const LONG n = InterlockedIncrement(&hits[id]);
     if (n > 8) return;
-    char buf[1024];
+    char buf[1400];
     int off = 0;
-    off += snprintf(buf + off, sizeof(buf) - off, "发现钩子 id=%d 命中 #%ld self=%p", id, (long)n, self);
+    off += snprintf(buf + off, sizeof(buf) - off, "发现钩子 id=%d 命中 #%ld self=%p tid=%lu ctxTid=%ld",
+                    id, (long)n, self, (unsigned long)GetCurrentThreadId(), (long)g_ctxTid);
     const void* bases[3] = { self, (const void*)g_presentArg1, (const void*)g_presentArg2 };
     for (int pi = 0; pi < 3 && off < (int)sizeof(buf) - 140; pi++)
     {
@@ -3025,7 +3053,7 @@ extern "C" void DwmDiscTick(void* self, int id)
         if (VirtualQuery(base, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
         if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) continue;
         const size_t avail = (size_t)((const char*)mbi.BaseAddress + mbi.RegionSize - (const char*)base);
-        const size_t limit = pi == 0 ? (avail < 0x180 ? avail : 0x180) : 0x40;
+        const size_t limit = pi == 0 ? (avail < 0x2000 ? avail : 0x2000) : 0x40;
         for (size_t o = 0; o + sizeof(void*) <= limit && off < (int)sizeof(buf) - 140; o += sizeof(void*))
         {
             void* v = nullptr;
