@@ -2428,6 +2428,8 @@ static bool glass_pipe_frame()
                         cbO.SX = (float)g_pipe.ovW; cbO.SY = (float)g_pipe.ovH;
                         cbO.TX = (float)g_pipe.ovOX; cbO.TY = (float)g_pipe.ovOY;
                         cbO.BandCount = 0.f;
+                        // PSOverlay 用 Band0.xy 传整屏尺寸，把前景掩膜覆盖处还原为画前整帧颜色。
+                        cbO.Band0[0] = (float)W; cbO.Band0[1] = (float)H;
                         upload(cbO);
                         D3D11_VIEWPORT vpO = {};
                         vpO.TopLeftX = (float)bx[i]; vpO.TopLeftY = (float)by[i];
@@ -2442,6 +2444,8 @@ static bool glass_pipe_frame()
                         g_ctx->RSSetScissorRects(1, &scO);
                         ID3D11ShaderResourceView* sO[1] = {g_pipe.ovSrv};
                         g_ctx->PSSetShaderResources(0, 1, sO);
+                        ID3D11ShaderResourceView* sBg[1] = {g_pipe.source.srv};
+                        g_ctx->PSSetShaderResources(3, 1, sBg);
                         g_ctx->PSSetShader(g_pipe.psOverlay, nullptr, 0);
                         g_ctx->OMSetBlendState(g_pipe.bsPremul, bfO, 0xFFFFFFFF);
                         bindCommon();
@@ -2455,8 +2459,8 @@ static bool glass_pipe_frame()
     // 被更高层窗口遮住的部分必须保持原样：从备份纹理把这些矩形整块贴回。
     ID3D11RenderTargetView* noneRtv[1] = {nullptr};
     g_ctx->OMSetRenderTargets(1, noneRtv, nullptr);
-    ID3D11ShaderResourceView* noSrv[3] = {nullptr, nullptr, nullptr};
-    g_ctx->PSSetShaderResources(0, 3, noSrv);
+    ID3D11ShaderResourceView* noSrv[4] = {nullptr, nullptr, nullptr, nullptr};
+    g_ctx->PSSetShaderResources(0, 4, noSrv);
 
     for (UINT i = 0; i < g_params.OccluderCount && i < 16; i++)
     {
