@@ -1277,18 +1277,29 @@ jobs:
             if ($diagCandidates.Count -eq 0) { continue }
             $diagPath = $diagCandidates[0].FullName
             $probe = Get-Content $diagPath -Raw -Encoding UTF8
-            # 参数文件建立和宿主侧接管是紧邻的两条日志，只等前者会撞上两行之间的毫秒级空隙，
-            # 导致刚读到的内容里还没有接管记录；两者齐了再继续。
-            if ($probe -match '\[DWM\] 参数文件已建立' -and $probe -match '\[DWM\] 宿主侧接管') { break }
+            if ($probe -match '\[DWM\] 参数文件已建立') { break }
           }
           if (-not $diagPath) { throw '没有宿主诊断日志' }
+          # 参数文件建立和宿主侧接管是紧邻的两条日志，可能在读到第一条的毫秒级空隙里；
+          # 这里对同一份日志再短暂轮询，直到两条都已落盘。
+          $settle = (Get-Date).AddSeconds(20)
+          $text = ''
+          while ((Get-Date) -lt $settle)
+          {
+            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            if ($text -match '\[DWM\] 参数文件已建立' -and $text -match '\[DWM\] 宿主侧接管') { break }
+            Start-Sleep -Milliseconds 500
+          }
           foreach ($c in (Get-ChildItem -Path $env:LOCALAPPDATA, (Resolve-Path 'ci').Path -Recurse -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending))
           {
             Write-Host ("候选诊断日志：{0}（{1}，{2} 字节）" -f $c.FullName, $c.LastWriteTime.ToString('HH:mm:ss'), $c.Length)
           }
-          $text = Get-Content $diagPath -Raw -Encoding UTF8
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
-          if ($text -notmatch '\[DWM\] 宿主侧接管') { throw '宿主没有切到合成器路径' }
+          if ($text -notmatch '\[DWM\] 宿主侧接管')
+          {
+            Write-Host ("诊断日志尾部：{0}" -f (($text -split "`n" | Select-Object -Last 6) -join ' / '))
+            throw '宿主没有切到合成器路径'
+          }
           if ($text -notmatch '\[DWM\] 参数文件已建立') { throw '宿主没有建立参数文件' }
 
           # 首帧参数要等主界面第一次 tick 才写出来，继续轮询。
