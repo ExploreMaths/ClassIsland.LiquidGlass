@@ -1523,9 +1523,13 @@ static bool glass_read_params_file()
 /// 心跳：载荷每帧把文件头里的计数 +1，宿主据此判断载荷是否还在画。
 static HANDLE g_fileHb = INVALID_HANDLE_VALUE;
 
+static void glass_tick_file();
+
 /// 把背景原始亮度写到参数文件头保留字段（偏移 12，float），供宿主做文字反色。
 static void glass_write_luminance(float v)
 {
+    // 首帧的亮度在 glass_tick_file 之前产出，这里按需打开写句柄，避免丢弃第一份采样。
+    if (g_fileHb == INVALID_HANDLE_VALUE) glass_tick_file();
     if (g_fileHb == INVALID_HANDLE_VALUE) return;
     static bool s_lumLogged = false;
     if (!s_lumLogged)
@@ -2182,9 +2186,34 @@ static bool glass_pipe_frame()
 
     // 背景亮度回传：与 DComp 路径 SampleLuminance 同法，取玻璃带并集中心 70% 区域，
     // 用 PSDown 压到 5×5 后读回求 Rec.709 亮度，写入参数文件头供宿主做文字反色与自适应材质。
+    // 关键：DO_NOT_WAIT 的 Map 只能在后续帧读取（DComp 也是「上一帧发起采样、下一帧回读」）；
+    // 同一帧内刚 CopyResource 就 Map 会永远返回失败，导致亮度一直回传不出去。
     {
+        if (g_pipe.lumPending && g_pipe.lumStage)
+        {
+            D3D11_MAPPED_SUBRESOURCE m = {};
+            if (SUCCEEDED(g_ctx->Map(g_pipe.lumStage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+            {
+                double sum = 0.0;
+                for (UINT y = 0; y < 5; y++)
+                {
+                    const unsigned char* row = (const unsigned char*)m.pData + y * m.RowPitch;
+                    for (UINT x = 0; x < 5; x++)
+                    {
+                        const double b = row[x * 4 + 0] / 255.0;
+                        const double gg = row[x * 4 + 1] / 255.0;
+                        const double r = row[x * 4 + 2] / 255.0;
+                        sum += 0.2126 * r + 0.7152 * gg + 0.0722 * b;
+                    }
+                }
+                g_ctx->Unmap(g_pipe.lumStage, 0);
+                g_pipe.lumPending = false;
+                glass_write_luminance((float)(sum / 25.0));
+            }
+        }
         const LONG nowMs = GetTickCount();
-        if (nowMs - g_pipe.lastLumMs >= 70 && W > 4 && H > 4 && g_pipe.lumTex.tex && g_pipe.lumStage)
+        if (!g_pipe.lumPending && nowMs - g_pipe.lastLumMs >= 70 && W > 4 && H > 4 &&
+            g_pipe.lumTex.tex && g_pipe.lumStage)
         {
             g_pipe.lastLumMs = nowMs;
             const LONG focusW = maxX - minX, focusH = maxY - minY;
@@ -2218,28 +2247,6 @@ static bool glass_pipe_frame()
                 bindCommon();
                 g_ctx->CopyResource(g_pipe.lumStage, g_pipe.lumTex.tex);
                 g_pipe.lumPending = true;
-            }
-        }
-        if (g_pipe.lumPending && g_pipe.lumStage)
-        {
-            D3D11_MAPPED_SUBRESOURCE m = {};
-            if (SUCCEEDED(g_ctx->Map(g_pipe.lumStage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
-            {
-                double sum = 0.0;
-                for (UINT y = 0; y < 5; y++)
-                {
-                    const unsigned char* row = (const unsigned char*)m.pData + y * m.RowPitch;
-                    for (UINT x = 0; x < 5; x++)
-                    {
-                        const double b = row[x * 4 + 0] / 255.0;
-                        const double gg = row[x * 4 + 1] / 255.0;
-                        const double r = row[x * 4 + 2] / 255.0;
-                        sum += 0.2126 * r + 0.7152 * gg + 0.0722 * b;
-                    }
-                }
-                g_ctx->Unmap(g_pipe.lumStage, 0);
-                g_pipe.lumPending = false;
-                glass_write_luminance((float)(sum / 25.0));
             }
         }
     }
