@@ -3451,6 +3451,27 @@ extern "C" void DwmDiscTick(void* self, int id)
                         const char* mr = which_module(r, &rr);
                         safe_read_ptr(r, &rvt);
                         logf("  返回对象不是 ID3D11Texture2D：模块=%s+0x%lX 首字=%p", mr ? mr : "?", rr, rvt);
+                        unsigned long vtr = 0;
+                        const char* mvr = rvt ? which_module(rvt, &vtr) : nullptr;
+                        logf("  返回对象虚表=%s+0x%lX", mvr ? mvr : "?", vtr);
+                        void* o2 = nullptr;
+                        if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(IDXGISurface), &o2)) && o2) { logf("  返回对象支持 IDXGISurface"); ((IUnknown*)o2)->Release(); }
+                        if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(IDXGISwapChain), &o2)) && o2) { logf("  返回对象支持 IDXGISwapChain"); ((IUnknown*)o2)->Release(); }
+                        if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(ID3D11Texture2D), &o2)) && o2) { logf("  返回对象支持 ID3D11Texture2D"); ((IUnknown*)o2)->Release(); }
+                        // 浅扫对象内部是否藏着 ID3D11Texture2D 或 IDXGISurface
+                        for (size_t o = 0; o < 0x120; o += 8)
+                        {
+                            void* q = nullptr;
+                            if (!safe_read_ptr((const char*)r + o, &q) || !q) continue;
+                            void* qvt = nullptr;
+                            if (!safe_read_ptr(q, &qvt) || !qvt) continue;
+                            if (qvt == g_texVt)
+                            {
+                                D3D11_TEXTURE2D_DESC d = {};
+                                ((ID3D11Texture2D*)q)->GetDesc(&d);
+                                logf("  返回对象+0x%zX 是纹理 tex=%p %ux%u fmt=%u 与自持目标相同=%d", o, q, d.Width, d.Height, (unsigned)d.Format, q == g_rtTex ? 1 : 0);
+                            }
+                        }
                     }
                 }
             }
