@@ -13,11 +13,4 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Resolve symbols
-        run: pwsh -NoProfile -ExecutionPolicy Bypass -File tools/dwm-spike/resolve-symbols.ps1 -Masks '*Present*,*SwapChain*,*Flip*,*Display*,*Scan*out*,*Output*,*Monitor*,*Surface*,*Legacy*,*Render*,*Composit*' -MaxPerMask 600
-      - run: copy out\dwm-symbols.txt C:\Windows\Temp\dwm-symbols.txt
-      - run: python tools/dwm-spike/disasm.py
-      - uses: actions/upload-artifact@v4
-        with:
-          name: disasm-symbols
-          path: out/dwm-symbols.txt
+      - run: python tools/dwm-spike/disasm.py ${{ inputs.funcs }}

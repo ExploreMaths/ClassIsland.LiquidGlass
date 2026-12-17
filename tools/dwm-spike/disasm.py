@@ -49,6 +49,15 @@ targets = {
     'CLegacyRenderTarget::Render': 0x13B5C0,
     'CComposition::ProcessComposition': 0xAA7A0,
     'CComposition::PostRender': 0x111C3C,
+    'CLegacyRenderTarget::Present': 0xCF7B8,
+    'CLegacySwapChain::Present': 0x1ACE90,
+    'CLegacySwapChain::PresentDFlip': 0x1AD9C0,
+    'CLegacySwapChain::GetBackBuffer': 0x13BAC0,
+    'CLegacySwapChain::GetPhysicalFrontBuffer': 0x1E9DF0,
+    'CLegacySwapChain::CreateBackBuffer': 0x1B6940,
+    'CLegacyRenderTarget::EnsureSwapChain': 0x234750,
+    'CLegacySwapChain::PrePresent': 0x1AD190,
+    'CLegacySwapChain::PostPresent': 0x1AD1E4,
 }
 want = sys.argv[1:] or list(targets)
 for name in want:
