@@ -2994,12 +2994,81 @@ static const char* which_module(const void* p, unsigned long* rva)
     return nullptr;
 }
 
+static int g_scanLogs = 0;
+static void scan_gpu_objects(const char* tag, const void* base, size_t limit, int depth)
+{
+    if (!base || g_scanLogs > 90) return;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(base, &mbi, sizeof(mbi)) != sizeof(mbi)) return;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return;
+    const size_t avail = (size_t)((const char*)mbi.BaseAddress + mbi.RegionSize - (const char*)base);
+    if (avail < limit) limit = avail;
+    for (size_t o = 0; o + 8 <= limit && g_scanLogs < 90; o += 8)
+    {
+        void* v = nullptr;
+        if (!safe_read_ptr((const char*)base + o, &v)) continue;
+        if (!v || (uintptr_t)v < 0x10000) continue;
+        void* vt = nullptr;
+        if (!safe_read_ptr(v, &vt) || !vt) continue;
+        unsigned long vr = 0;
+        const char* vtm = which_module(vt, &vr);
+        if (!vtm) continue;
+        if (strcmp(vtm, "d3d11.dll") == 0)
+        {
+            IUnknown* unk = (IUnknown*)v;
+            ID3D11Texture2D* tex = nullptr;
+            if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex)
+            {
+                D3D11_TEXTURE2D_DESC dd = {};
+                tex->GetDesc(&dd);
+                logf("扫描 %s+0x%zX: ID3D11Texture2D=%p %ux%u fmt=%u", tag, o, v, dd.Width, dd.Height, (unsigned)dd.Format);
+                g_scanLogs++;
+                tex->Release();
+            }
+            else
+            {
+                ID3D11RenderTargetView* rv = nullptr;
+                if (SUCCEEDED(unk->QueryInterface(__uuidof(ID3D11RenderTargetView), (void**)&rv)) && rv)
+                {
+                    logf("扫描 %s+0x%zX: RTV=%p", tag, o, v);
+                    g_scanLogs++;
+                    rv->Release();
+                }
+                else
+                {
+                    logf("扫描 %s+0x%zX: d3d11 obj=%p vt=d3d11+0x%lX", tag, o, v, vr);
+                    g_scanLogs++;
+                }
+            }
+        }
+        else if (strcmp(vtm, "dxgi.dll") == 0)
+        {
+            logf("扫描 %s+0x%zX: dxgi obj=%p vt=dxgi+0x%lX", tag, o, v, vr);
+            g_scanLogs++;
+        }
+        else if (depth > 0 && strcmp(vtm, "dwmcore.dll") == 0)
+        {
+            // 仅跟进堆上分配的 dwm 对象，避免把静态数据区当对象扫。
+            MEMORY_BASIC_INFORMATION vm;
+            if (VirtualQuery(v, &vm, sizeof(vm)) == sizeof(vm) && vm.Type == MEM_PRIVATE)
+            {
+                logf("扫描 %s+0x%zX: dwm obj=%p vt=dwm+0x%lX", tag, o, v, vr);
+                g_scanLogs++;
+                char sub[64];
+                snprintf(sub, sizeof(sub), "%s+%zX", tag, o);
+                scan_gpu_objects(sub, v, 0x180, depth - 1);
+            }
+        }
+    }
+}
+
 /// CLegacyRenderTarget::RenderAndPresent 的入口回调：扫描对象里的 COM 指针与内嵌对象。
 extern "C" void DwmPresentTick(void* self)
 {
     const LONG n = InterlockedIncrement(&g_presentHits);
     if (n != 1 && n != 30) return;
     const bool first = n == 1;
+    if (!first) g_scanLogs = 0;
     char buf[4096];
     int off = 0;
     off += snprintf(buf + off, sizeof(buf) - off, "LegacyRenderAndPresent self=%p arg1=%p arg2=%p",
@@ -3053,6 +3122,22 @@ extern "C" void DwmPresentTick(void* self)
     }
     }
 
+    if (!first)
+    {
+        void* sw = nullptr;
+        if (safe_read_ptr((const char*)self + 0x68, &sw) && sw)
+        {
+            logf("扫描第 %ld 次命中：self+0x68=%p 第一次扫描前的对象层级如下", (long)n, sw);
+            scan_gpu_objects("self", self, 0x200, 1);
+            scan_gpu_objects("sw", sw, 0x300, 2);
+            void* bb = nullptr;
+            if (safe_read_ptr((const char*)sw + 0x110, &bb) && bb)
+            {
+                logf("sw+0x110=%p（GetBackBuffer 源），扫描该对象", bb);
+                scan_gpu_objects("bb", bb, 0x200, 1);
+            }
+        }
+    }
     // self+0x60 是一个 dxgi.dll 的 COM 对象，确认它是否是呈现交换链并取后备缓冲。
     void* com = nullptr;
     if (safe_read_ptr((const char*)self + 0x60, &com) && com)
