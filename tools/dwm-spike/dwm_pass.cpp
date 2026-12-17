@@ -2974,6 +2974,7 @@ extern "C" void DwmPassTick(void* self)
 
 /// CDDisplayRenderTarget::RenderAndPresent 的入口回调：只做目标发现，
 /// 不在这里访问 g_ctx，避免跨线程操作 DWM 的立即上下文。
+static void sw_test_write(const char* where);
 static bool safe_read_ptr(const void* p, void* out);
 static const char* which_module(const void* p, unsigned long* rva)
 {
@@ -2992,6 +2993,37 @@ static const char* which_module(const void* p, unsigned long* rva)
         }
     }
     return nullptr;
+}
+
+static void* g_swCapture = nullptr;
+static volatile LONG g_swTests = 0;
+
+/// 实验：把测试色带直接写进 CLegacySwapChain 持有的四个 1920x1080 纹理，观察是否上屏。
+static void sw_test_write(const char* where)
+{
+    if (!g_ctx || !g_band || !g_swCapture) return;
+    D3D11_BOX mb = {};
+    mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
+    for (int i = 0; i < 4; i++)
+    {
+        ID3D11Texture2D* t = nullptr;
+        if (!safe_read_ptr((const char*)g_swCapture + 0x148 + i * 8, &t) || !t) continue;
+        void* vt = nullptr;
+        if (!safe_read_ptr(t, &vt) || vt != g_texVt) continue;
+        ID3D11Device* td = nullptr;
+        t->GetDevice(&td);
+        if (td != g_dev)
+        {
+            if (g_swTests < 8) logf("色带写入 %s：缓冲#%d 设备不同 t=%p td=%p g_dev=%p", where, i, t, td, g_dev);
+        }
+        else
+        {
+            g_ctx->CopySubresourceRegion(t, 0, 640, 300, 0, g_band, 0, &mb);
+            if (g_swTests < 12) logf("色带写入 %s：缓冲#%d tex=%p 与自持目标相同=%d", where, i, t, t == g_rtTex ? 1 : 0);
+        }
+        if (td) td->Release();
+    }
+    InterlockedIncrement(&g_swTests);
 }
 
 static int g_scanLogs = 0;
@@ -3122,6 +3154,10 @@ extern "C" void DwmPresentTick(void* self)
     }
     }
 
+    {
+        void* sw0 = nullptr;
+        if (safe_read_ptr((const char*)self + 0x68, &sw0) && sw0) g_swCapture = sw0;
+    }
     if (!first)
     {
         void* sw = nullptr;
@@ -3138,6 +3174,7 @@ extern "C" void DwmPresentTick(void* self)
             }
         }
     }
+    if (n >= 10 && (n % 5) == 0) sw_test_write("RenderAndPresent");
     // self+0x60 是一个 dxgi.dll 的 COM 对象，确认它是否是呈现交换链并取后备缓冲。
     void* com = nullptr;
     if (safe_read_ptr((const char*)self + 0x60, &com) && com)
@@ -3244,6 +3281,7 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[8] = {};
     if (id < 1 || id > 7) return;
     const LONG n = InterlockedIncrement(&hits[id]);
+    if (id == 6) sw_test_write("OverlayPresent");
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
     if (id == 5 && n > 2 && g_ctx && g_rtTex && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
