@@ -1614,6 +1614,48 @@ jobs:
           if ($glassDiff -lt 8) { throw ("壁纸变化没有透到玻璃：玻璃带内差值 {0:F2}（背景变化被旧帧冻结）" -f $glassDiff) }
           Write-Host 'PASS: 壁纸变化实时透到 DWM 玻璃'
 
+          # ---- 遮挡窗口：盖在玻璃上方的其他窗口必须按原样保留，不能被玻璃画到下面 ----
+          $markerX = $bx + [int]($bw / 2) - 70
+          $markerY = $by + 12
+          $markerScript = @'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$f = New-Object System.Windows.Forms.Form
+$f.FormBorderStyle = 'None'
+$f.StartPosition = 'Manual'
+$f.Location = New-Object System.Drawing.Point($env:LG_MARK_X, $env:LG_MARK_Y)
+$f.Size = New-Object System.Drawing.Size(140, 40)
+$f.BackColor = [System.Drawing.Color]::FromArgb(255, 0, 255)
+$f.TopMost = $true
+$f.ShowInTaskbar = $false
+[System.Windows.Forms.Application]::Run($f)
+'@
+          $markerPs = 'C:\Windows\Temp\lg-occluder-marker.ps1'
+          Set-Content -LiteralPath $markerPs -Value $markerScript -Encoding UTF8
+          $env:LG_MARK_X = [string]$markerX
+          $env:LG_MARK_Y = [string]$markerY
+          $markerProc = Start-Process pwsh -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $markerPs) -PassThru
+          Start-Sleep -Seconds 3
+          Save-ScreenPng 'out/dwm-occluder-on.png'
+          $occBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-occluder-on.png').Path)
+          $markerHit = $occBmp.GetPixel($markerX + 70, $markerY + 20)
+          $occBmp.Dispose()
+          Write-Host ("遮挡窗口中心取样：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
+          if ($markerHit.R -lt 220 -or $markerHit.G -gt 40 -or $markerHit.B -lt 220) {
+            throw ("盖在玻璃上方的窗口被玻璃覆盖或缺失：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
+          }
+          Stop-Process -Id $markerProc.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 3
+          Save-ScreenPng 'out/dwm-occluder-off.png'
+          $offBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-occluder-off.png').Path)
+          $afterHit = $offBmp.GetPixel($markerX + 70, $markerY + 20)
+          $offBmp.Dispose()
+          Write-Host ("遮挡窗口移走后取样：RGB=({0},{1},{2})" -f $afterHit.R, $afterHit.G, $afterHit.B)
+          if ($afterHit.R -gt 120 -and $afterHit.B -gt 180 -and $afterHit.G -lt 60) {
+            throw ("遮挡窗口移走后玻璃没有重新出现：RGB=({0},{1},{2})" -f $afterHit.R, $afterHit.G, $afterHit.B)
+          }
+          Write-Host 'PASS: 遮挡窗口保持在 DWM 玻璃之上，移走后玻璃恢复'
+
           # ---- 宿主退出：走正常退出流程后载荷应收到零条带并把玻璃还原成桌面 ----
           Set-Content -LiteralPath $exitFlag -Value '1' -Encoding ascii
           $deadline = (Get-Date).AddSeconds(20)
