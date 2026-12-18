@@ -195,6 +195,7 @@ static volatile LONG g_scBandWrites = 0;
 // 渲染目标切换后的一小段帧里打开「呈现探针」：逐帧比较交换链后备缓冲与自持目标上玻璃条带的同一像素。
 static volatile LONG g_probeBurst = 0;
 static volatile LONG g_presentId2 = 0;
+static volatile LONG g_hookHits[64] = {};
 
 static void* g_rtvVt = nullptr;
 static volatile LONG g_ctxTid = 0;
@@ -3850,6 +3851,10 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[64] = {};
     if (id < 1 || id > 45) return;
     const LONG n = InterlockedIncrement(&hits[id]);
+    // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
+    if (n <= 4000000) InterlockedIncrement(&g_hookHits[id]);
+    if (id < 9 && (n <= 3 || n == 9 || n == 100 || n == 1000))
+        logf("钩子 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
     // 候选呈现链的内部对象不做内存扫描（避免误调方法导致 DWM 停帧或崩溃）；
     // 只记录命中次数与入口 this，足以确认哪些呈现相关函数真的在 DWM 出帧时被调用。
     if (id >= 9)
@@ -3923,6 +3928,17 @@ extern "C" void DwmDiscTick(void* self, int id)
     {
         const bool onCtx = GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
         const LONG pid2 = InterlockedIncrement(&g_presentId2);
+        {
+            static void* lastSelf = nullptr;
+            static volatile LONG selfLogs = 0;
+            if (self != lastSelf)
+            {
+                void* prev = lastSelf;
+                lastSelf = self;
+                if (InterlockedIncrement(&selfLogs) <= 24)
+                    logf("呈现对象变更 %p -> %p（第 %ld 次呈现，tid=%lu）", prev, self, (long)pid2, (unsigned long)GetCurrentThreadId());
+            }
+        }
         // 呈现线程与合成线程是否同一条：拷贝玻璃区只在合成线程上做，一旦 DWM 把呈现换到别的线程，
         // 画进 1088 目标（非上屏缓冲）的玻璃就再也不会被搬上屏，表现为「玻璃消失但载荷还在画」。
         {
@@ -4034,8 +4050,8 @@ extern "C" void DwmDiscTick(void* self, int id)
                             }
                             brv->Release();
                         }
-                        logf("呈现快照 %ld 自持=%p[%d:%02X%02X%02X] 链0=%p[%d:%02X%02X%02X] 链1=%p %ux%u[%d:%02X%02X%02X] 绑定=%p[%d:%02X%02X%02X]",
-                             (long)sn, g_rtTex, okSelf ? 1 : 0, cSelf[2], cSelf[1], cSelf[0],
+                        logf("呈现快照 %ld self=%p 自持=%p[%d:%02X%02X%02X] 链0=%p[%d:%02X%02X%02X] 链1=%p %ux%u[%d:%02X%02X%02X] 绑定=%p[%d:%02X%02X%02X]",
+                             (long)sn, self, g_rtTex, okSelf ? 1 : 0, cSelf[2], cSelf[1], cSelf[0],
                              b0, okB0 ? 1 : 0, cB0[2], cB0[1], cB0[0],
                              b1, d1.Width, d1.Height, okB1 ? 1 : 0, cB1[2], cB1[1], cB1[0],
                              bt, okBd ? 1 : 0, cBd[2], cBd[1], cBd[0]);
@@ -4430,6 +4446,21 @@ static DWORD WINAPI worker(LPVOID)
              (long)(GetTickCount() - g_t0), (long)InterlockedCompareExchange(&g_hits, 0, 0),
              (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0), (long)InterlockedCompareExchange(&g_ready, 0, 0),
              g_ctx ? 1 : 0, g_rtTex ? 1 : 0, g_band ? 1 : 0, (long)InterlockedCompareExchange(&g_presentId2, 0, 0));
+        {
+            static long lastPrinted[64] = {};
+            char line[512];
+            int off = 0;
+            for (int k = 1; k < 64; k++)
+            {
+                const long h = (long)InterlockedCompareExchange(&g_hookHits[k], 0, 0);
+                if (h > 0 && h != lastPrinted[k])
+                {
+                    lastPrinted[k] = h;
+                    off += snprintf(line + off, sizeof(line) - off, " %d:%ld", k, h);
+                }
+            }
+            if (off > 0) logf("钩子累计%s", line);
+        }
     }
 
     logf("worker 退出 写入帧=%ld", (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0));
