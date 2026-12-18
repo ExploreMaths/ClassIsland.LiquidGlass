@@ -108,6 +108,7 @@ void* g_discTramp7 = nullptr;
 void* g_discTramp8 = nullptr;
 void* g_d2dTramp = nullptr;
 void DwmD2dHk(void);
+void DwmAfterD2dTick(void*);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
@@ -4033,6 +4034,7 @@ extern "C" void DwmD2dTick(void)
              (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
 }
 
+static void* g_legacySwapchain = nullptr;
 /// CLegacySwapChain::Present(id2) 返回后的入口：原函数体会把渲染目标重绘回干净帧再提交呈现，
 /// 因此只在入口画玻璃会被覆盖；这里在它返回之后把输出纹理里画好的玻璃条带写回渲染目标，
 /// 并同时拷进交换链的两张后备缓冲（bb0 就是自持渲染目标本身，bb1 是另一张），验证此时写入能否上屏。
@@ -4049,6 +4051,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     void* ch = nullptr;
     if (self && safe_read_ptr((const char*)self + 0x108, &ch) && ch)
     {
+        g_legacySwapchain = ch;
         __try
         {
             IDXGISwapChain* sc = (IDXGISwapChain*)ch;
@@ -4092,6 +4095,66 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
         const LONG lc = InterlockedIncrement(&logged);
         if (lc <= 8)
             logf("legacy Present 返回后已把 %u 个玻璃条带写回渲染目标并拷入交换链缓冲 %ld 处 #%ld", n, (long)copied, (long)lc);
+    }
+}
+
+/// d2d1 虚方法（d2d1+0x1775F0，this 调整跳板 d2d1+0x1F2710 的真实实现）返回后的入口。
+/// 帧内时序：6(COverlayContext::Present) → 111(d2d1 虚方法) → 110(CLegacySwapChain::Present 返回) → 108。
+/// 它在 CLegacySwapChain::Present 函数体内部、比 110 更早，是每帧绘制/提交链条上离上屏更近的写入点。
+extern "C" void DwmAfterD2dTick(void* self)
+{
+    (void)self;
+    static volatile LONG calls = 0;
+    const LONG n = InterlockedIncrement(&calls);
+    glass_trace_push(112);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (!g_legacySwapchain) return;
+    InterlockedExchange(&g_inPayload, 1);
+    const UINT nb = glass_restore_bands_to_rt();
+    LONG copied = 0;
+    __try
+    {
+        IDXGISwapChain* sc = (IDXGISwapChain*)g_legacySwapchain;
+        for (UINT idx = 0; idx < 2; idx++)
+        {
+            ID3D11Texture2D* bb = nullptr;
+            if (SUCCEEDED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+            {
+                D3D11_TEXTURE2D_DESC bd = {};
+                bb->GetDesc(&bd);
+                for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
+                {
+                    D3D11_BOX b = {};
+                    b.left = (UINT)g_pipe.lastX[i];
+                    b.top = (UINT)g_pipe.lastY[i];
+                    b.front = 0;
+                    b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+                    b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+                    b.back = 1;
+                    if (b.right > b.left && b.bottom > b.top && b.right <= bd.Width && b.bottom <= bd.Height)
+                    {
+                        g_ctx->CopySubresourceRegion(bb, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
+                        copied++;
+                    }
+                }
+                bb->Release();
+            }
+        }
+        if (copied > 0) g_ctx->Flush();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("d2d1 虚方法返回后拷入交换链缓冲发生异常");
+    }
+    InterlockedExchange(&g_inPayload, 0);
+    if (nb > 0 && g_pipe.probeValid == false) g_pipe.probeValid = true;
+    static volatile LONG logged = 0;
+    if (nb > 0)
+    {
+        const LONG lc = InterlockedIncrement(&logged);
+        if (lc <= 8)
+            logf("d2d1 虚方法返回后已写回 %u 个玻璃条带并拷入交换链缓冲 %ld 处 #%ld", nb, (long)copied, (long)lc);
     }
 }
 
@@ -4155,7 +4218,6 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
 }
 
 // CLegacySwapChain::Present 里 [this+0x108] 指向的 DXGI 交换链（只是旧合成链的呈现缓冲，不上屏）。
-static void* g_legacySwapchain = nullptr;
 
 // 交换链枚举：dwm.exe 里除了 CLegacySwapChain 持有的那条交换链，还可能存在真正负责上屏的交换链。
 // 按已知交换链对象的虚表在私有内存里搜相同虚表的对象，逐个人 SEH 保护地 GetDesc 验证并回读像素。
