@@ -104,9 +104,9 @@ DwmPassThunk PROC
     pop     r9
     pop     r10
     pop     r11
-    sub     rsp, 8
+    sub     rsp, 28h                          ; 影子空间 32 字节 + 8 字节对齐：避免被调函数把 r8/r9 等溢出到原返回地址上
     call    qword ptr [g_trampoline]       ; 原样执行 PostRender，返回后在其之后绘制
-    add     rsp, 8
+    add     rsp, 28h
     push    r11
     push    r10
     push    r9
@@ -602,9 +602,9 @@ DwmAfterThunk8 PROC
     pop     r9
     pop     r10
     pop     r11
-    sub     rsp, 8
+    sub     rsp, 28h                          ; 影子空间 32 字节 + 8 字节对齐：否则被调函数溢出 r8/r9 会覆盖原返回地址（表现为 rip=0）
     call    qword ptr [g_discTramp8]
-    add     rsp, 8
+    add     rsp, 28h
     push    r11
     push    r10
     push    r9

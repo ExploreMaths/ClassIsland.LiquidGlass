@@ -3975,14 +3975,46 @@ static void probe_backbuffer(void* self)
 /// 之前画在渲染目标上的玻璃会被覆盖。这里在它返回之后把玻璃画进同一个渲染目标，争取赶在最终提交前上屏。
 extern "C" void DwmAfterRenderAndPresentTick(void* self)
 {
-    // 诊断（空操作实验）：只记录返回后钩子确实被调用、线程号与探测像素，不做任何写入，
-    // 用来区分「后置跳板本身有副作用」还是「在 RenderAndPresent 之后写渲染目标会导致 dwm 崩溃」。
     static volatile LONG afterCalls = 0;
     const LONG c = InterlockedIncrement(&afterCalls);
     glass_trace_push(108);
     if (c <= 4 || c % 240 == 0)
-        logf("RenderAndPresent 返回后钩子 #%ld self=%p tid=%lu", (long)c, self, (unsigned long)GetCurrentThreadId());
-    (void)self;
+        logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    // 这里不做任何状态改动，也不重跑着色器：只把上次画好的玻璃条带从输出纹理拷回渲染目标。
+    InterlockedExchange(&g_inPayload, 1);
+    const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
+    UINT n = 0;
+    for (UINT i = 0; i < g_pipe.lastUsed; i++)
+    {
+        D3D11_BOX b = {};
+        b.left = (UINT)g_pipe.lastX[i];
+        b.top = (UINT)g_pipe.lastY[i];
+        b.front = 0;
+        b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+        b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+        b.back = 1;
+        if (b.right > b.left && b.bottom > b.top && b.right <= W && b.bottom <= H)
+        {
+            g_ctx->CopySubresourceRegion(g_rtTex, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
+            n++;
+        }
+    }
+    g_ctx->Flush();
+    InterlockedExchange(&g_inPayload, 0);
+    if (n > 0 && g_pipe.probeValid == false)
+    {
+        // 玻璃已重新写回探测点，恢复探测状态，避免下一次绘制前把干净背景当作「仍是我的玻璃」。
+        // 探测像素值仍是上次绘制时记录的，与输出纹理里的玻璃一致。
+        g_pipe.probeValid = true;
+    }
+    static LONG logged = 0;
+    if (n > 0 && logged < 4)
+    {
+        logged++;
+        logf("RenderAndPresent 返回后已把 %u 个玻璃条带从输出纹理拷回渲染目标", n);
+    }
 }
 
 extern "C" void DwmDiscTick(void* self, int id)
