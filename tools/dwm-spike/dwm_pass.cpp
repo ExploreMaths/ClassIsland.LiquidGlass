@@ -4043,13 +4043,24 @@ static void* g_legacySwapchain = nullptr;
 static void enumerate_swapchains_once()
 {
     void* known = g_legacySwapchain;
-    void* scVt = nullptr;
-    if (!known || !safe_read_ptr(known, &scVt) || !scVt)
+    // [this+0x108] 指向的是交换链对象内部某个子对象（首字虚表是 dxgi+0xD4440，不是 IDXGISwapChain 接口虚表）。
+    // 必须先 QueryInterface 拿到真正的 IDXGISwapChain 接口指针，再取它的虚表去扫描，否则扫出来的都是别的对象。
+    IDXGISwapChain* sc0 = nullptr;
+    if (!known || FAILED(((IUnknown*)known)->QueryInterface(__uuidof(IDXGISwapChain), (void**)&sc0)) || !sc0)
     {
         logf("交换链枚举：已知交换链不可用（%p）", known);
         return;
     }
-    logf("交换链枚举：已知交换链=%p 虚表=%p", known, scVt);
+    void* scVt = *(void**)sc0;
+    if (sc0 != (IDXGISwapChain*)known)
+        logf("交换链枚举：QI 返回的接口指针=%p（与 [this+0x108]=%p 不同）", (void*)sc0, known);
+    sc0->Release();
+    if (!scVt)
+    {
+        logf("交换链枚举：取不到 IDXGISwapChain 虚表");
+        return;
+    }
+    logf("交换链枚举：已知交换链=%p 接口虚表=%p", known, scVt);
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     const unsigned char* addr = (const unsigned char*)si.lpMinimumApplicationAddress;
