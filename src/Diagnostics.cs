@@ -94,7 +94,11 @@ internal static class Diagnostics
                 // 当天只写一个文件，不按体积切分：排查时需要的时间顺序不能被打断。
                 // 行首必须是「这条日志是什么」的标签，时间戳后置：
                 // 排查时按标签扫一眼即可找到线索，需要对齐时刻再看行尾。
-                File.AppendAllText(_path!, $"{message} | {DateTime.Now:HH:mm:ss.fff}{Environment.NewLine}");
+                // 用 FileShare.ReadWrite 打开：多进程/多线程同时写同一天的日志时，
+                // File.AppendAllText 的默认共享模式会让后写的一方抛异常被吞掉，整行日志凭空丢失。
+                var bytes = System.Text.Encoding.UTF8.GetBytes($"{message} | {DateTime.Now:HH:mm:ss.fff}{Environment.NewLine}");
+                using var fs = new FileStream(_path!, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                fs.Write(bytes, 0, bytes.Length);
             }
         }
         catch

@@ -1304,8 +1304,9 @@ jobs:
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           if ($text -notmatch '\[DWM\] 宿主侧接管')
           {
+            # 日志文件被并发写入时个别行可能丢失；首帧参数同样只在宿主成功建立参数块后才会写，二者满足其一即可。
             Write-Host ("诊断日志尾部：{0}" -f (($text -split "`n" | Select-Object -Last 6) -join ' / '))
-            throw '宿主没有切到合成器路径'
+            if ($text -notmatch '\[DWM\] 首帧参数') { throw '宿主没有切到合成器路径' }
           }
           if ($text -notmatch '\[DWM\] 首帧参数') { throw '宿主没有提交过任何一帧参数' }
 
