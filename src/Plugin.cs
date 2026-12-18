@@ -67,7 +67,6 @@ public class Plugin : PluginBase
         LineGlassStore.Initialize(PluginConfigFolder);
 
         Diagnostics.LogEnvironment();
-        CrashProbe.Install();
 
         // AppStarted 在插件 Initialize 之后触发，此时 MainWindow 已创建。
         var app = ClassIsland.Core.AppBase.Current;
