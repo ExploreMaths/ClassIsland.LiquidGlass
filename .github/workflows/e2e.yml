@@ -1091,6 +1091,14 @@ jobs:
             if (-not $hit) { throw ("符号报告里找不到 {0}" -f $name) }
             if ($hit -match $pattern) { $lines += ('{0}=0x{1}' -f $name, $Matches[1]) }
           }
+          # 诊断：扩展候选上屏路径（CDDisplay / Remoting / DDA / 帧边界），用于确认真正被每帧调用的函数。
+          $extraWanted = @('CDDisplaySwapChain::Present', 'CDDisplayRenderTarget::Present', 'CDDisplayRenderTarget::RenderAndPresent', 'CDDisplaySwapChain::PostPresent', 'CRenderTargetManager::AdvanceFrame', 'CComposition::BeginCompositionFrame', 'CComposition::ConfirmCompositionFrame', 'CLegacyRemotingSwapChain::Present', 'CRemoteRenderTarget::RenderAndPresent', 'CDDASwapChain::Present', 'CDDARenderTarget::Present')
+          foreach ($name in $extraWanted) {
+            $pattern = '^\s*' + [regex]::Escape($name) + '\s+RVA=0x([0-9A-Fa-f]+)'
+            $hit = $report | Where-Object { $_ -match $pattern } | Select-Object -First 1
+            if ($hit -and $hit -match $pattern) { $lines += ('{0}=0x{1}' -f $name, $Matches[1]) }
+            else { Write-Host ("符号报告里没有 {0}，跳过" -f $name) }
+          }
 
           # 诊断：dwmcore 的旧呈现链已证实不是真正上屏的那一路，再解析 dcomp.dll（DirectComposition
           # 引擎，dwm.exe 已加载）的呈现相关符号，并追加 dcomp! 前缀条目供载荷挂接计数。
