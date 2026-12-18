@@ -106,8 +106,6 @@ void* g_discTramp5 = nullptr;
 void* g_discTramp6 = nullptr;
 void* g_discTramp7 = nullptr;
 void* g_discTramp8 = nullptr;
-void* g_d2dTramp = nullptr;
-void DwmD2dHk(void);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
@@ -4023,16 +4021,6 @@ static UINT glass_restore_bands_to_rt()
     return n;
 }
 
-extern "C" void DwmD2dTick(void)
-{
-    static volatile LONG c = 0;
-    const LONG n = InterlockedIncrement(&c);
-    glass_trace_push(111);
-    if (n <= 12 || (n % 720) == 0)
-        logf("d2d1 虚方法 #%ld tid=%lu inPayload=%ld", (long)n, (unsigned long)GetCurrentThreadId(),
-             (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
-}
-
 /// CLegacySwapChain::Present(id2) 返回后的入口：原函数体会把渲染目标重绘回干净帧再提交呈现，
 /// 因此只在入口画玻璃会被覆盖；这里在它返回之后把输出纹理里画好的玻璃条带写回渲染目标，
 /// 并同时拷进交换链的两张后备缓冲（bb0 就是自持渲染目标本身，bb1 是另一张），验证此时写入能否上屏。
@@ -5153,25 +5141,6 @@ static DWORD WINAPI boot(LPVOID)
                 logf("发现钩子 %s 创建失败 st=%d", specs[i].name, (int)ps);
             }
         }
-    }
-
-    // CLegacySwapChain::Present 内部调用的 d2d1 虚方法（d2d1+0x1F2710）打点：确定它在 Present 函数体里的位置。
-    {
-        HMODULE d2d = GetModuleHandleW(L"d2d1.dll");
-        if (d2d)
-        {
-            void* p = (void*)((unsigned char*)d2d + 0x1F2710);
-            MH_STATUS s = MH_CreateHook(p, (LPVOID)&DwmD2dHk, &g_d2dTramp);
-            if (s == MH_OK)
-            {
-                s = MH_EnableHook(p);
-                logf("d2d1 钩子 target=%p tramp=%p 启用=%d", p, g_d2dTramp, (int)s);
-            }
-            else
-                logf("d2d1 钩子 创建失败 st=%d", (int)s);
-        }
-        else
-            logf("d2d1 钩子 找不到 d2d1.dll");
     }
 
     HANDLE w = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
