@@ -3504,6 +3504,49 @@ static bool memcmp_safe(const void* p, void* out, size_t n)
 }
 
 /// 通用入口探测：记录命中次数，并在对象/首参数内存中寻找 ID3D11Texture2D 指针。
+// 诊断：CLegacySwapChain::Present 入口探测真正上屏的 DXGI 交换链后备缓冲，
+// 若它不同于自持的合成目标，就把已画好的玻璃带（上一帧几何）拷进去，验证是否上屏。
+static void probe_backbuffer(void* self)
+{
+    __try
+    {
+        void* ch = nullptr;
+        if (!safe_read_ptr((const char*)self + 0x108, &ch) || !ch) { logf("背缓冲探测：this+0x108 为空"); return; }
+        IDXGISwapChain* sc = (IDXGISwapChain*)ch;
+        for (UINT idx = 0; idx < 2; idx++)
+        {
+            ID3D11Texture2D* bb = nullptr;
+            const HRESULT hr = sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb);
+            if (SUCCEEDED(hr) && bb)
+            {
+                D3D11_TEXTURE2D_DESC bd = {};
+                bb->GetDesc(&bd);
+                logf("背缓冲[%u] hr=0x%08lX tex=%p %ux%u fmt=%u 与自持目标相同=%d", idx, (unsigned long)hr, bb,
+                     bd.Width, bd.Height, (unsigned)bd.Format, bb == g_rtTex ? 1 : 0);
+                if (bb != g_rtTex && g_rtTex && g_ctx && g_pipe.lastUsed > 0)
+                {
+                    D3D11_BOX src = {};
+                    src.left = (UINT)g_pipe.lastX[0]; src.top = (UINT)g_pipe.lastY[0]; src.front = 0;
+                    src.right = (UINT)(g_pipe.lastX[0] + g_pipe.lastW[0]);
+                    src.bottom = (UINT)(g_pipe.lastY[0] + g_pipe.lastH[0]); src.back = 1;
+                    g_ctx->CopySubresourceRegion(bb, 0, src.left, src.top, 0, g_rtTex, 0, &src);
+                    g_ctx->Flush();
+                    logf("背缓冲[%u] 已拷入玻璃带", idx);
+                }
+                bb->Release();
+            }
+            else
+            {
+                logf("背缓冲[%u] hr=0x%08lX", idx, (unsigned long)hr);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("背缓冲探测发生异常");
+    }
+}
+
 extern "C" void DwmDiscTick(void* self, int id)
 {
     static volatile LONG hits[16] = {};
@@ -3516,6 +3559,10 @@ extern "C" void DwmDiscTick(void* self, int id)
         if (n <= 8)
             logf("发现钩子 dcomp id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
         return;
+    }
+    if (id == 2 && n <= 4 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
+    {
+        probe_backbuffer(self);
     }
     static bool surfProbed = false;
     if (id == 6 && g_swCapture && !surfProbed)
