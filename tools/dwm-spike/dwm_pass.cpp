@@ -5166,7 +5166,8 @@ static DWORD WINAPI boot(LPVOID)
             void* p = (void*)((unsigned char*)d2d + rva);
             unsigned char code[16] = {};
             __try { memcpy(code, p, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)p, nullptr, nullptr);
+            DWORD64 imgBase = 0;
+            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)p, &imgBase, nullptr);
             const int isBegin = (rf && rf->BeginAddress == rva) ? 1 : 0;
             if (rf && !isBegin)
                 logf("d2d1 钩子 校验失败：rva 不是函数入口（所在函数起始 RVA=0x%X）", (unsigned)rf->BeginAddress);
