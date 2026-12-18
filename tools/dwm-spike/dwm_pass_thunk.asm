@@ -31,6 +31,26 @@ EXTERN g_discTramp22:QWORD
 EXTERN g_discTramp23:QWORD
 EXTERN g_discTramp24:QWORD
 EXTERN g_discTramp25:QWORD
+EXTERN g_discTramp26:QWORD
+EXTERN g_discTramp27:QWORD
+EXTERN g_discTramp28:QWORD
+EXTERN g_discTramp29:QWORD
+EXTERN g_discTramp30:QWORD
+EXTERN g_discTramp31:QWORD
+EXTERN g_discTramp32:QWORD
+EXTERN g_discTramp33:QWORD
+EXTERN g_discTramp34:QWORD
+EXTERN g_discTramp35:QWORD
+EXTERN g_discTramp36:QWORD
+EXTERN g_discTramp37:QWORD
+EXTERN g_discTramp38:QWORD
+EXTERN g_discTramp39:QWORD
+EXTERN g_discTramp40:QWORD
+EXTERN g_discTramp41:QWORD
+EXTERN g_discTramp42:QWORD
+EXTERN g_discTramp43:QWORD
+EXTERN g_discTramp44:QWORD
+EXTERN g_discTramp45:QWORD
 EXTERN DwmCtxTick:PROC
 EXTERN g_trampoline:QWORD
 EXTERN g_ctxOrig12:QWORD
@@ -399,6 +419,106 @@ DwmDiscThunk25 PROC
     DwmDiscSaveAndCall 25
     jmp     qword ptr [g_discTramp25]
 DwmDiscThunk25 ENDP
+
+DwmDiscThunk26 PROC
+    DwmDiscSaveAndCall 26
+    jmp     qword ptr [g_discTramp26]
+DwmDiscThunk26 ENDP
+
+DwmDiscThunk27 PROC
+    DwmDiscSaveAndCall 27
+    jmp     qword ptr [g_discTramp27]
+DwmDiscThunk27 ENDP
+
+DwmDiscThunk28 PROC
+    DwmDiscSaveAndCall 28
+    jmp     qword ptr [g_discTramp28]
+DwmDiscThunk28 ENDP
+
+DwmDiscThunk29 PROC
+    DwmDiscSaveAndCall 29
+    jmp     qword ptr [g_discTramp29]
+DwmDiscThunk29 ENDP
+
+DwmDiscThunk30 PROC
+    DwmDiscSaveAndCall 30
+    jmp     qword ptr [g_discTramp30]
+DwmDiscThunk30 ENDP
+
+DwmDiscThunk31 PROC
+    DwmDiscSaveAndCall 31
+    jmp     qword ptr [g_discTramp31]
+DwmDiscThunk31 ENDP
+
+DwmDiscThunk32 PROC
+    DwmDiscSaveAndCall 32
+    jmp     qword ptr [g_discTramp32]
+DwmDiscThunk32 ENDP
+
+DwmDiscThunk33 PROC
+    DwmDiscSaveAndCall 33
+    jmp     qword ptr [g_discTramp33]
+DwmDiscThunk33 ENDP
+
+DwmDiscThunk34 PROC
+    DwmDiscSaveAndCall 34
+    jmp     qword ptr [g_discTramp34]
+DwmDiscThunk34 ENDP
+
+DwmDiscThunk35 PROC
+    DwmDiscSaveAndCall 35
+    jmp     qword ptr [g_discTramp35]
+DwmDiscThunk35 ENDP
+
+DwmDiscThunk36 PROC
+    DwmDiscSaveAndCall 36
+    jmp     qword ptr [g_discTramp36]
+DwmDiscThunk36 ENDP
+
+DwmDiscThunk37 PROC
+    DwmDiscSaveAndCall 37
+    jmp     qword ptr [g_discTramp37]
+DwmDiscThunk37 ENDP
+
+DwmDiscThunk38 PROC
+    DwmDiscSaveAndCall 38
+    jmp     qword ptr [g_discTramp38]
+DwmDiscThunk38 ENDP
+
+DwmDiscThunk39 PROC
+    DwmDiscSaveAndCall 39
+    jmp     qword ptr [g_discTramp39]
+DwmDiscThunk39 ENDP
+
+DwmDiscThunk40 PROC
+    DwmDiscSaveAndCall 40
+    jmp     qword ptr [g_discTramp40]
+DwmDiscThunk40 ENDP
+
+DwmDiscThunk41 PROC
+    DwmDiscSaveAndCall 41
+    jmp     qword ptr [g_discTramp41]
+DwmDiscThunk41 ENDP
+
+DwmDiscThunk42 PROC
+    DwmDiscSaveAndCall 42
+    jmp     qword ptr [g_discTramp42]
+DwmDiscThunk42 ENDP
+
+DwmDiscThunk43 PROC
+    DwmDiscSaveAndCall 43
+    jmp     qword ptr [g_discTramp43]
+DwmDiscThunk43 ENDP
+
+DwmDiscThunk44 PROC
+    DwmDiscSaveAndCall 44
+    jmp     qword ptr [g_discTramp44]
+DwmDiscThunk44 ENDP
+
+DwmDiscThunk45 PROC
+    DwmDiscSaveAndCall 45
+    jmp     qword ptr [g_discTramp45]
+DwmDiscThunk45 ENDP
 
 EXTERN DwmScTick:PROC
 EXTERN g_scTramp8:QWORD

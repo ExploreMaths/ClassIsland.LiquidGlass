@@ -113,6 +113,26 @@ void* g_discTramp22 = nullptr;
 void* g_discTramp23 = nullptr;
 void* g_discTramp24 = nullptr;
 void* g_discTramp25 = nullptr;
+void* g_discTramp26 = nullptr;
+void* g_discTramp27 = nullptr;
+void* g_discTramp28 = nullptr;
+void* g_discTramp29 = nullptr;
+void* g_discTramp30 = nullptr;
+void* g_discTramp31 = nullptr;
+void* g_discTramp32 = nullptr;
+void* g_discTramp33 = nullptr;
+void* g_discTramp34 = nullptr;
+void* g_discTramp35 = nullptr;
+void* g_discTramp36 = nullptr;
+void* g_discTramp37 = nullptr;
+void* g_discTramp38 = nullptr;
+void* g_discTramp39 = nullptr;
+void* g_discTramp40 = nullptr;
+void* g_discTramp41 = nullptr;
+void* g_discTramp42 = nullptr;
+void* g_discTramp43 = nullptr;
+void* g_discTramp44 = nullptr;
+void* g_discTramp45 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
@@ -137,6 +157,26 @@ void DwmDiscThunk22(void);
 void DwmDiscThunk23(void);
 void DwmDiscThunk24(void);
 void DwmDiscThunk25(void);
+void DwmDiscThunk26(void);
+void DwmDiscThunk27(void);
+void DwmDiscThunk28(void);
+void DwmDiscThunk29(void);
+void DwmDiscThunk30(void);
+void DwmDiscThunk31(void);
+void DwmDiscThunk32(void);
+void DwmDiscThunk33(void);
+void DwmDiscThunk34(void);
+void DwmDiscThunk35(void);
+void DwmDiscThunk36(void);
+void DwmDiscThunk37(void);
+void DwmDiscThunk38(void);
+void DwmDiscThunk39(void);
+void DwmDiscThunk40(void);
+void DwmDiscThunk41(void);
+void DwmDiscThunk42(void);
+void DwmDiscThunk43(void);
+void DwmDiscThunk44(void);
+void DwmDiscThunk45(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -3637,8 +3677,8 @@ static void probe_backbuffer(void* self)
 
 extern "C" void DwmDiscTick(void* self, int id)
 {
-    static volatile LONG hits[32] = {};
-    if (id < 1 || id > 25) return;
+    static volatile LONG hits[64] = {};
+    if (id < 1 || id > 45) return;
     const LONG n = InterlockedIncrement(&hits[id]);
     // 候选呈现链的内部对象不做内存扫描（避免误调方法导致 DWM 停帧或崩溃）；
     // 只记录命中次数与入口 this，足以确认哪些呈现相关函数真的在 DWM 出帧时被调用。
@@ -3988,7 +4028,7 @@ static unsigned long read_rva_named(const char* name)
     HANDLE h = CreateFileA(CFG_PATH, GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) return 0;
-    char buf[2048] = {};
+    char buf[8192] = {};
     DWORD got = 0;
     ReadFile(h, buf, sizeof(buf) - 1, &got, nullptr);
     CloseHandle(h);
@@ -4140,6 +4180,26 @@ static DWORD WINAPI boot(LPVOID)
             { "CRemoteRenderTarget::RenderAndPresent", (void*)&DwmDiscThunk23, &g_discTramp23 },
             { "CDDASwapChain::Present", (void*)&DwmDiscThunk24, &g_discTramp24 },
             { "CDDARenderTarget::Present", (void*)&DwmDiscThunk25, &g_discTramp25 },
+            { "dcomp!DirectComposition::CDeviceTextureManagerD3D12::Present", (void*)&DwmDiscThunk26, &g_discTramp26 },
+            { "dcomp!DirectComposition::CDevice::RenderVisual", (void*)&DwmDiscThunk27, &g_discTramp27 },
+            { "dcomp!DirectComposition::CDevice::ForceRender", (void*)&DwmDiscThunk28, &g_discTramp28 },
+            { "dcomp!DirectComposition::CDevice::PresentSurfaceFactories", (void*)&DwmDiscThunk29, &g_discTramp29 },
+            { "dcomp!DirectComposition::CDxDevice::PresentCompositionBuffers", (void*)&DwmDiscThunk30, &g_discTramp30 },
+            { "dcomp!Flip::CFlipProducer::Present", (void*)&DwmDiscThunk31, &g_discTramp31 },
+            { "dcomp!Flip::CFlipProducer::PresentCancel", (void*)&DwmDiscThunk32, &g_discTramp32 },
+            { "dcomp!Flip::CFlipConsumer::ProcessPresent", (void*)&DwmDiscThunk33, &g_discTramp33 },
+            { "dcomp!Flip::CSynchronizationContext::Present", (void*)&DwmDiscThunk34, &g_discTramp34 },
+            { "dcomp!CSynchronizationContext11Driverless::Present", (void*)&DwmDiscThunk35, &g_discTramp35 },
+            { "dcomp!CSynchronizationContext11Driver::Present", (void*)&DwmDiscThunk36, &g_discTramp36 },
+            { "dcomp!CPresentationManager::PresentInternal", (void*)&DwmDiscThunk37, &g_discTramp37 },
+            { "dcomp!CPresentationManager::PollPresentProgress", (void*)&DwmDiscThunk38, &g_discTramp38 },
+            { "dcomp!CPresentationManager::SetTargetTime", (void*)&DwmDiscThunk39, &g_discTramp39 },
+            { "dcomp!CPresentationSurface::PrePresent", (void*)&DwmDiscThunk40, &g_discTramp40 },
+            { "dcomp!DirectComposition::CDeviceTextureManager::EnsurePresentationBuffer", (void*)&DwmDiscThunk41, &g_discTramp41 },
+            { "dcomp!DirectComposition::CDevice::CreateDDisplayRenderTarget", (void*)&DwmDiscThunk42, &g_discTramp42 },
+            { "dcomp!CPresentationManager::AddBuffer", (void*)&DwmDiscThunk43, &g_discTramp43 },
+            { "dcomp!DirectComposition::CAtlasSurfacePool::CommitRendering", (void*)&DwmDiscThunk44, &g_discTramp44 },
+            { "dcomp!DirectComposition::CSurfaceFactory::Present", (void*)&DwmDiscThunk45, &g_discTramp45 },
         };
         HMODULE dcompMod = GetModuleHandleA("dcomp.dll");
         for (int i = 0; i < (int)(sizeof(specs) / sizeof(specs[0])); i++)
