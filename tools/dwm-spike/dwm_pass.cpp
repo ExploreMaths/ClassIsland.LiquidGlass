@@ -3435,16 +3435,28 @@ extern "C" void DwmDiscTick(void* self, int id)
         // 物理缓冲数组（[this+0x160] 开始）读取元素指针并转储对象头部，不调用任何方法。
         const char* sw18 = (const char*)g_swCapture + 0x18;
         void* arrBegin = nullptr; void* arrEnd = nullptr;
-        unsigned int idxBack = 0, idxFront = 0, cnt = 0;
+        unsigned long long cntQ = 0, idxBackQ = 0;
         bool ok = true;
         ok = ok && safe_read_ptr(sw18 + 0x160, &arrBegin);
         ok = ok && safe_read_ptr(sw18 + 0x168, &arrEnd);
-        ok = ok && safe_read_ptr(sw18 + 0x1d8, &cnt);
-        ok = ok && safe_read_ptr(sw18 + 0x1dc, &idxBack);
+        ok = ok && safe_read_ptr(sw18 + 0x1d8, &cntQ);
+        ok = ok && safe_read_ptr(sw18 + 0x1dc, &idxBackQ);
+        unsigned int cnt = (unsigned int)cntQ, idxBack = (unsigned int)idxBackQ, idxFront = 0;
         if (ok)
             idxFront = cnt ? (idxBack + cnt - 1) % cnt : 0;
+        // 数组可能处于切换瞬间或对象已陈旧：只读校验通过才认为有效，否则留待下一帧重试。
+        void* firstEl = nullptr;
+        void* firstVt = nullptr;
+        bool valid = ok && arrBegin && arrEnd && (const char*)arrEnd > (const char*)arrBegin &&
+                     (size_t)((const char*)arrEnd - (const char*)arrBegin) % 8 == 0 &&
+                     (size_t)((const char*)arrEnd - (const char*)arrBegin) <= 64 &&
+                     safe_read_ptr(arrBegin, &firstEl) && firstEl && safe_read_ptr(firstEl, &firstVt) && firstVt;
+        if (!valid)
+        {
+            surfProbed = false; // 下一帧重试
+            return;
+        }
         logf("物理缓冲数组: begin=%p end=%p 数量=%u idxBack=%u idxFront=%u", arrBegin, arrEnd, cnt, idxBack, idxFront);
-        if (ok && arrBegin && arrEnd && (const char*)arrEnd > (const char*)arrBegin)
         {
             const size_t n = (size_t)((const char*)arrEnd - (const char*)arrBegin) / 8;
             for (size_t i = 0; i < n && i < 8; i++)
