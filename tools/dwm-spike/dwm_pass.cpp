@@ -4035,6 +4035,9 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     }
 }
 
+// CLegacySwapChain::Present 里 [this+0x108] 指向的 DXGI 交换链（只是旧合成链的呈现缓冲，不上屏）。
+static void* g_legacySwapchain = nullptr;
+
 // 交换链枚举：dwm.exe 里除了 CLegacySwapChain 持有的那条交换链，还可能存在真正负责上屏的交换链。
 // 按已知交换链对象的虚表在私有内存里搜相同虚表的对象，逐个人 SEH 保护地 GetDesc 验证并回读像素。
 static void enumerate_swapchains_once()
@@ -4133,9 +4136,6 @@ static void dump_this_fields(void* self, size_t maxOff)
         }
     }
 }
-
-// CLegacySwapChain::Present 里 [this+0x108] 指向的 DXGI 交换链（只是旧合成链的呈现缓冲，不上屏）。
-static void* g_legacySwapchain = nullptr;
 
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
