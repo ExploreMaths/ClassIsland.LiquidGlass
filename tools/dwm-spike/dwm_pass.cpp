@@ -2173,6 +2173,24 @@ static void glass_pipe_release()
     g_pipe.ready = false;
 }
 
+/// 取主屏尺寸。载荷只链接 d3d11/dxgi，不额外依赖 user32 的导入库，这里运行时解析入口。
+static int screen_metric(int index)
+{
+    static int (WINAPI* pfn)(int) = nullptr;
+    static bool tried = false;
+    if (!tried)
+    {
+        tried = true;
+        HMODULE u = GetModuleHandleA("user32.dll");
+        if (!u) u = LoadLibraryA("user32.dll");
+        if (u) pfn = (int (WINAPI*)(int))(void*)GetProcAddress(u, "GetSystemMetrics");
+    }
+    return pfn ? pfn(index) : 0;
+}
+
+static UINT screen_metrics_width() { return (UINT)screen_metric(0); }  // SM_CXSCREEN
+static UINT screen_metrics_height() { return (UINT)screen_metric(1); } // SM_CYSCREEN
+
 /// DWM 绑定了与当前不同的桌面渲染目标：只接受与当前屏幕同尺寸、非多采样的 8 位目标。
 /// 其余候选多为合成中间表面，忽略之，避免把玻璃画到不可见的临时纹理上。
 static void glass_switch_target(ID3D11RenderTargetView* rtv)
@@ -2199,8 +2217,8 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     // 高 8 行（1080 -> 1088）的中间表面，它不是上屏目标——画进去屏幕上看不到；
     // 而原来一直画着的 1080 目标仍在逐帧被合成、才是真正上屏的那块。
     // 一旦跟着 1088 走，玻璃会整块从屏幕上消失（且再也回不到 1080），所以这里直接拒收。
-    const UINT screenW = (UINT)GetSystemMetrics(SM_CXSCREEN);
-    const UINT screenH = (UINT)GetSystemMetrics(SM_CYSCREEN);
+    const UINT screenW = screen_metrics_width();
+    const UINT screenH = screen_metrics_height();
     const bool screenSized = screenW > 0 && screenH > 0 && desc.Width == screenW && desc.Height == screenH;
     const bool fmtOk = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
     if (!screenSized || !fmtOk || desc.SampleDesc.Count > 1)
