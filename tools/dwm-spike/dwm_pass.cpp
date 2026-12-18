@@ -3727,7 +3727,8 @@ extern "C" void DwmDiscTick(void* self, int id)
 static DWORD WINAPI worker(LPVOID)
 {
     WaitForSingleObject(g_firstHit, 30000);
-    if (InterlockedCompareExchange(&g_stop, 1, 0) == 1) return 0;
+    // 只读取停止标志，不能把 g_stop 置 1，否则后面的存活心跳循环会立即退出。
+    if (InterlockedCompareExchange(&g_stop, 0, 0) == 1) return 0;
 
     logf("self=%p", g_self);
 
