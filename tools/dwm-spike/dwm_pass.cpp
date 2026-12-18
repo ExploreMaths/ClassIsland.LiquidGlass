@@ -2238,6 +2238,26 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
         if (r <= 12)
             logf("渲染目标候选忽略 %ux%u fmt=%u 采样=%u（屏幕 %ux%u）", desc.Width, desc.Height,
                  (unsigned)desc.Format, desc.SampleDesc.Count, screenW, screenH);
+        // 诊断：被拒的候选里，如果某一张被反复绑定（每帧都绑），它就是合成器真正在用的目标，
+        // 只是尺寸不是「和屏幕完全一致」；只被绑一两次的是换壁纸瞬间的临时表面。
+        {
+            struct rej_stat { ID3D11Texture2D* tex; LONG n; };
+            static rej_stat rej[8] = {};
+            int slot = -1;
+            for (int i = 0; i < 8; i++)
+            {
+                if (rej[i].tex == tex) { slot = i; break; }
+                if (slot < 0 && rej[i].tex == nullptr) slot = i;
+            }
+            if (slot >= 0)
+            {
+                if (rej[slot].tex != tex) { rej[slot].tex = tex; rej[slot].n = 0; }
+                const LONG rn = InterlockedIncrement(&rej[slot].n);
+                if (rn == 120)
+                    logf("候选持续绑定 %p %ux%u fmt=%u（已绑定 %ld 次，屏幕 %ux%u）", tex, desc.Width,
+                         desc.Height, (unsigned)desc.Format, (long)rn, screenW, screenH);
+            }
+        }
         tex->Release();
         return;
     }
