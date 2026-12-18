@@ -37,6 +37,7 @@
 
 static HANDLE g_log = INVALID_HANDLE_VALUE;
 static volatile LONG g_hits = 0;
+static volatile DWORD g_t0 = 0;
 static volatile LONG g_framesDrawn = 0;
 // 载荷自己在合成线程上绑定离屏渲染目标时置 1，避免把自绘目标误当成桌面合成目标。
 static volatile LONG g_inPayload = 0;
@@ -3742,10 +3743,14 @@ static DWORD WINAPI worker(LPVOID)
         return 0;
     }
 
-    for (int i = 0; i < 80 && !g_stop; i++)
+    // 存活心跳：区分「dwm 进程死了/合成线程停了（心跳也停）」与「只是未再调用 PostRender（心跳继续、g_hits 不增）」。
+    for (int i = 0; i < 120 && !g_stop; i++)
     {
-        Sleep(50);
-        if (InterlockedCompareExchange(&g_framesDrawn, 0, 0) >= 180) break;
+        Sleep(2000);
+        logf("载荷存活 已运行=%ldms PostRender调用=%ld 写入帧=%ld 就绪=%ld 有上下文=%d 有目标=%d 有条带=%d",
+             (long)(GetTickCount() - g_t0), (long)InterlockedCompareExchange(&g_hits, 0, 0),
+             (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0), (long)InterlockedCompareExchange(&g_ready, 0, 0),
+             g_ctx ? 1 : 0, g_rtTex ? 1 : 0, g_band ? 1 : 0);
     }
 
     logf("worker 退出 写入帧=%ld", (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0));
@@ -3799,6 +3804,7 @@ static DWORD WINAPI boot(LPVOID)
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                        (LPCSTR)&boot, &self);
 
+    g_t0 = GetTickCount();
     g_log = CreateFileA(LOG_PATH, GENERIC_WRITE, FILE_SHARE_READ, nullptr,
                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
