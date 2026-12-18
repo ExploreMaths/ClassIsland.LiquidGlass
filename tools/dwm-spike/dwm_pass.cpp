@@ -91,12 +91,24 @@ void* g_discTramp4 = nullptr;
 void* g_discTramp5 = nullptr;
 void* g_discTramp6 = nullptr;
 void* g_discTramp7 = nullptr;
+void* g_discTramp8 = nullptr;
+void* g_discTramp9 = nullptr;
+void* g_discTramp10 = nullptr;
+void* g_discTramp11 = nullptr;
+void* g_discTramp12 = nullptr;
+void* g_discTramp13 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
 void DwmDiscThunk5(void);
 void DwmDiscThunk6(void);
 void DwmDiscThunk7(void);
+void DwmDiscThunk8(void);
+void DwmDiscThunk9(void);
+void DwmDiscThunk10(void);
+void DwmDiscThunk11(void);
+void DwmDiscThunk12(void);
+void DwmDiscThunk13(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -2090,7 +2102,9 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     InterlockedExchange(&g_hasPendingTarget, 1);
     const LONG n = InterlockedIncrement(&g_targetSwitches);
     if (n <= 16)
-        logf("登记渲染目标切换 #%ld：%ux%u（待切换，旧 %p -> 新 %p）", (long)n, desc.Width, desc.Height, oldPending ? oldPending : g_rtTex, tex);
+        logf("登记渲染目标切换 #%ld：%ux%u 用法=%u 绑定=0x%x 杂项=0x%x 质量=%u（待切换，旧 %p -> 新 %p）", (long)n, desc.Width, desc.Height,
+             (unsigned)desc.Usage, (unsigned)desc.BindFlags, (unsigned)desc.MiscFlags, desc.Format,
+             oldPending ? oldPending : g_rtTex, tex);
     if (oldPending) oldPending->Release();
 }
 
@@ -2112,7 +2126,8 @@ static void glass_apply_pending_target(void)
     glass_pipe_release();
     const LONG n = InterlockedIncrement(&g_targetSwitches);
     if (n <= 32)
-        logf("应用渲染目标切换：%ux%u（旧 %p -> 新 %p）", desc.Width, desc.Height, old, g_rtTex);
+        logf("应用渲染目标切换：%ux%u 用法=%u 绑定=0x%x 杂项=0x%x 质量=%u（旧 %p -> 新 %p）", desc.Width, desc.Height,
+             (unsigned)desc.Usage, (unsigned)desc.BindFlags, (unsigned)desc.MiscFlags, desc.Format, old, g_rtTex);
     if (old) old->Release();
 }
 
@@ -3427,8 +3442,8 @@ static bool memcmp_safe(const void* p, void* out, size_t n)
 /// 通用入口探测：记录命中次数，并在对象/首参数内存中寻找 ID3D11Texture2D 指针。
 extern "C" void DwmDiscTick(void* self, int id)
 {
-    static volatile LONG hits[8] = {};
-    if (id < 1 || id > 7) return;
+    static volatile LONG hits[16] = {};
+    if (id < 1 || id > 13) return;
     const LONG n = InterlockedIncrement(&hits[id]);
     static bool surfProbed = false;
     if (id == 6 && g_swCapture && !surfProbed)
@@ -3815,8 +3830,15 @@ static DWORD WINAPI boot(LPVOID)
             { "COverlayContext::Present", (void*)&DwmDiscThunk6, &g_discTramp6 },
             { "CConversionSwapChain::PresentMPO", (void*)&DwmDiscThunk7, &g_discTramp7 },
             { "CLegacyRenderTarget::RenderAndPresent", (void*)&DwmPresentThunk, &g_presentTrampoline },
+            // 真正的屏幕上屏路径候选：DWM 的显示渲染目标 / 显示交换链（CLegacy* 只是旧路径）。
+            { "CRenderTargetManager::RenderAndPresent", (void*)&DwmDiscThunk8, &g_discTramp8 },
+            { "CDDisplayRenderTarget::RenderAndPresent", (void*)&DwmDiscThunk9, &g_discTramp9 },
+            { "CDDisplaySwapChain::ExecutePresent", (void*)&DwmDiscThunk10, &g_discTramp10 },
+            { "CDDisplaySwapChain::PresentDFlip", (void*)&DwmDiscThunk11, &g_discTramp11 },
+            { "CDDisplaySwapChain::PrePresent", (void*)&DwmDiscThunk12, &g_discTramp12 },
+            { "CCompSwapChain::Present", (void*)&DwmDiscThunk13, &g_discTramp13 },
         };
-        for (int i = 0; i < 7; i++)
+        for (int i = 0; i < 13; i++)
         {
             const unsigned long prva = read_rva_named(specs[i].name);
             if (!prva) { logf("配置里没有 %s", specs[i].name); continue; }
