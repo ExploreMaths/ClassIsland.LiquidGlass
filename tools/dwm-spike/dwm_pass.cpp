@@ -2251,6 +2251,40 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     if (oldPending) oldPending->Release();
 }
 
+/// 以 PostRender 时刻上下文真正绑定的渲染目标为准跟随：复用 glass_switch_target 的校验与登记。
+static void glass_follow_bound_target()
+{
+    if (!g_ctx || !g_rtTex) return;
+    __try
+    {
+        ID3D11RenderTargetView* rtv = nullptr;
+        g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
+        if (!rtv) return;
+        glass_switch_target(rtv);
+        static volatile LONG q = 0;
+        const LONG qn = InterlockedIncrement(&q);
+        if (qn % 200 == 0)
+        {
+            ID3D11Resource* res = nullptr;
+            rtv->GetResource(&res);
+            ID3D11Texture2D* tex = nullptr;
+            if (res && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex)
+            {
+                D3D11_TEXTURE2D_DESC d = {};
+                tex->GetDesc(&d);
+                logf("PostRender 绑定目标 %p %ux%u 同自持=%d", tex, d.Width, d.Height, tex == g_rtTex ? 1 : 0);
+                tex->Release();
+            }
+            if (res) res->Release();
+        }
+        rtv->Release();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("读取当前绑定目标发生异常");
+    }
+}
+
 /// 在合成线程上应用已登记的渲染目标切换；旧目标上画的玻璃状态不能带到新目标。
 static void glass_apply_pending_target(void)
 {
@@ -2995,6 +3029,11 @@ extern "C" void DwmPassTick(void* self)
 
     if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
     if (!g_ctx) return;
+
+    // 换壁纸时 DWM 会重建呈现资源：新目标可能没有经过挂钩的绑定槽位（或绑定早于挂钩生效），
+    // 只靠绑定回调跟不到它，结果载荷继续画进已经不上屏的旧纹理，屏幕上的玻璃就整块消失。
+    // 这里在 PostRender 里直接问上下文「现在绑的是哪张纹理」，以它为准跟随。
+    glass_follow_bound_target();
 
     glass_apply_pending_target();
 
