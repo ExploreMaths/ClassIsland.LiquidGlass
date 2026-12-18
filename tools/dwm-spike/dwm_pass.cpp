@@ -834,6 +834,49 @@ static bool read_pixel_at(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char ou
     return ok;
 }
 
+/// 逐帧探测用的轻量单像素回读：复用一张 4×4 的暂存纹理，避免每帧新建纹理和资源。
+/// 设备切换（dwm 换壁纸时会重建呈现设备）或格式变化时自动重建。
+static bool read_pixel_fast(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char out[4])
+{
+    static ID3D11Texture2D* stg = nullptr;
+    static ID3D11Device* stgDev = nullptr;
+    static DXGI_FORMAT stgFmt = DXGI_FORMAT_UNKNOWN;
+    if (!tex || !g_ctx || !g_dev) return false;
+    D3D11_TEXTURE2D_DESC sd = {};
+    tex->GetDesc(&sd);
+    if (x < 2 || y < 2 || x + 2 > sd.Width || y + 2 > sd.Height) return false;
+    if (stg && (stgDev != g_dev || stgFmt != sd.Format))
+    {
+        stg->Release();
+        stg = nullptr;
+    }
+    if (!stg)
+    {
+        D3D11_TEXTURE2D_DESC t = sd;
+        t.Width = 4; t.Height = 4; t.MipLevels = 1; t.ArraySize = 1;
+        t.Usage = D3D11_USAGE_STAGING; t.BindFlags = 0; t.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        t.MiscFlags = 0; t.SampleDesc.Count = 1; t.SampleDesc.Quality = 0;
+        if (FAILED(g_dev->CreateTexture2D(&t, nullptr, &stg)) || !stg) return false;
+        stgDev = g_dev;
+        stgFmt = sd.Format;
+    }
+    D3D11_BOX box = {};
+    box.left = x - 2; box.top = y - 2; box.front = 0;
+    box.right = box.left + 4; box.bottom = box.top + 4; box.back = 1;
+    g_ctx->CopySubresourceRegion(stg, 0, 0, 0, 0, tex, 0, &box);
+    g_ctx->Flush();
+    D3D11_MAPPED_SUBRESOURCE m = {};
+    bool ok = false;
+    if (SUCCEEDED(g_ctx->Map(stg, 0, D3D11_MAP_READ, 0, &m)))
+    {
+        const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
+        out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
+        g_ctx->Unmap(stg, 0);
+        ok = true;
+    }
+    return ok;
+}
+
 /// 回读渲染目标 4×4 像素，确认刚才那次拷贝确实写进去了。
 static void verify_readback()
 {
@@ -2027,9 +2070,36 @@ struct GlassPipe
     bool cleanValid = false;
     LONG lastX[8] = {}, lastY[8] = {}, lastW[8] = {}, lastH[8] = {};
     UINT lastUsed = 0;
+    // 上一帧绘制完成后在条带内留下的一个探测像素。还原之前先回读同一位置：
+    // 相同说明渲染目标里仍是我们的玻璃，可以放心用 clean 备份还原；
+    // 不同说明合成器已经把这一帧重绘过了（换壁纸、分辨率变化等），旧 clean 已过期，
+    // 必须丢掉它、直接用渲染目标里的新内容当背景，否则旧背景会被写回去并自我复制，永远不更新。
+    bool probeValid = false;
+    UINT probeX = 0, probeY = 0;
+    unsigned char probePx[4] = {};
 };
 
 static GlassPipe g_pipe;
+
+/// 判断上一帧的 clean 备份是否已经过期：还原前先回读探测像素，与上一帧画完时留下的值不同，
+/// 说明合成器已经把渲染目标重绘过了（例如换壁纸），此时旧 clean 装的是过时背景。
+/// 返回 true 时已清掉 cleanValid / probeValid，调用方不得再用旧 clean 还原。
+static bool glass_clean_stale()
+{
+    if (!g_pipe.probeValid || !g_rtTex) return false;
+    unsigned char nowPx[4] = {};
+    if (!read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx)) return false;
+    if (nowPx[0] == g_pipe.probePx[0] && nowPx[1] == g_pipe.probePx[1] &&
+        nowPx[2] == g_pipe.probePx[2] && nowPx[3] == g_pipe.probePx[3]) return false;
+    static LONG staleLogs = 0;
+    const LONG sl = InterlockedIncrement(&staleLogs);
+    if (sl <= 8)
+        logf("玻璃管线：合成目标已被重绘（探测点 %02X%02X%02X -> %02X%02X%02X），丢弃旧背景备份（第 %ld 次）",
+             g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2], nowPx[0], nowPx[1], nowPx[2], (long)sl);
+    g_pipe.cleanValid = false;
+    g_pipe.probeValid = false;
+    return true;
+}
 
 static bool glass_pipe_ensure()
 {
@@ -2196,6 +2266,7 @@ static void glass_pipe_release()
     if (g_pipe.clean) { g_pipe.clean->Release(); g_pipe.clean = nullptr; }
     g_pipe.cleanValid = false;
     g_pipe.lastUsed = 0;
+    g_pipe.probeValid = false;
     g_pipe.source.release();
     g_pipe.down.release();
     g_pipe.mid.release();
@@ -2453,7 +2524,8 @@ static bool glass_pipe_frame()
     if (!g_paramsValid || g_params.Active == 0 || g_params.BandCount == 0)
     {
         // 宿主没有可见玻璃行：把上一帧画上去的玻璃从增量合成的渲染目标里还原，避免残留在屏幕上。
-        if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0)
+        // 若合成目标已被重绘（旧 clean 过期），则没有东西需要还原，直接清掉状态即可。
+        if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0 && !glass_clean_stale())
         {
             ImState saved;
             save_state(g_ctx, &saved);
@@ -2526,7 +2598,9 @@ static bool glass_pipe_frame()
     // 必须用「上一帧」的几何（g_pipe.last*）还原，再覆盖成这一帧的几何；
     // 若先写入新几何，弹簧/改行宽时旧形状露在新矩形之外的部分会残留在渲染目标里，
     // 被当作桌面背景采样，形成玻璃自己的残影。
-    if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0)
+    // 若合成器已经重绘过渲染目标（旧 clean 过期），这里跳过还原并让下面重新采样、重新备份；
+    // 否则用 clean 还原上一帧玻璃区域，避免玻璃截到自己。
+    if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0 && !glass_clean_stale())
     {
         for (UINT i = 0; i < g_pipe.lastUsed; i++)
         {
@@ -3079,6 +3153,21 @@ static bool glass_pipe_frame()
                 logf("玻璃管线：已导出首帧画面 bmp=%d", (int)ok);
             }
             stage->Release();
+        }
+    }
+
+    // 记录玻璃输出上的一个探测像素，供下一帧还原前判断渲染目标是否被合成器重绘过。
+    g_pipe.probeValid = false;
+    if (used > 0 && bw[0] >= 64 && bh[0] >= 16)
+    {
+        const UINT px = (UINT)bx[0] + (UINT)bw[0] - 24, py = (UINT)by[0] + (UINT)bh[0] / 2;
+        unsigned char probe[4] = {};
+        if (read_pixel_fast(g_rtTex, px, py, probe))
+        {
+            g_pipe.probeX = px;
+            g_pipe.probeY = py;
+            memcpy(g_pipe.probePx, probe, 4);
+            g_pipe.probeValid = true;
         }
     }
 
