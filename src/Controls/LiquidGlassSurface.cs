@@ -1571,6 +1571,26 @@ public sealed class LiquidGlassSurface : Control
                 var target = onMask ? AccentContrastColor() : adaptiveTarget;
                 var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
 
+                // 提醒覆盖层（下课/课前倒计时）的文字由插件统一接管：
+                // 覆盖层底下没有彩色色块，全部是单色文字，但带说明样式的标签
+                // （「下节课是：」用的 l-instructive、任课老师名用的 l-secondary）前景由宿主样式
+                // 里的 DynamicResource 提供，颜色偏蓝属彩色、又被「彩色底」判定挡掉，结果要等波纹结束、
+                // 宿主资源写回后才变（Issue #5 第 2.2 条）。这里对覆盖层放宽彩色保护直接压到目标色。
+                if (IsInsideNotificationOverlay(tb))
+                {
+                    SyncInlineRuns(tb, target, targetLum);
+                    if (tb.Foreground is ISolidColorBrush ob && ob.Color.A != 0
+                        && Math.Abs((0.2126 * ob.Color.R + 0.7152 * ob.Color.G + 0.0722 * ob.Color.B) / 255.0
+                                    - targetLum) >= 0.12)
+                    {
+                        RememberText(tb, tb.Foreground);
+                        tb.Foreground = new SolidColorBrush(Color.FromRgb(target.R, target.G, target.B));
+                        repainted++;
+                    }
+
+                    continue;
+                }
+
                 // 先处理行内 Run：带说明样式的标签（距上课还剩/秒/本节/长）前景独立于 TextBlock，
                 // 即使 TextBlock 本身已接近目标色被跳过，这些 Run 也要单独反色。
                 SyncInlineRuns(tb, target, targetLum);
@@ -1690,6 +1710,26 @@ public sealed class LiquidGlassSurface : Control
     /// 文本是否绘制于主题色遮罩内（波纹的斜切遮罩 / 遮罩根 Border 之内）。
     /// 这些文字的颜色由宿主按 <c>TextOnAccentFillColorPrimaryBrush</c> 决定，插件不得修改。
     /// </summary>
+    /// <summary>
+    /// 文本是否位于提醒覆盖层（模板里的 <c>Grid#GridOverlay</c>）之内。
+    /// 该层承载课前倒计时与下课提醒正文，底下是玻璃本身而非彩色色块，
+    /// 因此可以跳过「彩色底」等保护直接按目标色压色。
+    /// </summary>
+    private static bool IsInsideNotificationOverlay(Visual? node)
+    {
+        for (var depth = 0; depth < 12 && node != null; depth++)
+        {
+            if (node is StyledElement se && se.Name == "GridOverlay")
+            {
+                return true;
+            }
+
+            node = node.GetVisualParent();
+        }
+
+        return false;
+    }
+
     private static bool IsInsideAccentMask(Visual? node)
     {
         for (var depth = 0; depth < 14 && node != null; depth++)
