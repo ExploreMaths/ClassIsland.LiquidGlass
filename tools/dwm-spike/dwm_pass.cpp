@@ -2949,14 +2949,6 @@ static bool glass_pipe_frame()
         }
     }
 
-    // 临时诊断：每帧把测试色带原样写进自持目标，供真实屏幕截图确认该目标是否被呈现。
-    if (g_band && g_rtTex)
-    {
-        D3D11_BOX mb = {};
-        mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
-        g_ctx->CopySubresourceRegion(g_rtTex, 0, 640, 420, 0, g_band, 0, &mb);
-    }
-
     restore_state(g_ctx, &saved);
 
     glass_reader_tick();
