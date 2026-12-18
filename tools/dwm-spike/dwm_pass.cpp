@@ -2257,8 +2257,12 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     const UINT screenW = screen_metrics_width();
     const UINT screenH = screen_metrics_height();
     const bool screenSized = screenW > 0 && screenH > 0 && desc.Width == screenW && desc.Height == screenH;
+    // 换壁纸后 DWM 重建的合成目标按行对齐分配：与屏幕同宽、高度比屏幕多出几行（1920x1080 → 1920x1088），
+    // 可见画面仍落在左上角与屏幕等大的区域。这类目标一并接受，否则会拒绝掉换壁纸之后唯一在用的那块目标。
+    const bool heightAligned = screenW > 0 && screenH > 0 && desc.Width == screenW &&
+                               desc.Height > screenH && desc.Height <= screenH + 32;
     const bool fmtOk = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
-    if (!screenSized || !fmtOk || desc.SampleDesc.Count > 1)
+    if ((!screenSized && !heightAligned) || !fmtOk || desc.SampleDesc.Count > 1)
     {
         const LONG r = InterlockedIncrement(&g_targetRejects);
         if (r <= 12)
