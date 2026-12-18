@@ -91,6 +91,7 @@ static int g_bandY = 0;
 extern "C" {
 void* g_trampoline = nullptr;
 void DwmPassThunk(void);
+void DwmAfterThunk8(void);
 void* g_presentTrampoline = nullptr;
 void DwmPresentThunk(void);
 void* g_discTramp2 = nullptr;
@@ -3194,6 +3195,7 @@ static bool glass_pipe_frame()
 }
 /// 由跳板每次 PreRender 调用进入。必须保持轻量。
 extern "C" void* g_passSelf = nullptr;
+extern "C" void* g_afterSelf = nullptr;
 
 // 诊断·命中顺序环：记录最近的钩子命中编号（1=PostRender 返回后玻璃绘制完成，2..45=DwmDiscTick 的 id），
 // 用于在发现「画完后的探测像素被改」时回看这期间依次发生过哪些钩子。仅诊断，不做同步。
@@ -3959,6 +3961,23 @@ static void probe_backbuffer(void* self)
     {
         logf("背缓冲探测发生异常");
     }
+}
+
+/// RenderAndPresent 返回后的绘制入口：CRenderTargetManager::RenderAndPresent 的函数体会重绘整帧并呈现，
+/// 之前画在渲染目标上的玻璃会被覆盖。这里在它返回之后把玻璃画进同一个渲染目标，争取赶在最终提交前上屏。
+extern "C" void DwmAfterRenderAndPresentTick(void* self)
+{
+    static volatile LONG afterCalls = 0;
+    const LONG c = InterlockedIncrement(&afterCalls);
+    glass_trace_push(108);
+    if (c <= 4 || c % 240 == 0)
+        logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex) return;
+    InterlockedExchange(&g_inPayload, 1);
+    const bool d = glass_pipe_frame();
+    InterlockedExchange(&g_inPayload, 0);
+    if (d) glass_trace_push(1081);
 }
 
 extern "C" void DwmDiscTick(void* self, int id)
@@ -4780,7 +4799,7 @@ static DWORD WINAPI boot(LPVOID)
             { "CConversionSwapChain::PresentMPO", (void*)&DwmDiscThunk7, &g_discTramp7 },
             { "CLegacyRenderTarget::RenderAndPresent", (void*)&DwmPresentThunk, &g_presentTrampoline },
             // 真正的屏幕上屏路径候选：DWM 的显示渲染目标 / 显示交换链（CLegacy* 只是旧路径）。
-            { "CRenderTargetManager::RenderAndPresent", (void*)&DwmDiscThunk8, &g_discTramp8 },
+            { "CRenderTargetManager::RenderAndPresent", (void*)&DwmAfterThunk8, &g_discTramp8 },
             // dcomp.dll 里的呈现路径（名字带 dcomp! 前缀，装载地址取 dcomp.dll 基址）。
             { "dcomp!DirectComposition::CDevice::PresentCompositionTextures", (void*)&DwmDiscThunk9, &g_discTramp9 },
             { "dcomp!DirectComposition::CDeviceTextureManagerD3D11::Present", (void*)&DwmDiscThunk10, &g_discTramp10 },
