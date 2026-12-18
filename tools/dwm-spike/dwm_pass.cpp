@@ -3445,6 +3445,40 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[16] = {};
     if (id < 1 || id > 13) return;
     const LONG n = InterlockedIncrement(&hits[id]);
+    // 诊断：CRenderTargetManager::RenderAndPresent 入口，列出它遍历的渲染目标及其内部纹理。
+    if (id == 8 && n <= 3)
+    {
+        void* tb = nullptr; void* te = nullptr;
+        safe_read_ptr((const char*)self + 0x50, &tb);
+        safe_read_ptr((const char*)self + 0x58, &te);
+        logf("RTM[%ld] self=%p targets=%p..%p", (long)n, self, tb, te);
+        if (tb && te && (const char*)te > (const char*)tb)
+        {
+            int cnt = (int)(((const char*)te - (const char*)tb) / 8);
+            if (cnt > 16) cnt = 16;
+            for (int i = 0; i < cnt; i++)
+            {
+                void* t = nullptr;
+                if (!safe_read_ptr((const char*)tb + i * 8, &t) || !t) continue;
+                void* vt = nullptr;
+                safe_read_ptr(t, &vt);
+                unsigned long rv = 0;
+                const char* mn = vt ? which_module(vt, &rv) : nullptr;
+                logf("  target[%d]=%p vt=%p(%s+0x%lX)", i, t, vt, mn ? mn : "?", rv);
+                for (int o = 0; o < 0x1400; o += 8)
+                {
+                    void* v = nullptr;
+                    if (!safe_read_ptr((const char*)t + o, &v) || !v || (uintptr_t)v < 0x10000) continue;
+                    void* vvt = nullptr;
+                    if (!safe_read_ptr(v, &vvt) || !g_texVt || vvt != g_texVt) continue;
+                    D3D11_TEXTURE2D_DESC dd = {};
+                    ((ID3D11Texture2D*)v)->GetDesc(&dd);
+                    logf("    +0x%X tex=%p %ux%u fmt=%u%s", o, v, dd.Width, dd.Height, (unsigned)dd.Format,
+                         v == g_rtTex ? " ==g_rtTex" : (v == (void*)g_pendingTarget ? " ==pending" : ""));
+                }
+            }
+        }
+    }
     static bool surfProbed = false;
     if (id == 6 && g_swCapture && !surfProbed)
     {
@@ -3548,6 +3582,28 @@ extern "C" void DwmDiscTick(void* self, int id)
         unsigned long rfn = 0, rbf = 0;
         const char* mfn = fn ? which_module(fn, &rfn) : nullptr;
         const char* mbf = fvt ? which_module(fvt, &rbf) : nullptr;
+        {
+            IDXGISwapChain* ch = nullptr;
+            if (safe_read_ptr((const char*)self + 0x108, &ch) && ch)
+            {
+                DXGI_SWAP_CHAIN_DESC sd = {};
+                const HRESULT hr = ch->GetDesc(&sd);
+                logf("交换链 GetDesc hr=0x%08lX hwnd=%p windowed=%d w=%u h=%u fmt=%u count=%u effect=%u flags=0x%x",
+                     (unsigned long)hr, sd.OutputWindow ? (void*)sd.OutputWindow : nullptr, (int)sd.Windowed,
+                     sd.BufferDesc.Width, sd.BufferDesc.Height, (unsigned)sd.BufferDesc.Format, sd.BufferCount,
+                     (unsigned)sd.SwapEffect, sd.Flags);
+                IDXGISwapChain1* ch1 = nullptr;
+                if (SUCCEEDED(ch->QueryInterface(__uuidof(IDXGISwapChain1), (void**)&ch1)) && ch1)
+                {
+                    DXGI_SWAP_CHAIN_DESC1 sd1 = {};
+                    if (SUCCEEDED(ch1->GetDesc1(&sd1)))
+                        logf("交换链 Desc1 w=%u h=%u fmt=%u count=%u effect=%u usage=%u alpha=%u scaling=%u flags=0x%x",
+                             sd1.Width, sd1.Height, (unsigned)sd1.Format, sd1.BufferCount, (unsigned)sd1.SwapEffect,
+                             (unsigned)sd1.Usage, (unsigned)sd1.AlphaMode, (unsigned)sd1.Scaling, sd1.Flags);
+                    ch1->Release();
+                }
+            }
+        }
         logf("id2 明细: this+0x28=%p(%s+0x%lX) vt=%s+0x%lX; +0xe0=%p(%s+0x%lX) bvt=%s+0x%lX fn+0x68=%p(%s+0x%lX); this+0x108=%p(%s+0x%lX)",
              a, ma ? ma : "?", ra, mvt ? mvt : "?", rvt, b, mb ? mb : "?", rb,
              mbf ? mbf : "?", rbf, fn, mfn ? mfn : "?", rfn, c, mc ? mc : "?", rc);
