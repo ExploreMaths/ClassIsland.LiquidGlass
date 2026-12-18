@@ -14,6 +14,7 @@
 
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
 #include <cstdio>
@@ -3710,6 +3711,27 @@ static DWORD WINAPI boot(LPVOID)
                         CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
 
     g_firstHit = CreateEventA(nullptr, TRUE, FALSE, nullptr);
+    {
+        // 记录 dwm.exe 加载的模块，确认实际合成链路可能用到的图形组件（dcomp / d3d12 / d2d 等）。
+        HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
+        if (snap != INVALID_HANDLE_VALUE)
+        {
+            MODULEENTRY32A me = {};
+            me.dwSize = sizeof(me);
+            if (Module32FirstA(snap, &me))
+            {
+                int mc = 0;
+                do
+                {
+                    mc++;
+                    if (mc <= 160)
+                        logf("模块 #%d: %s base=%p size=0x%lX", mc, me.szModule, me.modBaseAddr, (unsigned long)me.modBaseSize);
+                } while (Module32NextA(snap, &me));
+                logf("模块总数=%d", mc);
+            }
+            CloseHandle(snap);
+        }
+    }
     g_d3d11 = GetModuleHandleA("d3d11.dll");
     HMODULE dwmcore = GetModuleHandleA("dwmcore.dll");
     unsigned long rva = 0;
