@@ -215,13 +215,22 @@ void DwmCtxThunk57(void);
 static void logf(const char* fmt, ...)
 {
     if (g_log == INVALID_HANDLE_VALUE) return;
-    char buf[1024];
+    char body[1024];
     va_list ap;
     va_start(ap, fmt);
-    int len = vsnprintf(buf, sizeof(buf) - 2, fmt, ap);
+    int blen = vsnprintf(body, sizeof(body) - 2, fmt, ap);
     va_end(ap);
-    if (len < 0) return;
-    if (len > (int)sizeof(buf) - 2) len = (int)sizeof(buf) - 2;
+    if (blen < 0) return;
+    if (blen > (int)sizeof(body) - 2) blen = (int)sizeof(body) - 2;
+    // 每行带毫秒时间戳：排查「换壁纸后某条链路何时停摆」时必须能和 E2E 的脚本时间线对齐。
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    char buf[1100];
+    int len = snprintf(buf, sizeof(buf) - 2, "%02u:%02u:%02u.%03u ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    if (len < 0) len = 0;
+    if ((size_t)len + (size_t)blen > sizeof(buf) - 2) blen = (int)(sizeof(buf) - 2 - (size_t)len);
+    memcpy(buf + len, body, (size_t)blen);
+    len += blen;
     buf[len++] = '\r';
     buf[len++] = '\n';
     DWORD written = 0;
@@ -2259,10 +2268,14 @@ static void glass_follow_bound_target()
     {
         ID3D11RenderTargetView* rtv = nullptr;
         g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
-        if (!rtv) return;
-        glass_switch_target(rtv);
         static volatile LONG q = 0;
         const LONG qn = InterlockedIncrement(&q);
+        if (!rtv)
+        {
+            if (qn % 200 == 0) logf("PostRender 时上下文没有绑定任何渲染目标（第 %ld 次）", (long)qn);
+            return;
+        }
+        glass_switch_target(rtv);
         if (qn % 200 == 0)
         {
             ID3D11Resource* res = nullptr;
@@ -3924,6 +3937,15 @@ extern "C" void DwmDiscTick(void* self, int id)
                     ID3D11Texture2D* bb = nullptr;
                     if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
                     {
+                        static volatile LONG chProbe = 0;
+                        const LONG cp = InterlockedIncrement(&chProbe);
+                        if (cp % 200 == 0)
+                        {
+                            D3D11_TEXTURE2D_DESC bd = {};
+                            bb->GetDesc(&bd);
+                            logf("呈现 %ld 链缓冲0=%p %ux%u 同自持=%d（自持 %p）", (long)cp, bb, bd.Width, bd.Height,
+                                 bb == g_rtTex ? 1 : 0, g_rtTex);
+                        }
                         if (bb != g_rtTex)
                         {
                             ID3D11RenderTargetView* rtv = nullptr;
