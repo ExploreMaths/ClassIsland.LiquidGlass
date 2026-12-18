@@ -106,6 +106,8 @@ void* g_discTramp5 = nullptr;
 void* g_discTramp6 = nullptr;
 void* g_discTramp7 = nullptr;
 void* g_discTramp8 = nullptr;
+void* g_d2dTramp = nullptr;
+void DwmD2dHk(void);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
@@ -4021,6 +4023,16 @@ static UINT glass_restore_bands_to_rt()
     return n;
 }
 
+extern "C" void DwmD2dTick(void)
+{
+    static volatile LONG c = 0;
+    const LONG n = InterlockedIncrement(&c);
+    glass_trace_push(111);
+    if (n <= 12 || (n % 720) == 0)
+        logf("d2d1 虚方法 #%ld tid=%lu inPayload=%ld", (long)n, (unsigned long)GetCurrentThreadId(),
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+}
+
 /// CLegacySwapChain::Present(id2) 返回后的入口：原函数体会把渲染目标重绘回干净帧再提交呈现，
 /// 因此只在入口画玻璃会被覆盖；这里在它返回之后把输出纹理里画好的玻璃条带写回渲染目标，
 /// 并同时拷进交换链的两张后备缓冲（bb0 就是自持渲染目标本身，bb1 是另一张），验证此时写入能否上屏。
@@ -5141,6 +5153,39 @@ static DWORD WINAPI boot(LPVOID)
                 logf("发现钩子 %s 创建失败 st=%d", specs[i].name, (int)ps);
             }
         }
+    }
+
+    // CLegacySwapChain::Present 内部调用的 d2d1 虚方法（d2d1+0x1F2710）打点。
+    // 上一轮（ef4dd8a）直接挂钩导致 DWM 启动即崩，怀疑该 RVA 并非函数入口；这里先用
+    // PE 异常目录里的 RUNTIME_FUNCTION 校验它确实是某个函数的首地址，并打印入口字节，确认无误才挂钩。
+    {
+        HMODULE d2d = GetModuleHandleW(L"d2d1.dll");
+        if (d2d)
+        {
+            const DWORD rva = 0x1F2710;
+            void* p = (void*)((unsigned char*)d2d + rva);
+            unsigned char code[16] = {};
+            __try { memcpy(code, p, 16); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)p, nullptr, nullptr);
+            const int isBegin = (rf && rf->BeginAddress == rva) ? 1 : 0;
+            if (rf && !isBegin)
+                logf("d2d1 钩子 校验失败：rva 不是函数入口（所在函数起始 RVA=0x%X）", (unsigned)rf->BeginAddress);
+            logf("d2d1 钩子 校验 rva=0x%X isBegin=%d 首字节=%02X %02X %02X %02X %02X %02X %02X %02X", (unsigned)rva, isBegin,
+                 code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
+            if (isBegin)
+            {
+                MH_STATUS s = MH_CreateHook(p, (LPVOID)&DwmD2dHk, &g_d2dTramp);
+                if (s == MH_OK)
+                {
+                    s = MH_EnableHook(p);
+                    logf("d2d1 钩子 target=%p tramp=%p 启用=%d", p, g_d2dTramp, (int)s);
+                }
+                else
+                    logf("d2d1 钩子 创建失败 st=%d", (int)s);
+            }
+        }
+        else
+            logf("d2d1 钩子 找不到 d2d1.dll");
     }
 
     HANDLE w = CreateThread(nullptr, 0, worker, nullptr, 0, nullptr);
