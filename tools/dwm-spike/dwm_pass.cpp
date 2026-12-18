@@ -3942,6 +3942,28 @@ extern "C" void DwmDiscTick(void* self, int id)
     const LONG n = InterlockedIncrement(&hits[id]);
     // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
     if (n <= 4000000) InterlockedIncrement(&g_hookHits[id]);
+    // 诊断·重绘定位：上一帧玻璃画完后在探测点留下的像素，如果在某次钩子命中时已经变了，
+    // 说明渲染目标是在这次钩子之前（或在它的函数体内）被合成器重写成干净画面的。
+    // 每个绘制周期只探测一次：发现变化后清掉 probeValid，等下一次绘制重新记录。
+    if (g_pipe.probeValid && g_rtTex && g_pipe.cleanValid)
+    {
+        unsigned char nowPx[4] = {};
+        if (read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx))
+        {
+            if (nowPx[0] != g_pipe.probePx[0] || nowPx[1] != g_pipe.probePx[1] ||
+                nowPx[2] != g_pipe.probePx[2] || nowPx[3] != g_pipe.probePx[3])
+            {
+                static volatile LONG ovrHits[64] = {};
+                const int oi = (id >= 0 && id < 64) ? id : 63;
+                const LONG on = InterlockedIncrement(&ovrHits[oi]);
+                if (on <= 6)
+                    logf("重绘定位：画完后首次发现探测像素已变的钩子 id=%d self=%p（%02X%02X%02X -> %02X%02X%02X，该 id 第 %ld 次）",
+                         id, self, g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2],
+                         nowPx[0], nowPx[1], nowPx[2], (long)on);
+                g_pipe.probeValid = false;
+            }
+        }
+    }
     if (id < 9 && (n <= 3 || n == 9 || n == 100 || n == 1000))
         logf("钩子 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
     // 候选呈现链的内部对象不做内存扫描（避免误调方法导致 DWM 停帧或崩溃）；
