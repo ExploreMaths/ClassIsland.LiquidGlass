@@ -192,8 +192,8 @@ internal sealed class BackdropWindow : IDisposable
     // window band：UIAccess 置顶插件把宿主抬进 ZBID_UIACCESS 等更高层级带，
     // 普通 TOPMOST 位压不过那些带（Win11 搜索、任务视图等都在更高带）。
     // 玻璃必须跟随宿主所在带，否则文本上去了、玻璃还留在下面。
-    [DllImport("user32.dll")] private static extern bool GetWindowBand(IntPtr hwnd, out uint band);
-    [DllImport("user32.dll")] private static extern bool SetWindowBand(IntPtr hwnd, IntPtr hwndInsertAfter, uint band);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowBand(IntPtr hwnd, out uint band);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowBand(IntPtr hwnd, IntPtr hwndInsertAfter, uint band);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -1081,11 +1081,13 @@ internal sealed class BackdropWindow : IDisposable
                     }
                 }
 
-                // 亮度采样每轮最多提交一笔：用当前桌面副本（无新帧时即上一帧私有副本），
-                // 上一笔在下一轮循环开头取回；桌面静止时也能凑齐中位数并发布结果。
-                if (_settingsAdaptive && !_lumPending && bands.Length > 0 && CompositeSource != null)
+                // 亮度采样：本轮在 Present 之前提交并当场取回，把文字换色指令先于玻璃帧上屏送出，
+                // 让文字与画面落在同一合成拍（Issue #5 第 3 条：此前先 Present 再等下一轮循环才取回，
+                // 文字换色天生比画面晚一拍，观感就是画面被拖到文字换色那一刻）。
+                // 取回超时则留给下一轮循环开头的 TryDrainLuminanceAndPublish，不影响本帧按时上屏。
+                if (_settingsAdaptive && bands.Length > 0 && CompositeSource != null)
                 {
-                    TrySubmitLuminance(rect, bands, p);
+                    SubmitLuminanceAndPublishNow(rect, bands, p);
                 }
 
                 // 未抓到帧就不提交：宁可让上一帧画面多留一拍，也不提交一张缺内容的帧。
@@ -1638,10 +1640,6 @@ internal sealed class BackdropWindow : IDisposable
     private static Rectangle OffsetRect(Rectangle r, int dx, int dy)
         => new(r.X + dx, r.Y + dy, r.Width, r.Height);
 
-    private readonly double[] _lumHistory = new double[3];
-    private int _lumHistoryIndex;
-    private int _lumHistoryFilled;
-
     // 采样失败的连续计数与上次记日志时刻：GPU 正忙等暂时性失败只跳过本次、保留上次亮度，
     // 不再关闭自适应（否则亮度停在最后值，天气图标/文字卡在白色），日志按秒节流避免刷屏。
     private int _lumFailStreak;
@@ -1740,15 +1738,15 @@ internal sealed class BackdropWindow : IDisposable
     /// 提交一次亮度采样：用当前桌面副本渲染 5×5 降采样并拷入暂存纹理。
     /// 同一时刻只允许一笔在途；上一笔未取回时跳过本轮，等帧循环开头取回后再提交。
     /// </summary>
-    private void TrySubmitLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
+    private bool TrySubmitLuminance(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
-        if (!_settingsAdaptive) return;
+        if (!_settingsAdaptive) return false;
         var source = CompositeSource;
-        if (source == null) return;
+        if (source == null) return false;
         if (_lumPending)
         {
             // 回读长时间未就绪时放弃这一次，避免流水线永久停住。
-            if (Environment.TickCount64 - _lumPendingSince < 250) return;
+            if (Environment.TickCount64 - _lumPendingSince < 250) return false;
             _lumPending = false;
         }
 
@@ -1801,11 +1799,72 @@ internal sealed class BackdropWindow : IDisposable
             _lumSurface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
             _lumPendingSince = Environment.TickCount64;
             SampleRegionOnce(sample, p, source);
+            return _lumPending;
         }
         catch (Exception ex)
         {
             // GPU 正忙等暂时性失败：跳过本次采样、保留上次亮度，下一拍再试。
             LogLuminanceFailure(ex);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 在 Present 之前提交一次亮度采样并短时轮询取回，取到即发布。
+    /// 样本只是一次 5×5 降采样，GPU 上不到 1 毫秒；若 3 毫秒内仍未算完则放弃轮询，
+    /// 由下一轮循环开头的 <see cref="TryDrainLuminanceAndPublish"/> 兜底取回，绝不阻塞画面提交。
+    /// </summary>
+    private void SubmitLuminanceAndPublishNow(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
+    {
+        if (_lumPending)
+        {
+            // 上一笔仍在途：先非阻塞试取一次，取不到且未超时就等下一轮循环开头统一处理。
+            if (Environment.TickCount64 - _lumPendingSince < 250)
+            {
+                double pendingRaw;
+                try
+                {
+                    pendingRaw = DrainLuminance();
+                }
+                catch (Exception ex)
+                {
+                    LogLuminanceFailure(ex);
+                    return;
+                }
+
+                if (pendingRaw < 0) return;
+                PublishSample(pendingRaw);
+            }
+            else
+            {
+                _lumPending = false;
+            }
+        }
+
+        if (!TrySubmitLuminance(rect, bands, p)) return;
+
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            double raw;
+            try
+            {
+                raw = DrainLuminance();
+            }
+            catch (Exception ex)
+            {
+                LogLuminanceFailure(ex);
+                return;
+            }
+
+            if (raw >= 0)
+            {
+                PublishSample(raw);
+                return;
+            }
+
+            if (sw.Elapsed.TotalMilliseconds >= 3.0) return;
+            Thread.SpinWait(64);
         }
     }
 
@@ -1836,21 +1895,19 @@ internal sealed class BackdropWindow : IDisposable
         }
 
         if (raw < 0) return;
+        PublishSample(raw);
+    }
 
+    /// <summary>
+    /// 把一次 5×5 降采样的原始亮度换算为玻璃表面等效亮度并发布。
+    /// 不再做三点中位数：中位数要等满三个样本才对新值过半响应，等于再给文字换色加一拍延迟；
+    /// 背景噪点已由文字取色的双阈值迟滞（0.60/0.42）和材质侧的 0.3s 平滑吸收。
+    /// </summary>
+    private void PublishSample(double raw)
+    {
         // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
         // 判定必须使用叠加表面之后的等效亮度。
         var lum = raw * (1.0 - _lumSurface) + _lumSurface;
-
-        // 三点中位数：DD 帧偶发含自身计数或半帧，单点抖动不应改变文字颜色。
-        // 滤波口径原样保留；延迟靠逐帧流水采样与每轮循环立即取回压缩。
-        _lumHistory[_lumHistoryIndex] = lum;
-        _lumHistoryIndex = (_lumHistoryIndex + 1) % _lumHistory.Length;
-        if (_lumHistoryFilled < _lumHistory.Length) _lumHistoryFilled++;
-        if (_lumHistoryFilled < _lumHistory.Length) return;
-        var a = _lumHistory[0];
-        var b = _lumHistory[1];
-        var c = _lumHistory[2];
-        lum = Math.Max(Math.Min(a, b), Math.Min(Math.Max(a, b), c));
         PublishLuminance(lum);
     }
 
@@ -2068,6 +2125,7 @@ internal sealed class BackdropWindow : IDisposable
         _zWatchdog = new Thread(() =>
         {
             var due = -20000L; // 100ns 为单位，负数表示相对时间，即 2ms
+            var tick = 0;
             while (!_stop)
             {
                 SetWaitableTimer(timer, ref due, 0, IntPtr.Zero, IntPtr.Zero, false);
@@ -2075,6 +2133,14 @@ internal sealed class BackdropWindow : IDisposable
                 if (_stop) break;
                 try
                 {
+                    // 每 32 拍（约 64ms）顺带同步一次置顶位与 window band：
+                    // 抬入 UIAccess 高带是在新建提示窗口等系统动作之后才生效的，
+                    // 帧循环停摆或事件钩子漏报时也必须尽快跟上宿主层级。
+                    if ((++tick & 31) == 0)
+                    {
+                        SyncTopmost();
+                    }
+
                     ForceZOrder();
                 }
                 catch
@@ -2143,21 +2209,26 @@ internal sealed class BackdropWindow : IDisposable
 
     private void SyncTopmost()
     {
-        if (_below == IntPtr.Zero) return;
-        SyncWindowBand();
+        if (_below == IntPtr.Zero || _hwnd == IntPtr.Zero) return;
+        // 先同步 WS_EX_TOPMOST 位，再同步 window band：
+        // 抬入 UIAccess 等高带要求窗口已处于置顶状态，顺序颠倒会让第一次 band 同步静默失败。
         var belowTopmost = (GetWindowLong(_below, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
         var mineTopmost = (GetWindowLong(_hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-        if (belowTopmost == mineTopmost) return;
-        var ex = GetWindowLong(_hwnd, GWL_EXSTYLE);
-        SetWindowLong(_hwnd, GWL_EXSTYLE, belowTopmost ? ex | WS_EX_TOPMOST : ex & ~WS_EX_TOPMOST);
-        // 修改 TOPMOST 位会让窗口被重新插入到所在层级的最前面，瞬间压到岛屿文字之上。
-        // 立即按「宿主下方」重新定位，保证任何时刻玻璃都画在岛屿之下。
-        SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
-            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        if (_topmostLogged++ < 2)
+        if (belowTopmost != mineTopmost)
         {
-            Diagnostics.Log($"[CAP] 置顶同步 topmost={belowTopmost} 宿主={_below}");
+            var ex = GetWindowLong(_hwnd, GWL_EXSTYLE);
+            SetWindowLong(_hwnd, GWL_EXSTYLE, belowTopmost ? ex | WS_EX_TOPMOST : ex & ~WS_EX_TOPMOST);
+            // 修改 TOPMOST 位会让窗口被重新插入到所在层级的最前面，瞬间压到岛屿文字之上。
+            // 立即按「宿主下方」重新定位，保证任何时刻玻璃都画在岛屿之下。
+            SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            if (_topmostLogged++ < 2)
+            {
+                Diagnostics.Log($"[CAP] 置顶同步 topmost={belowTopmost} 宿主={_below}");
+            }
         }
+
+        SyncWindowBand();
     }
 
     private int _bandLogged;
@@ -2234,17 +2305,46 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>让玻璃与宿主处于同一 window band（含 UIAccess 置顶插件抬入的高层带）。</summary>
+    private bool _bandReadFailedLogged;
+    private int _bandFailLogged;
+    private long _lastBandFailLogAt;
+    private uint _bandInitLoggedHost = 0xFFFFFFFF;
+    private uint _bandInitLoggedMine = 0xFFFFFFFF;
+
+    /// <summary>
+    /// 让玻璃与宿主处于同一 window band（含 UIAccess 置顶插件抬入的高层带）。
+    /// 宿主被抬入高带而玻璃留在默认带时，表现为「文本压在搜索窗口上面，玻璃却被搜索窗口盖住」。
+    /// </summary>
     private void SyncWindowBand()
     {
+        if (_below == IntPtr.Zero || _hwnd == IntPtr.Zero) return;
+        if (!IsWindow(_below) || !IsWindow(_hwnd)) return;
         if (!GetWindowBand(_below, out var hostBand) || !GetWindowBand(_hwnd, out var myBand))
         {
+            if (!_bandReadFailedLogged)
+            {
+                _bandReadFailedLogged = true;
+                Diagnostics.Log($"[CAP] 读取 window band 失败 错误码={Marshal.GetLastWin32Error()}");
+            }
+
             return;
         }
+
+        if (_bandInitLoggedHost == 0xFFFFFFFF)
+        {
+            _bandInitLoggedHost = hostBand;
+            _bandInitLoggedMine = myBand;
+            Diagnostics.Log($"[CAP] window band 初始 宿主={hostBand} 玻璃={myBand}");
+        }
+
         if (hostBand == myBand) return;
         // 同进程同权限：UIAccess 置顶插件能把宿主抬进高带，本插件就能把玻璃抬进同一带。
-        // hwndInsertAfter 传宿主，玻璃随之插到宿主下方，保持「文本在前、玻璃在后」。
-        if (SetWindowBand(_hwnd, _below, hostBand))
+        // 依次尝试三种插入基准：宿主句柄（玻璃插到宿主正下方）、HWND_TOPMOST、HWND_TOP。
+        // 抬入 UIAccess 高带时仅传宿主句柄会静默失败，必须退到 HWND_TOPMOST 让系统按置顶窗口处理。
+        var ok = SetWindowBand(_hwnd, _below, hostBand)
+                 || SetWindowBand(_hwnd, new IntPtr(-1), hostBand)
+                 || SetWindowBand(_hwnd, IntPtr.Zero, hostBand);
+        if (ok)
         {
             SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
@@ -2252,6 +2352,15 @@ internal sealed class BackdropWindow : IDisposable
             {
                 Diagnostics.Log($"[CAP] band 同步 {myBand}→{hostBand}");
             }
+
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        if (now - _lastBandFailLogAt >= 2000 && _bandFailLogged++ < 10)
+        {
+            _lastBandFailLogAt = now;
+            Diagnostics.Log($"[CAP] band 同步失败 宿主={hostBand} 玻璃={myBand} 错误码={Marshal.GetLastWin32Error()}");
         }
     }
 
@@ -3045,8 +3154,6 @@ internal sealed class BackdropWindow : IDisposable
         _lumRtv?.Dispose(); _lumRtv = null;
         _lumStaging?.Dispose(); _lumStaging = null;
         _lumPending = false;
-        _lumHistoryFilled = 0;
-        _lumHistoryIndex = 0;
         _backBufferRtv?.Dispose(); _backBufferRtv = null;
         _frameLatencyHandle = IntPtr.Zero;
         _swapChain2?.Dispose(); _swapChain2 = null;

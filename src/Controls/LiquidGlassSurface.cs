@@ -1562,9 +1562,18 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
+                // 压在主题色遮罩上的文本（含行内 Run）一律取遮罩对比色，与遮罩内文字一致；
+                // 只有露在玻璃上的部分才按背景亮度自适应。判定必须先于 Run 处理：
+                // 旧实现先用自适应色刷 Run、再用对比色刷 TextBlock，而 Run 的本地前景优先于
+                // TextBlock，结果压在遮罩上的「本节<课间名>长…」等行内文字仍被刷成自适应色
+                // （浅色背景下为黑色，Issue #5 第 2.1 条）。
+                var onMask = TextOnAccentMask(tb, hasMask, maskRect);
+                var target = onMask ? AccentContrastColor() : adaptiveTarget;
+                var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
+
                 // 先处理行内 Run：带说明样式的标签（距上课还剩/秒/本节/长）前景独立于 TextBlock，
                 // 即使 TextBlock 本身已接近目标色被跳过，这些 Run 也要单独反色。
-                SyncInlineRuns(tb, adaptiveTarget, adaptiveLum);
+                SyncInlineRuns(tb, target, targetLum);
 
                 if (tb.Foreground is not ISolidColorBrush brush)
                 {
@@ -1589,22 +1598,6 @@ public sealed class LiquidGlassSurface : Control
                 // 容差不可放大：0.35 会将 CI 的次级文字（约 0.65 灰）判定为「已足够白」而不修改，
                 // 深色壁纸下该行将持续为深灰压深灰（实测「距离中考还有 554天」一行不可见）。
                 // 只要不是纯黑/纯白，就按档位压到端点，保证可读。
-                var onMask = false;
-                if (hasMask)
-                {
-                    var tm = tb.TransformToVisual(this);
-                    if (tm != null)
-                    {
-                        var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
-                        // 采用相交判定而非中心点：遮罩下沿的半透明斜切扫过第二行时，
-                        // 只要有面积压在蓝色上，该行也需切为对比色，否则将出现黑字压蓝。
-                        onMask = r.Intersects(maskRect);
-                    }
-                }
-
-                var target = onMask ? AccentContrastColor() : adaptiveTarget;
-                var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
-
                 var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
 
                 // 捕获「闪白」：档位要求黑字而该文本为白色，说明其刚被宿主重建、
@@ -1779,6 +1772,28 @@ public sealed class LiquidGlassSurface : Control
         _patchedText.Add((new WeakReference<TextBlock>(tb), original));
     }
 
+    /// <summary>
+    /// 文本是否压在主题色遮罩上（取 TextBlock 的包围盒与遮罩矩形相交判定）。
+    /// 采用相交而非中心点：遮罩下沿的半透明斜切扫过第二行时，只要有面积压在主题色上，
+    /// 该行也需切为对比色，否则将出现黑字压蓝。
+    /// </summary>
+    private bool TextOnAccentMask(TextBlock tb, bool hasMask, Rect maskRect)
+    {
+        if (!hasMask)
+        {
+            return false;
+        }
+
+        var tm = tb.TransformToVisual(this);
+        if (tm == null)
+        {
+            return false;
+        }
+
+        var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
+        return r.Intersects(maskRect);
+    }
+
     /// <summary>将 TextBlock 内带独立前景的行内 Run（说明性标签）按档位反色；彩色 Run 保持不动。</summary>
     private void SyncInlineRuns(TextBlock tb, Color adaptiveTarget, double adaptiveLum)
     {
@@ -1868,6 +1883,21 @@ public sealed class LiquidGlassSurface : Control
 
     private DateTime _lastAdaptiveLog;
     private double _lastAdaptiveLevel = -1;
+
+    private DateTime _lastUiCallbackErrorLog;
+
+    /// <summary>UI 线程回调内的异常不得逃逸（会变成宿主未处理异常并被安全模式重启），限频记录。</summary>
+    private void LogUiCallbackError(string where, Exception ex)
+    {
+        var now = DateTime.UtcNow;
+        if ((now - _lastUiCallbackErrorLog).TotalSeconds < 5)
+        {
+            return;
+        }
+
+        _lastUiCallbackErrorLog = now;
+        Diagnostics.Log($"[ERR] {where} {ex.GetType().Name} {ex.Message}");
+    }
 
     /// <summary>前景色判定发生变化时记录一条，便于定位「背景很暗但文字未反白」。</summary>
     private void LogAdaptive(double level)
@@ -2019,17 +2049,38 @@ public sealed class LiquidGlassSurface : Control
                 _backdrop.Luminance += v =>
                 {
                     _luminanceTarget = (float)v;
-                    // 采样一到就立即在 UI 线程做一次反色判断，不再等下一个 33ms tick。
+                    // 采样一到就立即在 UI 线程做一次反色判断，不再等下一个 tick。
                     // dt=0 表示不推进材质/背景的指数平滑（_luminanceCurrent 原地不动），
-                    // 只用刚到的采样即时换文字色；中位数与阈值数值一律不动，仅把反色时机提前。
-                    Avalonia.Threading.Dispatcher.UIThread.Post(() => StepAdaptiveForeground(0));
+                    // 只用刚到的采样即时换文字色；阈值数值不动。
+                    // 投递到 UI 线程的回调必须自行兜住异常：UI 线程上逃逸的异常会终止宿主进程。
+                    Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                    {
+                        try
+                        {
+                            StepAdaptiveForeground(0);
+                        }
+                        catch (Exception ex)
+                        {
+                            LogUiCallbackError("Luminance", ex);
+                        }
+                    });
                 };
                 // 上屏回执到达后即将挂起的文字反色投递回 UI 线程，不再等待下一个 16ms tick。
                 _backdrop.Presented += v =>
                 {
                     if (_pendingGray >= 0 && _pendingAckVersion > 0 && v >= _pendingAckVersion)
                     {
-                        Avalonia.Threading.Dispatcher.UIThread.Post(ApplyPendingForegroundIfPresented);
+                        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                        {
+                            try
+                            {
+                                ApplyPendingForegroundIfPresented();
+                            }
+                            catch (Exception ex)
+                            {
+                                LogUiCallbackError("Presented", ex);
+                            }
+                        });
                     }
                 };
                 LastCompositionError = null;
