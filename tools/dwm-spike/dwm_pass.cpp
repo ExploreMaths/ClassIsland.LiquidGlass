@@ -4055,7 +4055,14 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
 /// 玻璃才会留在最终上屏的画面上（此前在 id2 入口、108 处的写入都被这串调用重写掉了）。
 extern "C" void DwmAfterCsSurfacePresentTick(void)
 {
+    static volatile LONG calls = 0;
+    const LONG callNo = InterlockedIncrement(&calls);
     glass_trace_push(109);
+    if (callNo <= 8)
+        logf("dcomp 表面呈现后置钩子 #%ld 进入 inLegacyPresent=%ld inPayload=%ld ready=%d ctx=%p rt=%p out=%p used=%u",
+             (long)callNo, (long)InterlockedCompareExchange(&g_inLegacyPresent, 0, 0),
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0), g_ready ? 1 : 0,
+             (void*)g_ctx, (void*)g_rtTex, (void*)g_pipe.out, (unsigned)g_pipe.lastUsed);
     if (InterlockedCompareExchange(&g_inLegacyPresent, 0, 0) == 0) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
@@ -4801,7 +4808,6 @@ static DWORD WINAPI worker(LPVOID)
     for (int i = 0; i < 120 && !g_stop; i++)
     {
         Sleep(2000);
-        if (i == 3) enumerate_swapchains_once();
         logf("载荷存活 已运行=%ldms PostRender调用=%ld 写入帧=%ld 就绪=%ld 有上下文=%d 有目标=%d 有条带=%d 呈现=%ld",
              (long)(GetTickCount() - g_t0), (long)InterlockedCompareExchange(&g_hits, 0, 0),
              (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0), (long)InterlockedCompareExchange(&g_ready, 0, 0),
