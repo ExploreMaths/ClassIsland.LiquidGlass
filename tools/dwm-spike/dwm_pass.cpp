@@ -138,6 +138,15 @@ void* g_discTramp42 = nullptr;
 void* g_discTramp43 = nullptr;
 void* g_discTramp44 = nullptr;
 void* g_discTramp45 = nullptr;
+void* g_discTramp46 = nullptr;
+void* g_discTramp47 = nullptr;
+void* g_discTramp48 = nullptr;
+void* g_discTramp49 = nullptr;
+void* g_discTramp50 = nullptr;
+void* g_discTramp51 = nullptr;
+void* g_discTramp52 = nullptr;
+void* g_discTramp53 = nullptr;
+void* g_discTramp54 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
@@ -182,6 +191,15 @@ void DwmDiscThunk42(void);
 void DwmDiscThunk43(void);
 void DwmDiscThunk44(void);
 void DwmDiscThunk45(void);
+void DwmDiscThunk46(void);
+void DwmDiscThunk47(void);
+void DwmDiscThunk48(void);
+void DwmDiscThunk49(void);
+void DwmDiscThunk50(void);
+void DwmDiscThunk51(void);
+void DwmDiscThunk52(void);
+void DwmDiscThunk53(void);
+void DwmDiscThunk54(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -4020,7 +4038,7 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
 extern "C" void DwmDiscTick(void* self, int id)
 {
     static volatile LONG hits[64] = {};
-    if (id < 1 || id > 45) return;
+    if (id < 1 || id > 54) return;
     glass_trace_push(id);
     const LONG n = InterlockedIncrement(&hits[id]);
     // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
@@ -4090,6 +4108,43 @@ extern "C" void DwmDiscTick(void* self, int id)
                         char vn[64];
                         lstrcpynA(vn, vm, 64);
                         logf("  字段+0x%zX = %p (对象 vtable=%s+0x%lX)", o, v, vn, vr);
+                    }
+                }
+            }
+        }
+        if (id >= 46 && n <= 2)
+        {
+            // 新候选呈现链（CCompSwapChain / CDDisplaySwapChain::ExecutePresent / CConversionSwapChain 等）：
+            // 首次命中时只读转储 this 前 0x200 字节里的指针字段，找可用的 D3D11 纹理/交换链对象。
+            char tag[48];
+            snprintf(tag, sizeof(tag), "扩展 id=%d #%ld", id, (long)n);
+            log_stack(tag, 24);
+            if (n == 1)
+            {
+                for (size_t o = 0; o + sizeof(void*) <= 0x200; o += sizeof(void*))
+                {
+                    void* v = nullptr;
+                    if (!safe_read_ptr((const char*)self + o, &v) || !v || (uintptr_t)v < 0x10000) continue;
+                    unsigned long rva = 0;
+                    const char* m = which_module(v, &rva);
+                    if (m)
+                    {
+                        char mn[64];
+                        lstrcpynA(mn, m, 64);
+                        logf("  字段+0x%zX = %p (%s+0x%lX)", o, v, mn, rva);
+                        continue;
+                    }
+                    void* vt = nullptr;
+                    if (safe_read_ptr(v, &vt) && vt)
+                    {
+                        unsigned long vr = 0;
+                        const char* vm = which_module(vt, &vr);
+                        if (vm)
+                        {
+                            char vn[64];
+                            lstrcpynA(vn, vm, 64);
+                            logf("  字段+0x%zX = %p (对象 vtable=%s+0x%lX)", o, v, vn, vr);
+                        }
                     }
                 }
             }
@@ -4875,6 +4930,15 @@ static DWORD WINAPI boot(LPVOID)
             { "dcomp!CPresentationManager::AddBuffer", (void*)&DwmDiscThunk43, &g_discTramp43 },
             { "dcomp!DirectComposition::CAtlasSurfacePool::CommitRendering", (void*)&DwmDiscThunk44, &g_discTramp44 },
             { "dcomp!DirectComposition::CSurfaceFactory::Present", (void*)&DwmDiscThunk45, &g_discTramp45 },
+            { "CCompSwapChain::Present", (void*)&DwmDiscThunk46, &g_discTramp46 },
+            { "CDDisplaySwapChain::ExecutePresent", (void*)&DwmDiscThunk47, &g_discTramp47 },
+            { "CConversionSwapChain::Present", (void*)&DwmDiscThunk48, &g_discTramp48 },
+            { "CDDisplaySwapChain::PresentMPO", (void*)&DwmDiscThunk49, &g_discTramp49 },
+            { "CConversionSwapChain::ConvertDesktopAndAppPlanes", (void*)&DwmDiscThunk50, &g_discTramp50 },
+            { "CDDisplaySwapChain::EnsureDisplayBuffers", (void*)&DwmDiscThunk51, &g_discTramp51 },
+            { "Present_DFlip", (void*)&DwmDiscThunk52, &g_discTramp52 },
+            { "Present_Legacy", (void*)&DwmDiscThunk53, &g_discTramp53 },
+            { "CConversionSwapChain::ConvertSingleResource", (void*)&DwmDiscThunk54, &g_discTramp54 },
         };
         HMODULE dcompMod = GetModuleHandleA("dcomp.dll");
         for (int i = 0; i < (int)(sizeof(specs) / sizeof(specs[0])); i++)

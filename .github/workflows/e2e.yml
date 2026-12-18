@@ -1093,6 +1093,9 @@ jobs:
           }
           # 诊断：扩展候选上屏路径（CDDisplay / Remoting / DDA / 帧边界），用于确认真正被每帧调用的函数。
           $extraWanted = @('CDDisplaySwapChain::Present', 'CDDisplayRenderTarget::Present', 'CDDisplayRenderTarget::RenderAndPresent', 'CDDisplaySwapChain::PostPresent', 'CRenderTargetManager::AdvanceFrame', 'CComposition::BeginCompositionFrame', 'CComposition::ConfirmCompositionFrame', 'CLegacyRemotingSwapChain::Present', 'CRemoteRenderTarget::RenderAndPresent', 'CDDASwapChain::Present', 'CDDARenderTarget::Present')
+
+          # 第二轮候选：dwmcore 里真正可能接触显示输出的函数（此前只挂在 $wanted 里没挂过钩子）。
+          $extraWanted += @('CCompSwapChain::Present', 'CDDisplaySwapChain::ExecutePresent', 'CConversionSwapChain::Present', 'CDDisplaySwapChain::PresentMPO', 'CConversionSwapChain::ConvertDesktopAndAppPlanes', 'CDDisplaySwapChain::EnsureDisplayBuffers', 'CConversionSwapChain::ConvertSingleResource', 'Present_DFlip', 'Present_Legacy')
           foreach ($name in $extraWanted) {
             $pattern = '^\s*' + [regex]::Escape($name) + '\s+RVA=0x([0-9A-Fa-f]+)'
             $hit = $report | Where-Object { $_ -match $pattern } | Select-Object -First 1
