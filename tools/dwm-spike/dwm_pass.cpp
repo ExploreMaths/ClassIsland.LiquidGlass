@@ -3436,16 +3436,9 @@ extern "C" void DwmDiscTick(void* self, int id)
                      slot, mf ? mf : "?", rf, r, g_rtTex, r == g_rtTex ? 1 : 0);
                 if (r)
                 {
-                    ID3D11Texture2D* t = nullptr;
-                    if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
                     {
-                        D3D11_TEXTURE2D_DESC d = {};
-                        t->GetDesc(&d);
-                        logf("  返回对象是 ID3D11Texture2D %ux%u fmt=%u", d.Width, d.Height, (unsigned)d.Format);
-                        t->Release();
-                    }
-                    else
-                    {
+                        // 该对象不是标准 COM 接口，不能 QueryInterface；只做只读内存扫描。
+                        {
                         unsigned long rr = 0;
                         void* rvt = nullptr;
                         const char* mr = which_module(r, &rr);
@@ -3454,10 +3447,6 @@ extern "C" void DwmDiscTick(void* self, int id)
                         unsigned long vtr = 0;
                         const char* mvr = rvt ? which_module(rvt, &vtr) : nullptr;
                         logf("  返回对象虚表=%s+0x%lX", mvr ? mvr : "?", vtr);
-                        void* o2 = nullptr;
-                        if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(IDXGISurface), &o2)) && o2) { logf("  返回对象支持 IDXGISurface"); ((IUnknown*)o2)->Release(); }
-                        if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(IDXGISwapChain), &o2)) && o2) { logf("  返回对象支持 IDXGISwapChain"); ((IUnknown*)o2)->Release(); }
-                        if (SUCCEEDED(((IUnknown*)r)->QueryInterface(__uuidof(ID3D11Texture2D), &o2)) && o2) { logf("  返回对象支持 ID3D11Texture2D"); ((IUnknown*)o2)->Release(); }
                         // 浅扫对象内部是否藏着 ID3D11Texture2D 或 IDXGISurface
                         for (size_t o = 0; o < 0x120; o += 8)
                         {
@@ -3476,6 +3465,7 @@ extern "C" void DwmDiscTick(void* self, int id)
                 }
             }
         }
+    }
     }
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
     if ((id == 5 || id == 6) && n > 2 && g_ctx && g_rtTex && g_band &&
