@@ -41,8 +41,6 @@ static volatile DWORD g_t0 = 0;
 static volatile LONG g_framesDrawn = 0;
 // 载荷自己在合成线程上绑定离屏渲染目标时置 1，避免把自绘目标误当成桌面合成目标。
 static volatile LONG g_inPayload = 0;
-/// 诊断用：本轮呈现要不要在拷贝后再回读一次交换链缓冲。
-static volatile LONG g_rbWant = 0;
 static volatile LONG g_targetSwitches = 0;
 static volatile LONG g_targetRejects = 0;
 // 待切换的 DWM 桌面渲染目标：在挂钩回调里只登记并加引用，等下一次合成线程进入 PostRender 时再切换，避免在 DWM 绑定目标的调用中途释放资源。
@@ -3774,53 +3772,6 @@ static void probe_backbuffer(void* self)
     }
 }
 
-/// 诊断：换壁纸后玻璃不上屏时，直接看「我们写进交换链后备缓冲的像素」还在不在。
-/// 以一秒最多一次的频率回读链缓冲 0 与自持目标的同一批取样点：
-/// 玻璃带中心点（玻璃应该画在这里）与同一高度的壁纸区（不该有玻璃）。
-static void probe_present_readback(void* self, const char* tag)
-{
-    if (!g_ctx || !g_rtTex || g_pipe.lastUsed == 0) return;
-    __try
-    {
-        void* chp = nullptr;
-        if (!safe_read_ptr((const char*)self + 0x108, &chp) || !chp) return;
-        IDXGISwapChain* sc = (IDXGISwapChain*)chp;
-        UINT bc = 0;
-        DXGI_SWAP_CHAIN_DESC scd = {};
-        if (SUCCEEDED(sc->GetDesc(&scd))) bc = scd.BufferCount;
-        // 交换链自己的呈现计数：它一直不涨就说明这条链根本没在上屏，我们的拷贝自然看不到。
-        UINT presentCount = 0;
-        sc->GetLastPresentCount(&presentCount);
-        ID3D11Texture2D* bb = nullptr;
-        if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return;
-        D3D11_TEXTURE2D_DESC bd = {};
-        bb->GetDesc(&bd);
-        LONG x0 = LONG_MAX, x1 = LONG_MIN;
-        for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
-        {
-            if (g_pipe.lastX[i] < x0) x0 = g_pipe.lastX[i];
-            if (g_pipe.lastX[i] + g_pipe.lastW[i] > x1) x1 = g_pipe.lastX[i] + g_pipe.lastW[i];
-        }
-        const UINT gx = (UINT)((x0 + x1) / 2);
-        const UINT gy = 60;
-        const UINT wx = 24;
-        unsigned char c1[4] = {}, c2[4] = {}, t1[4] = {}, t2[4] = {};
-        const bool ok1 = read_pixel_at(bb, gx, gy, c1);
-        const bool ok2 = read_pixel_at(bb, wx, gy, c2);
-        const bool ok3 = read_pixel_at(g_rtTex, gx, gy, t1);
-        const bool ok4 = read_pixel_at(g_rtTex, wx, gy, t2);
-        logf("呈现回读[%s] 链=%p %ux%u 缓冲=%u 换面=%u 链呈现数=%u；链 玻璃点(%u,%u)=%d:%02X%02X%02X 壁纸点(%u)=%d:%02X%02X%02X；自持 玻璃点=%d:%02X%02X%02X 壁纸点=%d:%02X%02X%02X",
-             tag, bb, bd.Width, bd.Height, bc, (unsigned)scd.SwapEffect, presentCount,
-             gx, gy, ok1 ? 1 : 0, c1[0], c1[1], c1[2], wx, ok2 ? 1 : 0, c2[0], c2[1], c2[2],
-             ok3 ? 1 : 0, t1[0], t1[1], t1[2], ok4 ? 1 : 0, t2[0], t2[1], t2[2]);
-        bb->Release();
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        logf("呈现回读发生异常[%s]", tag);
-    }
-}
-
 extern "C" void DwmDiscTick(void* self, int id)
 {
     static volatile LONG hits[64] = {};
@@ -4036,21 +3987,6 @@ extern "C" void DwmDiscTick(void* self, int id)
                 logf("跟随交换链后备缓冲发生异常");
             }
         }
-        // 诊断：每秒最多一次，回读「本帧拷贝之前」交换链缓冲里的内容——若上一帧的拷贝生效，
-        // 这里应该还留着一帧前的玻璃；若显示的是合成结果，则说明呈现时缓冲会被 DWM 自己重写。
-        if (onCtx && g_ctx && g_rtTex)
-        {
-            static DWORD rbMs = 0;
-            static volatile LONG rbN = 0;
-            const DWORD nowMs = GetTickCount();
-            if (rbN < 30 && nowMs - rbMs >= 1000)
-            {
-                rbMs = nowMs;
-                InterlockedIncrement(&rbN);
-                InterlockedExchange(&g_rbWant, 1);
-                probe_present_readback(self, "拷贝前");
-            }
-        }
         if (onCtx && g_ready && g_ctx && g_rtTex && g_band && !g_inPayload)
         {
             STAGE("present-draw");
@@ -4101,12 +4037,6 @@ extern "C" void DwmDiscTick(void* self, int id)
                             }
                         }
                         g_ctx->Flush();
-                        // 诊断：同一秒内回读「拷贝之后」的缓冲内容，确认这次拷贝到底有没有落进后备缓冲。
-                        if (InterlockedCompareExchange(&g_rbWant, 0, 0) != 0)
-                        {
-                            InterlockedExchange(&g_rbWant, 0);
-                            probe_present_readback(self, "拷贝后");
-                        }
                         const LONG cl = InterlockedIncrement(&copyLogs);
                         if (cl <= 8)
                             logf("Present 入口已把玻璃区 (%ld,%ld)-(%ld,%ld) 从自持目标拷入两张交换链缓冲 #%ld", x0, y0, x1, y1, (long)cl);
