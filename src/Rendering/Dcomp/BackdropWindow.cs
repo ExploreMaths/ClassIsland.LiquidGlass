@@ -749,6 +749,12 @@ internal sealed class BackdropWindow : IDisposable
                                     $"GDI={gdi} USER={user} 交换链={_swapWidth}×{_swapHeight} " +
                                     $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} SRV新建={_srvCreated} " +
                                     $"帧={_frameCount} 迭代={_iterations} 抓帧={_acquires}");
+                    if (user >= 3000 || gdi >= 3000 || handles >= 3000)
+                    {
+                        // 句柄/GDI/USER 任一异常走高都单独留一条警示：
+                        // 进程 USER 对象上限为 10000，占满后宿主再也建不出窗口和托盘图标。
+                        Diagnostics.Log($"[MEM] 警告 资源异常 句柄={handles} GDI={gdi} USER={user} 私有={priv}MB");
+                    }
                 }
                 catch { }
             }
