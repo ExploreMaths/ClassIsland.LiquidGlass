@@ -3888,17 +3888,25 @@ static DWORD WINAPI boot(LPVOID)
             { "CLegacyRenderTarget::RenderAndPresent", (void*)&DwmPresentThunk, &g_presentTrampoline },
             // 真正的屏幕上屏路径候选：DWM 的显示渲染目标 / 显示交换链（CLegacy* 只是旧路径）。
             { "CRenderTargetManager::RenderAndPresent", (void*)&DwmDiscThunk8, &g_discTramp8 },
-            { "CDDisplayRenderTarget::RenderAndPresent", (void*)&DwmDiscThunk9, &g_discTramp9 },
-            { "CDDisplaySwapChain::ExecutePresent", (void*)&DwmDiscThunk10, &g_discTramp10 },
-            { "CDDisplaySwapChain::PresentDFlip", (void*)&DwmDiscThunk11, &g_discTramp11 },
-            { "CDDisplaySwapChain::PrePresent", (void*)&DwmDiscThunk12, &g_discTramp12 },
-            { "CCompSwapChain::Present", (void*)&DwmDiscThunk13, &g_discTramp13 },
+            // dcomp.dll 里的呈现路径（名字带 dcomp! 前缀，装载地址取 dcomp.dll 基址）。
+            { "dcomp!DirectComposition::CDevice::PresentCompositionTextures", (void*)&DwmDiscThunk9, &g_discTramp9 },
+            { "dcomp!DirectComposition::CDeviceTextureManagerD3D11::Present", (void*)&DwmDiscThunk10, &g_discTramp10 },
+            { "dcomp!DirectComposition::CDeviceTextureManagerBase::Present", (void*)&DwmDiscThunk11, &g_discTramp11 },
+            { "dcomp!CPresentationManager::Present", (void*)&DwmDiscThunk12, &g_discTramp12 },
+            { "dcomp!Flip::CFlipConsumer::DispatchPresent", (void*)&DwmDiscThunk13, &g_discTramp13 },
         };
+        HMODULE dcompMod = GetModuleHandleA("dcomp.dll");
         for (int i = 0; i < 13; i++)
         {
             const unsigned long prva = read_rva_named(specs[i].name);
             if (!prva) { logf("配置里没有 %s", specs[i].name); continue; }
-            void* ptarget = (void*)((unsigned char*)dwmcore + prva);
+            HMODULE targetMod = dwmcore;
+            if (strncmp(specs[i].name, "dcomp!", 6) == 0)
+            {
+                targetMod = dcompMod;
+                if (!targetMod) { logf("找不到 dcomp.dll 模块，跳过 %s", specs[i].name); continue; }
+            }
+            void* ptarget = (void*)((unsigned char*)targetMod + prva);
             MH_STATUS ps = MH_CreateHook(ptarget, (LPVOID)specs[i].thunk, specs[i].tramp);
             if (ps == MH_OK)
             {

@@ -1091,15 +1091,25 @@ jobs:
             if (-not $hit) { throw ("符号报告里找不到 {0}" -f $name) }
             if ($hit -match $pattern) { $lines += ('{0}=0x{1}' -f $name, $Matches[1]) }
           }
+
+          # 诊断：dwmcore 的旧呈现链已证实不是真正上屏的那一路，再解析 dcomp.dll（DirectComposition
+          # 引擎，dwm.exe 已加载）的呈现相关符号，并追加 dcomp! 前缀条目供载荷挂接计数。
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\resolve-symbols.ps1 -Module 'C:\Windows\System32\dcomp.dll' -Masks '*Compos*,*Present*,*Render*,*SwapChain*,*Visual*,*Display*,*Output*,*Monitor*,*Surface*,*Frame*,*Root*,*Window*' -MaxPerMask 300 -OutFile 'out\dcomp-symbols.txt' -SymDir 'C:\dcomp-sym'
+          if ($LASTEXITCODE -ne 0) { Write-Host ("dcomp 符号解析失败，退出码 {0}" -f $LASTEXITCODE) }
+          else {
+            Write-Host ("dcomp 符号数量：{0}" -f (Get-Content out\dcomp-symbols.txt | Measure-Object -Line).Lines)
+            $dcompReport = Get-Content out\dcomp-symbols.txt -Encoding UTF8
+            $dcompWanted = @('DirectComposition::CDevice::PresentCompositionTextures', 'DirectComposition::CDeviceTextureManagerD3D11::Present', 'DirectComposition::CDeviceTextureManagerBase::Present', 'CPresentationManager::Present', 'Flip::CFlipConsumer::DispatchPresent')
+            foreach ($name in $dcompWanted) {
+              $pattern = '^\s*' + [regex]::Escape($name) + '\s+RVA=0x([0-9A-Fa-f]+)'
+              $hit = $dcompReport | Where-Object { $_ -match $pattern } | Select-Object -First 1
+              if ($hit -and $hit -match $pattern) { $lines += ('dcomp!{0}=0x{1}' -f $name, $Matches[1]) }
+              else { Write-Host ("dcomp 符号报告里找不到 {0}" -f $name) }
+            }
+          }
           $cfg = 'C:\Windows\Temp\dwm-hook-probe.txt'
           Set-Content -LiteralPath $cfg -Value $lines -Encoding ascii
           Write-Host ("配置已写入 {0}：{1}" -f $cfg, ($lines -join ' '))
-
-          # 诊断：dwmcore 的旧呈现链已证实不是真正上屏的那一路，顺便解析 dcomp.dll（DirectComposition
-          # 引擎）的呈现/合成相关符号供人工查看，产物随 e2e-result 上传。
-          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\resolve-symbols.ps1 -Module 'C:\Windows\System32\dcomp.dll' -Masks '*Compos*,*Present*,*Render*,*SwapChain*,*Visual*,*Display*,*Output*,*Monitor*,*Surface*,*Frame*,*Root*,*Window*' -MaxPerMask 300 -OutFile 'out\dcomp-symbols.txt' -SymDir 'C:\dcomp-sym'
-          if ($LASTEXITCODE -ne 0) { Write-Host ("dcomp 符号解析失败，退出码 {0}" -f $LASTEXITCODE) }
-          else { Write-Host ("dcomp 符号数量：{0}" -f (Get-Content out\dcomp-symbols.txt | Measure-Object -Line).Lines) }
 
       # 合成器路径的冒烟：注入载荷 -> 宿主切到 DwmComposite -> 重启宿主 -> 校验载荷是被宿主参数驱动的。
       # 放在最后，因为载荷常驻 dwm 后会在帧上画玻璃，前面的截图类判据会被它污染。
