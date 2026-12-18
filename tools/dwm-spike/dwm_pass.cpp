@@ -94,6 +94,7 @@ extern "C" {
 void* g_trampoline = nullptr;
 void DwmPassThunk(void);
 void DwmAfterThunk8(void);
+void DwmAfterThunk2(void);
 void DwmAfterThunk29(void);
 void DwmAfterThunk45(void);
 void* g_presentTrampoline = nullptr;
@@ -4020,6 +4021,68 @@ static UINT glass_restore_bands_to_rt()
     return n;
 }
 
+/// CLegacySwapChain::Present(id2) 返回后的入口：原函数体会把渲染目标重绘回干净帧再提交呈现，
+/// 因此只在入口画玻璃会被覆盖；这里在它返回之后把输出纹理里画好的玻璃条带写回渲染目标，
+/// 并同时拷进交换链的两张后备缓冲（bb0 就是自持渲染目标本身，bb1 是另一张），验证此时写入能否上屏。
+extern "C" void DwmAfterLegacyPresentTick(void* self)
+{
+    static volatile LONG calls = 0;
+    const LONG c = InterlockedIncrement(&calls);
+    glass_trace_push(110);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    InterlockedExchange(&g_inPayload, 1);
+    const UINT n = glass_restore_bands_to_rt();
+    LONG copied = 0;
+    void* ch = nullptr;
+    if (self && safe_read_ptr((const char*)self + 0x108, &ch) && ch)
+    {
+        __try
+        {
+            IDXGISwapChain* sc = (IDXGISwapChain*)ch;
+            for (UINT idx = 0; idx < 2; idx++)
+            {
+                ID3D11Texture2D* bb = nullptr;
+                if (SUCCEEDED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                {
+                    D3D11_TEXTURE2D_DESC bd = {};
+                    bb->GetDesc(&bd);
+                    for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
+                    {
+                        D3D11_BOX b = {};
+                        b.left = (UINT)g_pipe.lastX[i];
+                        b.top = (UINT)g_pipe.lastY[i];
+                        b.front = 0;
+                        b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+                        b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+                        b.back = 1;
+                        if (b.right > b.left && b.bottom > b.top && b.right <= bd.Width && b.bottom <= bd.Height)
+                        {
+                            g_ctx->CopySubresourceRegion(bb, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
+                            copied++;
+                        }
+                    }
+                    bb->Release();
+                }
+            }
+            if (copied > 0) g_ctx->Flush();
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            logf("legacy Present 返回后拷入交换链缓冲发生异常");
+        }
+    }
+    InterlockedExchange(&g_inPayload, 0);
+    if (n > 0 && g_pipe.probeValid == false) g_pipe.probeValid = true;
+    static volatile LONG logged = 0;
+    if (n > 0)
+    {
+        const LONG lc = InterlockedIncrement(&logged);
+        if (lc <= 8)
+            logf("legacy Present 返回后已把 %u 个玻璃条带写回渲染目标并拷入交换链缓冲 %ld 处 #%ld", n, (long)copied, (long)lc);
+    }
+}
+
 extern "C" void DwmAfterRenderAndPresentTick(void* self)
 {
     static volatile LONG afterCalls = 0;
@@ -4998,7 +5061,7 @@ static DWORD WINAPI boot(LPVOID)
     {
         struct DiscSpec { const char* name; void* thunk; void** tramp; };
         DiscSpec specs[] = {
-            { "CLegacySwapChain::Present", (void*)&DwmDiscThunk2, &g_discTramp2 },
+            { "CLegacySwapChain::Present", (void*)&DwmAfterThunk2, &g_discTramp2 },
             { "CLegacySwapChain::PresentDFlip", (void*)&DwmDiscThunk3, &g_discTramp3 },
             { "CD3DDevice::PresentMPO", (void*)&DwmDiscThunk4, &g_discTramp4 },
             { "CComposition::ProcessComposition", (void*)&DwmDiscThunk5, &g_discTramp5 },
