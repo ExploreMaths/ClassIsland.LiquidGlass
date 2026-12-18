@@ -39,8 +39,21 @@ internal static class LogUploader
         return client;
     }
 
+    /// <summary>记录一条打包诊断；日志系统自身异常不能影响上传。</summary>
+    private static void DiagnoseLog(string message)
+    {
+        try
+        {
+            Diagnostics.Log(message);
+        }
+        catch
+        {
+            // 忽略：诊断日志失败不影响打包。
+        }
+    }
+
     /// <summary>
-    /// 按日期范围打包：插件日志按文件名取日期，宿主日志按文件修改时间落日期。
+    /// 按日期范围打包：插件日志按文件名取日期，宿主日志按文件名里的启动日期落日期。
     /// 范围为空时放一条说明，避免给出空包。
     /// </summary>
     /// <param name="from">起始日期（含）。</param>
@@ -67,16 +80,29 @@ internal static class LogUploader
 
             if (includeHost)
             {
-                foreach (var (path, name) in HostLogs(from, to))
+                foreach (var (path, name, gz) in HostLogs(from, to))
                 {
                     try
                     {
-                        zip.CreateEntryFromFile(path, name, CompressionLevel.Optimal);
+                        // 归档日志（.log.gz）解压后以原 .log 名放入，拿到就能直接看。
+                        var entryName = "ClassIsland/" + (gz ? name[..^3] : name);
+                        if (gz)
+                        {
+                            using var input = File.OpenRead(path);
+                            using var gunzip = new GZipStream(input, CompressionMode.Decompress);
+                            var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
+                            using var output = entry.Open();
+                            gunzip.CopyTo(output);
+                        }
+                        else
+                        {
+                            zip.CreateEntryFromFile(path, entryName, CompressionLevel.Optimal);
+                        }
                         added++;
                     }
                     catch
                     {
-                        // 同上。
+                        // 正在写的文件偶发被占用、压缩包损坏等，跳过即可。
                     }
                 }
             }
@@ -87,6 +113,8 @@ internal static class LogUploader
                 using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
                 writer.Write($"所选范围（{from:yyyy-MM-dd} 至 {to:yyyy-MM-dd}）内没有找到日志。");
             }
+
+            DiagnoseLog($"[LOG] 打包 {from:yyyy-MM-dd}~{to:yyyy-MM-dd} 含宿主={includeHost} 条目={added} 宿主目录=[{string.Join(";", HostLogDirectories())}]");
         }
 
         return buffer.ToArray();
@@ -116,48 +144,182 @@ internal static class LogUploader
         }
     }
 
-    /// <summary>宿主日志：文件名带启动时刻，按修改时间落日期。</summary>
-    private static IEnumerable<(string Path, string Name)> HostLogs(DateOnly from, DateOnly to)
+    /// <summary>
+    /// 可能的宿主日志目录（去重）：宿主自己的常量优先，再退回约定路径。
+    /// 便携版（folder 打包）的日志在安装目录 data\Logs，不在 %LOCALAPPDATA%\ClassIsland 下；
+    /// 插件加载上下文取不到宿主常量真实值时，由后面的候选路径兜底。
+    /// </summary>
+    private static IEnumerable<string> HostLogDirectories()
     {
-        var dir = HostLogDirectory;
-        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir))
+        var candidates = new List<string>();
+        try
         {
-            yield break;
+            var path = ClassIsland.Core.CommonDirectories.AppLogFolderPath;
+            if (!string.IsNullOrWhiteSpace(path))
+            {
+                candidates.Add(path);
+            }
+        }
+        catch
+        {
+            // 宿主常量不可用时走下面的候选路径。
         }
 
-        foreach (var file in new DirectoryInfo(dir).GetFiles("*.log"))
+        try
         {
-            var day = DateOnly.FromDateTime(file.LastWriteTime);
-            if (day < from || day > to)
+            var root = ClassIsland.Core.CommonDirectories.AppRootFolderPath;
+            if (!string.IsNullOrWhiteSpace(root) && root != "./")
+            {
+                candidates.Add(Path.Combine(root, "Logs"));
+            }
+        }
+        catch
+        {
+            // 同上。
+        }
+
+        try
+        {
+            var proc = Path.GetDirectoryName(Environment.ProcessPath);
+            if (!string.IsNullOrEmpty(proc))
+            {
+                candidates.Add(Path.Combine(proc, "data", "Logs"));
+                candidates.Add(Path.Combine(proc, "Logs"));
+            }
+
+            if (!string.IsNullOrEmpty(AppContext.BaseDirectory))
+            {
+                candidates.Add(Path.Combine(AppContext.BaseDirectory, "data", "Logs"));
+                candidates.Add(Path.Combine(AppContext.BaseDirectory, "Logs"));
+            }
+        }
+        catch
+        {
+            // 同上。
+        }
+
+        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (!string.IsNullOrWhiteSpace(local))
+        {
+            candidates.Add(Path.Combine(local, "ClassIsland", "Logs"));
+            // 插件自身的诊断日志就落在 %LOCALAPPDATA%\ClassIsland，部分安装形态下宿主日志也在这里。
+            candidates.Add(Path.Combine(local, "ClassIsland"));
+        }
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in candidates)
+        {
+            string full;
+            try
+            {
+                full = Path.GetFullPath(candidate);
+            }
+            catch
             {
                 continue;
             }
 
-            // 放进子目录，避免与插件日志同名混淆。
-            yield return (file.FullName, "ClassIsland/" + file.Name);
+            if (seen.Add(full) && Directory.Exists(full))
+            {
+                yield return full;
+            }
         }
     }
 
-    /// <summary>宿主日志目录：优先用宿主自己的常量，取不到再按约定路径拼。</summary>
-    private static string? HostLogDirectory
+    /// <summary>从宿主日志文件名 log-yyyy-M-d-HH-mm-ss-n.log(.gz) 解析会话日期；解析失败退回修改时间。</summary>
+    private static DateOnly HostLogDay(string path)
     {
-        get
+        var name = Path.GetFileName(path);
+        if (name.EndsWith(".gz", StringComparison.OrdinalIgnoreCase))
         {
+            name = name[..^3];
+        }
+
+        if (name.StartsWith("log-", StringComparison.OrdinalIgnoreCase))
+        {
+            var body = name[4..];
+            var dot = body.LastIndexOf('.');
+            if (dot > 0)
+            {
+                body = body[..dot];
+            }
+
+            var parts = body.Split('-');
+            if (parts.Length >= 3 &&
+                int.TryParse(parts[0], out var y) &&
+                int.TryParse(parts[1], out var m) &&
+                int.TryParse(parts[2], out var d))
+            {
+                try
+                {
+                    return new DateOnly(y, m, d);
+                }
+                catch
+                {
+                    // 日期字段异常，退回修改时间。
+                }
+            }
+        }
+
+        try
+        {
+            return DateOnly.FromDateTime(File.GetLastWriteTime(path));
+        }
+        catch
+        {
+            return DateOnly.MinValue;
+        }
+    }
+
+    /// <summary>
+    /// 宿主日志：当前会话是 log-*.log；之前每次启动的日志会在下一次启动时被宿主压缩成 log-*.log.gz
+    /// （FileLoggerProvider.ProcessPreviousLogs），两种都要收——否则崩溃/重启那几次的日志永远传不上来。
+    /// 文件名带启动日期，按文件名落日期（gz 的修改时间是下一次启动时刻，不能拿来判日期）。
+    /// </summary>
+    private static IEnumerable<(string Path, string Name, bool Gz)> HostLogs(DateOnly from, DateOnly to)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in HostLogDirectories())
+        {
+            IEnumerable<string> files;
             try
             {
-                var path = ClassIsland.Core.CommonDirectories.AppLogFolderPath;
-                if (!string.IsNullOrWhiteSpace(path))
-                {
-                    return path;
-                }
+                files = Directory.GetFiles(dir);
             }
             catch
             {
-                // 宿主常量不可用时走下面的约定路径。
+                continue;
             }
 
-            var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            return Path.Combine(local, "ClassIsland", "Logs");
+            foreach (var path in files)
+            {
+                var name = Path.GetFileName(path);
+                var isGz = name.EndsWith(".log.gz", StringComparison.OrdinalIgnoreCase);
+                var isLog = name.EndsWith(".log", StringComparison.OrdinalIgnoreCase);
+                if (!isGz && !isLog)
+                {
+                    continue;
+                }
+
+                if (!name.StartsWith("log-", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                if (!seen.Add(path))
+                {
+                    continue;
+                }
+
+                var day = HostLogDay(path);
+                if (day < from || day > to)
+                {
+                    continue;
+                }
+
+                // 放进子目录，避免与插件日志同名混淆。
+                yield return (path, name, isGz);
+            }
         }
     }
 
