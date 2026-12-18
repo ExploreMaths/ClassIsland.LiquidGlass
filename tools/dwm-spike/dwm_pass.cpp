@@ -3680,6 +3680,42 @@ extern "C" void DwmDiscTick(void* self, int id)
         {
             probe_backbuffer(self);
         }
+        if (onCtx && n <= 6)
+        {
+            // 只读探测：Present 入口时当前绑定的渲染目标是谁，以及 PostRender 画进自持目标的玻璃
+            // 到呈现这一刻是否还在（与源拷贝 source.tex 的同点像素比对）。
+            STAGE("present-probe");
+            InterlockedExchange(&g_inPayload, 1);
+            ID3D11RenderTargetView* rtvNow = nullptr;
+            g_ctx->OMGetRenderTargets(1, &rtvNow, nullptr);
+            if (rtvNow)
+            {
+                ID3D11Resource* r = nullptr;
+                rtvNow->GetResource(&r);
+                ID3D11Texture2D* t = nullptr;
+                if (r && SUCCEEDED(r->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+                {
+                    D3D11_TEXTURE2D_DESC d = {};
+                    t->GetDesc(&d);
+                    logf("Present 入口绑定目标 %p %ux%u 是自持=%d", t, d.Width, d.Height, t == g_rtTex ? 1 : 0);
+                    t->Release();
+                }
+                if (r) r->Release();
+                rtvNow->Release();
+            }
+            const LONG swNow2 = InterlockedCompareExchange(&g_targetSwitches, 0, 0);
+            unsigned char p1[4] = {}, p2[4] = {}, q1[4] = {}, q2[4] = {};
+            const UINT x1 = (UINT)g_bandX + 706, y1 = (UINT)g_bandY + 30;
+            const UINT x2 = (UINT)g_bandX + 482, y2 = (UINT)g_bandY + 102;
+            const bool ok1 = g_rtTex && read_pixel_at(g_rtTex, x1, y1, p1);
+            const bool ok2 = g_rtTex && read_pixel_at(g_rtTex, x2, y2, p2);
+            const bool ok3 = g_pipe.source.tex && read_pixel_at(g_pipe.source.tex, x1, y1, q1);
+            const bool ok4 = g_pipe.source.tex && read_pixel_at(g_pipe.source.tex, x2, y2, q2);
+            logf("Present 入口采样 切换=%ld 自持[%d:%02X%02X%02X %d:%02X%02X%02X] 源[%d:%02X%02X%02X %d:%02X%02X%02X]",
+                 (long)swNow2, ok1 ? 1 : 0, p1[0], p1[1], p1[2], ok2 ? 1 : 0, p2[0], p2[1], p2[2],
+                 ok3 ? 1 : 0, q1[0], q1[1], q1[2], ok4 ? 1 : 0, q2[0], q2[1], q2[2]);
+            InterlockedExchange(&g_inPayload, 0);
+        }
         // 实验：若 CComposition::PostRender 的回调发生在呈现之后，在那里画的玻璃会被下一帧覆盖；
         // 改在 CLegacySwapChain::Present 入口、真正提交呈现之前再画一次，验证玻璃能否随之上一屏。
         if (onCtx && g_ready && g_ctx && g_rtTex && g_band && !g_inPayload)
