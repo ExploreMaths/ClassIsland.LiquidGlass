@@ -2822,6 +2822,8 @@ static bool glass_pipe_frame()
     return true;
 }
 /// 由跳板每次 PreRender 调用进入。必须保持轻量。
+extern "C" void* g_passSelf = nullptr;
+
 extern "C" void DwmPassTick(void* self)
 {
     const LONG n = InterlockedIncrement(&g_hits);

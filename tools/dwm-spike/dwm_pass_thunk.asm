@@ -25,7 +25,9 @@ EXTERN g_presentArg1:QWORD
 EXTERN g_presentArg2:QWORD
 
 .code
+EXTERN g_passSelf:QWORD
 DwmPassThunk PROC
+    ; 先保存 this，再正常进入原函数（与原逻辑一致，不改变入口状态）。
     push    r11
     push    r10
     push    r9
@@ -40,7 +42,40 @@ DwmPassThunk PROC
     movdqu  xmmword ptr [rsp+50h], xmm3
     movdqu  xmmword ptr [rsp+60h], xmm4
     movdqu  xmmword ptr [rsp+70h], xmm5
-    mov     rcx, qword ptr [rsp+0B8h]        ; 已压栈的原始 rcx（this）
+    mov     rax, qword ptr [rsp+0B8h]
+    mov     qword ptr [g_passSelf], rax
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    sub     rsp, 8
+    call    qword ptr [g_trampoline]       ; 原样执行 PostRender，返回后在其之后绘制
+    add     rsp, 8
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax                              ; 保留返回值
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    mov     rcx, qword ptr [g_passSelf]
     call    DwmPassTick
     movdqu  xmm0, xmmword ptr [rsp+20h]
     movdqu  xmm1, xmmword ptr [rsp+30h]
@@ -56,7 +91,7 @@ DwmPassThunk PROC
     pop     r9
     pop     r10
     pop     r11
-    jmp     qword ptr [g_trampoline]
+    ret
 DwmPassThunk ENDP
 
 ; 公共段：保存易失寄存器，rcx 保持为 this，edx 传槽位号，调用 C 侧记录后恢复现场。
