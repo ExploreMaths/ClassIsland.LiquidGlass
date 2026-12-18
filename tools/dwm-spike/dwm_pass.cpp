@@ -3409,6 +3409,18 @@ static bool safe_read_ptr(const void* p, void* out)
     return true;
 }
 
+static bool memcmp_safe(const void* p, void* out, size_t n)
+{
+    if (!p) return false;
+    MEMORY_BASIC_INFORMATION mbi;
+    if (VirtualQuery(p, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    const char* regionEnd = (const char*)mbi.BaseAddress + mbi.RegionSize;
+    if ((const char*)p + n > regionEnd) return false;
+    memcpy(out, p, n);
+    return true;
+}
+
 /// 通用入口探测：记录命中次数，并在对象/首参数内存中寻找 ID3D11Texture2D 指针。
 extern "C" void DwmDiscTick(void* self, int id)
 {
@@ -3419,55 +3431,47 @@ extern "C" void DwmDiscTick(void* self, int id)
     if (id == 6 && g_swCapture && !surfProbed)
     {
         surfProbed = true;
-        // PresentMPO 会以 sw+0x18 为 this 调用其虚表 +0xc0/+0xc8 取呈现表面；这里提前调用同样的方法，
-        // 看看它返回的表面到底是哪张纹理、是否就是自持目标。
-        void* obj = (char*)g_swCapture + 0x18;
-        void* vt = nullptr;
-        if (safe_read_ptr(obj, &vt) && vt)
+        // 纯只读探测：GetPhysicalBackBuffer/FrontBuffer 的 this 是 sw+0x18，直接从其内部的
+        // 物理缓冲数组（[this+0x160] 开始）读取元素指针并转储对象头部，不调用任何方法。
+        const char* sw18 = (const char*)g_swCapture + 0x18;
+        void* arrBegin = nullptr; void* arrEnd = nullptr;
+        unsigned int idxBack = 0, idxFront = 0, cnt = 0;
+        bool ok = true;
+        ok = ok && safe_read_ptr(sw18 + 0x160, &arrBegin);
+        ok = ok && safe_read_ptr(sw18 + 0x168, &arrEnd);
+        ok = ok && safe_read_ptr(sw18 + 0x1d8, &cnt);
+        ok = ok && safe_read_ptr(sw18 + 0x1dc, &idxBack);
+        if (ok)
+            idxFront = cnt ? (idxBack + cnt - 1) % cnt : 0;
+        logf("物理缓冲数组: begin=%p end=%p 数量=%u idxBack=%u idxFront=%u", arrBegin, arrEnd, cnt, idxBack, idxFront);
+        if (ok && arrBegin && arrEnd && (const char*)arrEnd > (const char*)arrBegin)
         {
-            for (int k = 0; k < 2; k++)
+            const size_t n = (size_t)((const char*)arrEnd - (const char*)arrBegin) / 8;
+            for (size_t i = 0; i < n && i < 8; i++)
             {
-                const size_t slot = k == 0 ? 0xc0 : 0xc8;
-                void* fn = nullptr;
-                if (!safe_read_ptr((const char*)vt + slot, &fn) || !fn) continue;
-                unsigned long rf = 0;
-                const char* mf = which_module(fn, &rf);
-                typedef void* (__fastcall *GetSurfFn)(void*);
-                void* r = ((GetSurfFn)fn)(obj);
-                logf("PresentMPO 前置探测 虚表+0x%zX fn=%s+0x%lX 返回=%p 自持目标=%p 相同=%d",
-                     slot, mf ? mf : "?", rf, r, g_rtTex, r == g_rtTex ? 1 : 0);
-                if (r)
+                void* el = nullptr;
+                if (!safe_read_ptr((const char*)arrBegin + i * 8, &el) || !el) { logf("  [%zu]=空", i); continue; }
+                unsigned long evr = 0;
+                void* evt = nullptr;
+                safe_read_ptr(el, &evt);
+                const char* em = evt ? which_module(evt, &evr) : nullptr;
+                logf("  [%zu]=%p 首字=%p(%s+0x%lX)", i, el, evt, em ? em : "?", evr);
+                unsigned long long q[16] = {};
+                if (memcmp_safe(el, q, sizeof(q)))
                 {
+                    for (int a = 0; a < 16; a += 4)
+                        logf("    +0x%02X: %016llX %016llX %016llX %016llX", a * 8, q[a], q[a+1], q[a+2], q[a+3]);
+                    for (int a = 0; a < 16; a++)
                     {
-                        // 该对象不是标准 COM 接口，不能 QueryInterface；只做只读内存扫描。
-                        {
-                        unsigned long rr = 0;
-                        void* rvt = nullptr;
-                        const char* mr = which_module(r, &rr);
-                        safe_read_ptr(r, &rvt);
-                        logf("  返回对象不是 ID3D11Texture2D：模块=%s+0x%lX 首字=%p", mr ? mr : "?", rr, rvt);
-                        unsigned long vtr = 0;
-                        const char* mvr = rvt ? which_module(rvt, &vtr) : nullptr;
-                        logf("  返回对象虚表=%s+0x%lX", mvr ? mvr : "?", vtr);
-                        // 浅扫对象内部是否藏着 ID3D11Texture2D 或 IDXGISurface
-                        for (size_t o = 0; o < 0x120; o += 8)
-                        {
-                            void* q = nullptr;
-                            if (!safe_read_ptr((const char*)r + o, &q) || !q) continue;
-                            void* qvt = nullptr;
-                            if (!safe_read_ptr(q, &qvt) || !qvt) continue;
-                            if (qvt == g_texVt)
-                            {
-                                D3D11_TEXTURE2D_DESC d = {};
-                                ((ID3D11Texture2D*)q)->GetDesc(&d);
-                                logf("  返回对象+0x%zX 是纹理 tex=%p %ux%u fmt=%u 与自持目标相同=%d", o, q, d.Width, d.Height, (unsigned)d.Format, q == g_rtTex ? 1 : 0);
-                            }
-                        }
+                        void* v = (void*)q[a];
+                        void* vvt = nullptr;
+                        unsigned long vvr = 0;
+                        const char* vm = (v && safe_read_ptr(v, &vvt)) ? which_module(vvt, &vvr) : nullptr;
+                        if (vm) logf("    +0x%02X -> 指向 %s+0x%lX", a * 8, vm, vvr);
                     }
                 }
             }
         }
-    }
     }
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
     if ((id == 5 || id == 6) && n > 2 && g_ctx && g_rtTex && g_band &&
