@@ -2287,6 +2287,7 @@ static bool glass_pipe_frame()
         g_pipe.lastH[i] = bh[i];
     }
 
+    STAGE("pipe-src-copy");
     g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
 
     // 一次性导出「画玻璃之前」的整帧，用来判断偏白是采样源本身带的，还是着色器叠出来的。
@@ -2454,8 +2455,10 @@ static bool glass_pipe_frame()
         g_ctx->PSSetShader(g_pipe.psBlur, nullptr, 0);
         bindCommon();
     };
+    STAGE("pipe-blur");
     blurPass(&g_pipe.down, &g_pipe.mid, stepX, 0.f);
     blurPass(&g_pipe.mid, &g_pipe.bg, 0.f, stepY);
+    STAGE("pipe-lum");
 
     // 背景亮度回传：与 DComp 路径 SampleLuminance 同法，取玻璃带并集中心 70% 区域，
     // 用 PSDown 压到 5×5 后读回求 Rec.709 亮度，写入参数文件头供宿主做文字反色与自适应材质。
@@ -2534,6 +2537,7 @@ static bool glass_pipe_frame()
         }
     }
 
+    STAGE("pipe-comp");
     // 第四趟：逐条带各自合成。并集画布会把两行之间的空隙也一并铺上玻璃，
     // 与插件 DComp 路径「一行一块」的行为不一致；这里把每个条带各自当作画布，
     // 模糊结果（bg）已整屏算好，可被所有条带复用，成本不随条带数增长。
@@ -2843,6 +2847,7 @@ extern "C" void* g_passSelf = nullptr;
 
 extern "C" void DwmPassTick(void* self)
 {
+    STAGE("tick-entry");
     const LONG n = InterlockedIncrement(&g_hits);
     if (n == 1)
     {
@@ -2875,6 +2880,7 @@ extern "C" void DwmPassTick(void* self)
     // 会把黑帧当成首帧导出去。首帧前先探测取证像素，仍为全零就跳过本帧，等合成完成后再计数。
     if (InterlockedCompareExchange(&g_framesDrawn, 0, 0) == 0 && g_rtTex)
     {
+        STAGE("zero-guard");
         unsigned char chk[4] = {};
         if (!read_band_pixel(g_rtTex, chk) || (chk[0] == 0 && chk[1] == 0 && chk[2] == 0 && chk[3] == 0))
         {
@@ -2891,6 +2897,7 @@ extern "C" void DwmPassTick(void* self)
     // 那是探针遗留的观感缺陷，产品化后不能留着。
     if (frame == 1)
     {
+        STAGE("frame1-band");
         // 必须在写色带之前备份，否则备份里也带上了色带，还原就成为空操作。
         // CopyResource 返回 void，不参与 HRESULT 判定；只要纹理齐备就算备份成立。
         bool bandBacked = false;
@@ -2909,11 +2916,13 @@ extern "C" void DwmPassTick(void* self)
         src.back = 1;
         g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_bandX, (UINT)g_bandY, 0, g_band, 0, &src);
         g_ctx->Flush();
+        STAGE("frame1-verify");
         verify_readback();
         logf("首帧写入完成");
 
         if (bandBacked)
         {
+            STAGE("frame1-restore");
             // 备份时整帧拷进了 source.tex，还原必须取同一屏幕区域（色带所在矩形），
             // 不能复用指向 g_band 的 640×96 源盒，否则会把画面左上角一块贴到色带位置留在画面上。
             D3D11_BOX restore = {};
@@ -2949,9 +2958,11 @@ extern "C" void DwmPassTick(void* self)
 
     // 玻璃管线不可用时退回近似的 CPU 实现，保证仍有画面可看。
     // 自绘期间会绑定离屏目标，屏蔽上下文钩子，防止被误判为桌面目标切换。
+    STAGE("pipe-begin");
     InterlockedExchange(&g_inPayload, 1);
     const bool drawn = glass_pipe_frame();
     InterlockedExchange(&g_inPayload, 0);
+    STAGE("pipe-done");
     static LONG lastLoggedSwitch = 0;
     const LONG swNow = InterlockedCompareExchange(&g_targetSwitches, 0, 0);
     if (swNow != lastLoggedSwitch && swNow <= 20)
@@ -2969,6 +2980,7 @@ extern "C" void DwmPassTick(void* self)
         {
             lastDiagMs = diagNow;
             diagCount++;
+            STAGE("diag-om");
             ID3D11RenderTargetView* br = nullptr;
             g_ctx->OMGetRenderTargets(1, &br, nullptr);
             void* btex = nullptr;
@@ -2988,8 +3000,10 @@ extern "C" void DwmPassTick(void* self)
                 }
                 br->Release();
             }
+            STAGE("diag-readnow");
             unsigned char nowPx[4] = {}, srcPx[4] = {};
             const bool gotNow = read_pixel_at(g_rtTex, (UINT)g_pipe.lastX[0] + (UINT)g_pipe.lastW[0] - 24, (UINT)g_pipe.lastY[0] + (UINT)g_pipe.lastH[0] / 2, nowPx);
+            STAGE("diag-readsrc");
             const bool gotSrc = g_pipe.source.tex ? read_pixel_at(g_pipe.source.tex, (UINT)g_pipe.lastX[0] + (UINT)g_pipe.lastW[0] - 24, (UINT)g_pipe.lastY[0] + (UINT)g_pipe.lastH[0] / 2, srcPx) : false;
             logf("玻璃管线：心跳 帧=%ld 自持目标=%p 当前绑定=%p 绘制=%d 目标像素=%02X%02X%02X 采样源=%02X%02X%02X get=%d%d",
                  frame, g_rtTex, btex, drawn ? 1 : 0,
@@ -2998,6 +3012,7 @@ extern "C" void DwmPassTick(void* self)
                  gotNow ? 1 : 0, gotSrc ? 1 : 0);
         }
     }
+    STAGE("tick-end");
     if (!drawn)
     {
         static bool cpuDone = false;
@@ -3038,6 +3053,41 @@ static const char* which_module(const void* p, unsigned long* rva)
     if ((const unsigned char*)p >= b && (const unsigned char*)p < b + nt->OptionalHeader.SizeOfImage)
         if (rva) *rva = (unsigned long)((const unsigned char*)p - b);
     return out;
+}
+
+// 崩溃定位：记录当前阶段，并在访问违例时把栈上的返回地址落到日志里。
+static volatile const char* g_stage = "boot";
+#define STAGE(x) (g_stage = (x))
+
+static LONG CALLBACK payload_veh(PEXCEPTION_POINTERS ep)
+{
+    if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
+    const DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != EXCEPTION_ACCESS_VIOLATION && code != EXCEPTION_ILLEGAL_INSTRUCTION &&
+        code != EXCEPTION_STACK_OVERFLOW && code != EXCEPTION_INT_DIVIDE_BY_ZERO)
+        return EXCEPTION_CONTINUE_SEARCH;
+    const CONTEXT* c = ep->ContextRecord;
+    unsigned long r = 0;
+    const char* m = which_module((const void*)c->Rip, &r);
+    logf("VEH 异常 code=%08lX rip=%p(%s+0x%lX) rsp=%p stage=%s", (unsigned long)code,
+         (void*)c->Rip, m ? m : "?", r, (void*)c->Rsp, (const char*)g_stage);
+    const uintptr_t* sp = (const uintptr_t*)c->Rsp;
+    int logged = 0;
+    for (int i = 0; i < 400 && logged < 40; i++)
+    {
+        const uintptr_t* slot = sp + i;
+        if (!readable(slot, sizeof(void*))) break;
+        const void* v = (const void*)(*slot);
+        unsigned long rv = 0;
+        const char* mm = which_module(v, &rv);
+        if (mm && (strstr(mm, "dwmcore") || strstr(mm, "dwm_pass") || strstr(mm, "d3d11") ||
+                   strstr(mm, "dcomp") || strstr(mm, "dxgi")))
+        {
+            logf("  stk[%d]=%s+0x%lX", i, mm, rv);
+            logged++;
+        }
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static void* g_swCapture = nullptr;
@@ -3842,6 +3892,7 @@ static DWORD WINAPI boot(LPVOID)
     logf("target=%p rva=0x%lX", target, rva);
 
     // MinHook 必须先初始化，之后挂接绘制实现函数才有意义。
+    AddVectoredExceptionHandler(1, payload_veh);
     MH_STATUS mhInit = MH_Initialize();
     if (mhInit != MH_OK && mhInit != MH_ERROR_ALREADY_INITIALIZED)
     {
