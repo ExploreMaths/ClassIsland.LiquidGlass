@@ -2870,6 +2870,19 @@ extern "C" void DwmPassTick(void* self)
 
     if (!g_band) return;
 
+    // 启动瞬间 dwm 的合成目标可能还是全零（桌面尚未画进这块目标）；此时采样没有意义，
+    // 会把黑帧当成首帧导出去。首帧前先探测取证像素，仍为全零就跳过本帧，等合成完成后再计数。
+    if (InterlockedCompareExchange(&g_framesDrawn, 0, 0) == 0 && g_rtTex)
+    {
+        unsigned char chk[4] = {};
+        if (!read_band_pixel(g_rtTex, chk) || (chk[0] == 0 && chk[1] == 0 && chk[2] == 0 && chk[3] == 0))
+        {
+            static int zeroWaits = 0;
+            if (zeroWaits++ < 8) logf("首帧采样区为全零，等待桌面画入合成目标（第 %d 次）", zeroWaits);
+            return;
+        }
+    }
+
     const LONG frame = InterlockedIncrement(&g_framesDrawn);
 
     // 首帧仍写入测试色带并回读，作为「确实改到了 dwm 的合成画面」的硬证据。
@@ -3552,7 +3565,7 @@ extern "C" void DwmDiscTick(void* self, int id)
         }
     }
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
-    if ((id == 5 || id == 6) && n > 2 && g_ctx && g_rtTex && g_band &&
+    if (0 && (id == 5 || id == 6) && n > 2 && g_ctx && g_rtTex && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
     {
         D3D11_BOX mb = {};
@@ -3631,7 +3644,7 @@ extern "C" void DwmDiscTick(void* self, int id)
     }
     // 验证：在 CLegacySwapChain::Present 入口直接往该交换链自己的两张后备缓冲各写一条品红色带，
     // 若能出现在真实屏幕截图里，说明「交换链缓冲才是上屏表面」，后续就应画到这里而不是自持中间目标。
-    if (id == 2 && n <= 60 && g_ctx && g_band &&
+    if (0 && id == 2 && n <= 60 && g_ctx && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
     {
         static volatile LONG scWriteLogs = 0;
