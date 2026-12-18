@@ -3716,17 +3716,21 @@ static DWORD WINAPI boot(LPVOID)
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, GetCurrentProcessId());
         if (snap != INVALID_HANDLE_VALUE)
         {
-            MODULEENTRY32A me = {};
+            MODULEENTRY32 me = {};
             me.dwSize = sizeof(me);
-            if (Module32FirstA(snap, &me))
+            if (Module32First(snap, &me))
             {
                 int mc = 0;
                 do
                 {
                     mc++;
                     if (mc <= 160)
-                        logf("模块 #%d: %s base=%p size=0x%lX", mc, me.szModule, me.modBaseAddr, (unsigned long)me.modBaseSize);
-                } while (Module32NextA(snap, &me));
+                    {
+                        char narrow[64] = {};
+                        WideCharToMultiByte(CP_ACP, 0, me.szModule, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
+                        logf("模块 #%d: %s base=%p size=0x%lX", mc, narrow, me.modBaseAddr, (unsigned long)me.modBaseSize);
+                    }
+                } while (Module32Next(snap, &me));
                 logf("模块总数=%d", mc);
             }
             CloseHandle(snap);
