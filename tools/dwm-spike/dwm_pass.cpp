@@ -447,6 +447,7 @@ static bool is_known_tex(const void* p)
 
 static bool prepare(ID3D11RenderTargetView* bound);
 static void glass_switch_target(ID3D11RenderTargetView* rtv);
+static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc);
 
 extern "C" void DwmCtxTick(void* self, int slot)
 {
@@ -2251,9 +2252,19 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
             {
                 if (rej[slot].tex != tex) { rej[slot].tex = tex; rej[slot].n = 0; }
                 const LONG rn = InterlockedIncrement(&rej[slot].n);
-                if (rn == 120)
-                    logf("候选持续绑定 %p %ux%u fmt=%u（已绑定 %ld 次，屏幕 %ux%u）", tex, desc.Width,
-                         desc.Height, (unsigned)desc.Format, (long)rn, screenW, screenH);
+                // 换壁纸瞬间 DWM 会临时绑一块比屏幕高 8 行的中间表面，它只出现一两次；
+                // 若同一张表面被逐帧反复绑定，说明它就是换壁纸之后合成器真正在用的目标，
+                // 此时必须跟过去，否则玻璃会继续画进已经不上屏的旧纹理。
+                if (rn == 8 && fmtOk && desc.SampleDesc.Count == 1)
+                {
+                    ID3D11Device* candDev = nullptr;
+                    tex->GetDevice(&candDev);
+                    const bool sameDev = candDev && candDev == g_dev;
+                    if (candDev) candDev->Release();
+                    logf("候选持续绑定 %p %ux%u fmt=%u（已绑定 %ld 次，屏幕 %ux%u）→ 按常驻合成目标跟随", tex,
+                         desc.Width, desc.Height, (unsigned)desc.Format, (long)rn, screenW, screenH);
+                    if (sameDev) glass_register_target(tex, desc);
+                }
             }
         }
         tex->Release();
@@ -2268,6 +2279,12 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
         return;
     }
     dev->Release();
+    glass_register_target(tex, desc);
+}
+
+/// 登记一次待应用的渲染目标切换，等合成线程在安全时刻换过去。
+static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc)
+{
     ID3D11Texture2D* oldPending = g_pendingTarget;
     g_pendingTarget = tex; // 持有 QueryInterface 增加的一份引用
     g_pendingDesc = desc;
