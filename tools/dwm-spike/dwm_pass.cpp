@@ -101,6 +101,18 @@ void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
 void* g_discTramp12 = nullptr;
 void* g_discTramp13 = nullptr;
+void* g_discTramp14 = nullptr;
+void* g_discTramp15 = nullptr;
+void* g_discTramp16 = nullptr;
+void* g_discTramp17 = nullptr;
+void* g_discTramp18 = nullptr;
+void* g_discTramp19 = nullptr;
+void* g_discTramp20 = nullptr;
+void* g_discTramp21 = nullptr;
+void* g_discTramp22 = nullptr;
+void* g_discTramp23 = nullptr;
+void* g_discTramp24 = nullptr;
+void* g_discTramp25 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
@@ -113,6 +125,18 @@ void DwmDiscThunk10(void);
 void DwmDiscThunk11(void);
 void DwmDiscThunk12(void);
 void DwmDiscThunk13(void);
+void DwmDiscThunk14(void);
+void DwmDiscThunk15(void);
+void DwmDiscThunk16(void);
+void DwmDiscThunk17(void);
+void DwmDiscThunk18(void);
+void DwmDiscThunk19(void);
+void DwmDiscThunk20(void);
+void DwmDiscThunk21(void);
+void DwmDiscThunk22(void);
+void DwmDiscThunk23(void);
+void DwmDiscThunk24(void);
+void DwmDiscThunk25(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -3549,16 +3573,41 @@ static void probe_backbuffer(void* self)
 
 extern "C" void DwmDiscTick(void* self, int id)
 {
-    static volatile LONG hits[16] = {};
-    if (id < 1 || id > 13) return;
+    static volatile LONG hits[32] = {};
+    if (id < 1 || id > 25) return;
     const LONG n = InterlockedIncrement(&hits[id]);
-    // dcomp.dll 的内部对象不做内存扫描（上次运行在首次命中后 DWM 停帧，疑似扫描误调方法）。
-    // 只记录命中次数与入口 this，足以确认哪些 dcomp 函数真的在 DWM 呈现时被调用。
+    // 候选呈现链的内部对象不做内存扫描（避免误调方法导致 DWM 停帧或崩溃）；
+    // 只记录命中次数与入口 this，足以确认哪些呈现相关函数真的在 DWM 出帧时被调用。
     if (id >= 9)
     {
         if (n <= 8)
-            logf("发现钩子 dcomp id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
+            logf("发现钩子 扩展 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
         return;
+    }
+    if (id == 8 && n <= 8)
+    {
+        // 只读转储 CRenderTargetManager 的目标列表向量（[this+0x50]..[this+0x58]），
+        // 看它每帧交给哪些渲染目标去 RenderAndPresent。
+        void* va = nullptr; void* vb = nullptr;
+        if (safe_read_ptr((const char*)self + 0x50, &va) && safe_read_ptr((const char*)self + 0x58, &vb))
+        {
+            logf("RTM 目标向量 begin=%p end=%p 字节差=%lld", va, vb, (long long)((const char*)vb - (const char*)va));
+            if (va && (const char*)vb > (const char*)va && (const char*)vb - (const char*)va <= 0x100)
+            {
+                const size_t cnt = (size_t)((const char*)vb - (const char*)va) / sizeof(void*);
+                for (size_t i = 0; i < cnt && i < 16; i++)
+                {
+                    void* t = nullptr; void* vt = nullptr; void* vt8 = nullptr;
+                    if (!safe_read_ptr((const char*)va + i * sizeof(void*), &t) || !t) break;
+                    const bool okv = safe_read_ptr(t, &vt);
+                    const bool ok8 = safe_read_ptr((const char*)t + 8, &vt8);
+                    logf("RTM 目标[%zu]=%p vtable=%p(+8)=%p", i, t, okv ? vt : nullptr, ok8 ? vt8 : nullptr);
+                }
+            }
+        }
+        void* m = nullptr;
+        if (safe_read_ptr((const char*)self + 0x2b0, &m))
+            logf("RTM [this+0x2b0]=%p", m);
     }
     if (id == 2)
     {
@@ -3979,9 +4028,21 @@ static DWORD WINAPI boot(LPVOID)
             { "dcomp!DirectComposition::CDeviceTextureManagerBase::Present", (void*)&DwmDiscThunk11, &g_discTramp11 },
             { "dcomp!CPresentationManager::Present", (void*)&DwmDiscThunk12, &g_discTramp12 },
             { "dcomp!Flip::CFlipConsumer::DispatchPresent", (void*)&DwmDiscThunk13, &g_discTramp13 },
+            { "CDDisplaySwapChain::Present", (void*)&DwmDiscThunk14, &g_discTramp14 },
+            { "CDDisplayRenderTarget::Present", (void*)&DwmDiscThunk15, &g_discTramp15 },
+            { "CDDisplayRenderTarget::RenderAndPresent", (void*)&DwmDiscThunk16, &g_discTramp16 },
+            { "CDDisplaySwapChain::PrePresent", (void*)&DwmDiscThunk17, &g_discTramp17 },
+            { "CDDisplaySwapChain::PostPresent", (void*)&DwmDiscThunk18, &g_discTramp18 },
+            { "CRenderTargetManager::AdvanceFrame", (void*)&DwmDiscThunk19, &g_discTramp19 },
+            { "CComposition::BeginCompositionFrame", (void*)&DwmDiscThunk20, &g_discTramp20 },
+            { "CComposition::ConfirmCompositionFrame", (void*)&DwmDiscThunk21, &g_discTramp21 },
+            { "CLegacyRemotingSwapChain::Present", (void*)&DwmDiscThunk22, &g_discTramp22 },
+            { "CRemoteRenderTarget::RenderAndPresent", (void*)&DwmDiscThunk23, &g_discTramp23 },
+            { "CDDASwapChain::Present", (void*)&DwmDiscThunk24, &g_discTramp24 },
+            { "CDDARenderTarget::Present", (void*)&DwmDiscThunk25, &g_discTramp25 },
         };
         HMODULE dcompMod = GetModuleHandleA("dcomp.dll");
-        for (int i = 0; i < 13; i++)
+        for (int i = 0; i < (int)(sizeof(specs) / sizeof(specs[0])); i++)
         {
             const unsigned long prva = read_rva_named(specs[i].name);
             if (!prva) { logf("配置里没有 %s", specs[i].name); continue; }
