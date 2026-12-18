@@ -44,6 +44,7 @@ EXTERN g_slotArg0:QWORD
 EXTERN g_slotArg1:QWORD
 EXTERN g_slotArg2:QWORD
 EXTERN g_slotArg3:QWORD
+EXTERN g_slotArg4:QWORD
 EXTERN g_presentArg1:QWORD
 EXTERN g_presentArg2:QWORD
 
@@ -176,6 +177,8 @@ DwmCtxSaveAndCall5 MACRO slotId
     mov     qword ptr [g_slotArg2], r9
     mov     rax, qword ptr [rsp+0A0h]
     mov     qword ptr [g_slotArg3], rax
+    mov     rax, qword ptr [rsp+0B0h]
+    mov     qword ptr [g_slotArg4], rax
     mov     edx, slotId
     call    DwmCtxTick
     add     rsp, 40h

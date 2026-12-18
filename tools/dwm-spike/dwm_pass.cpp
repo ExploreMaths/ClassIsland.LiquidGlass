@@ -66,7 +66,7 @@ static uintptr_t g_refDevRva = 0;
 static ID3D11DeviceContext* g_ctx = nullptr;
 
 /// 跳板在进入绘制类方法时备份的原始 rdx/r8：OMSetRenderTargets 系列的视图数量与视图数组指针。
-extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; ULONG_PTR g_slotArg2 = 0; ULONG_PTR g_slotArg3 = 0; }
+extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; ULONG_PTR g_slotArg2 = 0; ULONG_PTR g_slotArg3 = 0; ULONG_PTR g_slotArg4 = 0; }
 static ID3D11Device* g_dev = nullptr;
 // 载荷在本进程内就能直接以 ID3D11Device 的接口方法调用找到的对象，
 // 因此不需要按槽位跨进程调用：候选设备逐个取立即上下文，谁的渲染目标可用就用谁。
@@ -424,9 +424,10 @@ extern "C" void DwmCtxTick(void* self, int slot)
     if (slot == 46 || slot == 47 || slot == 57)
     {
         // 资源复制探测：记录 DWM 把合成目标（或交换链缓冲）拷到哪张纹理、从哪张纹理拷出。
+        // 参数位置：47 CopyResource(self,dst,src)；46 CopySubresourceRegion(self,dst,dstSub,dstX,dstY,dstZ,src,...) 第 7 个参数是 src；57 ResolveSubresource(self,dst,dstSub,src,...)。
         void* dst = (void*)g_slotArg0;
-        void* src = slot == 46 ? (void*)g_slotArg3 : (slot == 47 ? (void*)g_slotArg1 : (void*)g_slotArg2);
-        if (!dst || !src) return;
+        void* src = slot == 46 ? (void*)g_slotArg4 : (slot == 47 ? (void*)g_slotArg1 : (void*)g_slotArg2);
+        if ((uintptr_t)dst < 0x10000 || (uintptr_t)src < 0x10000) return;
         const bool dk = is_known_tex(dst), sk = is_known_tex(src);
         if (!dk && !sk) return;
         static struct { void* a; void* b; int slot; } seen[96] = {};
