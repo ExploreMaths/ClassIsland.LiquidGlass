@@ -2963,7 +2963,9 @@ static bool glass_pipe_frame()
     static LONG lastGeomW = -1, lastGeomH = -1, lastGeomLogMs = 0;
     const LONG frame = InterlockedIncrement(&frameLogged);
     const LONG geomNowMs = GetTickCount();
-    const bool geomChanged = (cw != lastGeomW || ch != lastGeomH) && (geomNowMs - lastGeomLogMs >= 40);
+    // 形变期间的几何记录节流降到 8ms：弹簧示例全程只有百余毫秒，40ms 节流会把一半以上的档位吞掉，
+    // 无法判断合成器是否逐帧收到了新几何；静止时几何不变不会触发这条日志。
+    const bool geomChanged = (cw != lastGeomW || ch != lastGeomH) && (geomNowMs - lastGeomLogMs >= 8);
     if (frame == 1 || frame % 120 == 0 || geomChanged)
     {
         lastGeomW = cw; lastGeomH = ch; lastGeomLogMs = geomNowMs;
