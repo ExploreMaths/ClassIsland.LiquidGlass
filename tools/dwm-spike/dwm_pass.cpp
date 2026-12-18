@@ -3324,7 +3324,7 @@ extern "C" void DwmPresentTick(void* self)
                              p22, which_module(p22, &r22) ? which_module(p22, &r22) : "?", r22);
                     }
                     static bool scHooked = false;
-                    if (!scHooked && p8 && p22)
+                    if (0 && !scHooked && p8 && p22)
                     {
                         scHooked = true;
                         MH_STATUS s8 = MH_CreateHook(p8, (LPVOID)&DwmScThunk8, &g_scTramp8);
@@ -3458,6 +3458,14 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[16] = {};
     if (id < 1 || id > 13) return;
     const LONG n = InterlockedIncrement(&hits[id]);
+    // dcomp.dll 的内部对象不做内存扫描（上次运行在首次命中后 DWM 停帧，疑似扫描误调方法）。
+    // 只记录命中次数与入口 this，足以确认哪些 dcomp 函数真的在 DWM 呈现时被调用。
+    if (id >= 9)
+    {
+        if (n <= 8)
+            logf("发现钩子 dcomp id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
+        return;
+    }
     // 诊断：CRenderTargetManager::RenderAndPresent 入口，列出它遍历的渲染目标及其内部纹理。
     if (id == 8 && n <= 3)
     {
