@@ -3415,8 +3415,10 @@ extern "C" void DwmDiscTick(void* self, int id)
     static volatile LONG hits[8] = {};
     if (id < 1 || id > 7) return;
     const LONG n = InterlockedIncrement(&hits[id]);
-    if (id == 6 && n == 1 && g_swCapture)
+    static bool surfProbed = false;
+    if (id == 6 && g_swCapture && !surfProbed)
     {
+        surfProbed = true;
         // PresentMPO 会以 sw+0x18 为 this 调用其虚表 +0xc0/+0xc8 取呈现表面；这里提前调用同样的方法，
         // 看看它返回的表面到底是哪张纹理、是否就是自持目标。
         void* obj = (char*)g_swCapture + 0x18;
