@@ -3563,7 +3563,7 @@ extern "C" void DwmDiscTick(void* self, int id)
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
     {
         static volatile LONG scWriteLogs = 0;
-        if (InterlockedCompareExchange(&scWriteLogs, 0, 0) < 8)
+        if (n <= 2000)
         {
             IDXGISwapChain* chain = nullptr;
             safe_read_ptr((const char*)self + 0x108, &chain);
@@ -3576,16 +3576,16 @@ extern "C" void DwmDiscTick(void* self, int id)
                     {
                         if (InterlockedIncrement(&scWriteLogs) <= 8)
                         {
-                            D3D11_BOX mb = {};
-                            mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
-                            const UINT yy = bi == 0 ? 300 : 600;
-                            g_ctx->CopySubresourceRegion(bb, 0, 640, yy, 0, g_band, 0, &mb);
-                            g_ctx->Flush();
-                            logf("交换链直写色带：buf%u tex=%p y=%u 与自持目标相同=%d", bi, bb, yy, bb == g_rtTex ? 1 : 0);
+                            logf("交换链直写色带：buf%u tex=%p y=%u 与自持目标相同=%d (每帧持续写入)", bi, bb, bi == 0 ? 300u : 600u, bb == g_rtTex ? 1 : 0);
                         }
+                        D3D11_BOX mb = {};
+                        mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
+                        const UINT yy = bi == 0 ? 300 : 600;
+                        g_ctx->CopySubresourceRegion(bb, 0, 640, yy, 0, g_band, 0, &mb);
                         bb->Release();
                     }
                 }
+                g_ctx->Flush();
             }
         }
     }
