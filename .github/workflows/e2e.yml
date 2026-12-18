@@ -1310,6 +1310,16 @@ jobs:
           }
           if ($text -notmatch '\[DWM\] 首帧参数') { throw '宿主没有提交过任何一帧参数' }
 
+          # 诊断：登记 dwm.exe 的本地转储，载荷若导致 dwm 崩溃可直接拿到 minidump。
+          try {
+            Remove-Item 'C:\Windows\Temp\dwmdump' -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path 'C:\Windows\Temp\dwmdump' -Force | Out-Null
+            $ld = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\dwm.exe'
+            New-Item -Path $ld -Force | Out-Null
+            Set-ItemProperty -Path $ld -Name DumpFolder -Value 'C:\Windows\Temp\dwmdump'
+            Set-ItemProperty -Path $ld -Name DumpType -Value 2 -Type DWord
+            Set-ItemProperty -Path $ld -Name DumpCount -Value 2 -Type DWord
+          } catch {}
           $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
           Remove-Item 'C:\Windows\Temp\dwm-pass.log' -ErrorAction SilentlyContinue
           Remove-Item 'C:\Windows\Temp\ClassIsland.LiquidGlass.dwmreader.bin' -ErrorAction SilentlyContinue
@@ -1753,6 +1763,18 @@ jobs:
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
 
           } catch {
+            # 诊断：确认 dwm 是否崩溃重启（进程启动时间、Application 事件日志、载荷日志最后写入时间）。
+            try {
+              $cd = @()
+              $cd += "now=" + (Get-Date).ToString('HH:mm:ss.fff')
+              $dw = Get-Process dwm -ErrorAction SilentlyContinue
+              $cd += "dwm: " + (($dw | ForEach-Object { "pid=$($_.Id) start=$($_.StartTime.ToString('HH:mm:ss.fff'))" }) -join '; ')
+              $lf = Get-Item -LiteralPath $pass -ErrorAction SilentlyContinue
+              if ($lf) { $cd += "payload log: len=$($lf.Length) mtime=$($lf.LastWriteTime.ToString('HH:mm:ss.fff'))" }
+              $ev = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 6 -ErrorAction SilentlyContinue | ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss.fff') + ' ' + ($_.Message -replace '\s+',' ') }
+              $cd += $ev
+              $cd | Set-Content -LiteralPath out/dwm-crash-diag.txt -Encoding UTF8
+            } catch {}
             $_ | Out-String | Set-Content -LiteralPath out/step28-error.txt -Encoding UTF8
             if ($diagPath) { Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force -ErrorAction SilentlyContinue }
             if ($pass -and (Test-Path $pass)) { Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force -ErrorAction SilentlyContinue }
@@ -1769,6 +1791,18 @@ jobs:
             $p = Join-Path 'C:\Windows\Temp' $n
             if (Test-Path $p) { Copy-Item -LiteralPath $p -Destination out -Force }
           }
+          $pl = 'C:\Windows\Temp\dwm-pass.log'
+          if (Test-Path $pl) { Copy-Item -LiteralPath $pl -Destination out/dwm-pass-later.log -Force }
+          if (Test-Path 'C:\Windows\Temp\dwmdump') {
+            Copy-Item -Path 'C:\Windows\Temp\dwmdump\*' -Destination out -Force -ErrorAction SilentlyContinue
+          }
+          try {
+            Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1001} -MaxEvents 6 -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.TimeCreated.ToString('HH:mm:ss.fff') + ' ' + ($_.Message -replace '\s+',' ') } |
+              Add-Content -LiteralPath out/dwm-crash-diag.txt -Encoding UTF8
+          } catch {}
+          $dw2 = Get-Process dwm -ErrorAction SilentlyContinue
+          ("later now=" + (Get-Date).ToString('HH:mm:ss.fff') + " dwm: " + (($dw2 | ForEach-Object { "pid=$($_.Id) start=$($_.StartTime.ToString('HH:mm:ss.fff'))" }) -join '; ')) | Add-Content -LiteralPath out/dwm-crash-diag.txt -Encoding UTF8
       - name: Upload artifacts (staged in out/)
         if: always()
         uses: actions/upload-artifact@v4
