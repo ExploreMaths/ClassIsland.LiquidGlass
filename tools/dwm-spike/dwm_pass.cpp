@@ -188,6 +188,9 @@ void DwmScThunk22(void);
 static volatile LONG g_scHits8 = 0;
 static volatile LONG g_scHits22 = 0;
 static volatile LONG g_scBandWrites = 0;
+// 渲染目标切换后的一小段帧里打开「呈现探针」：逐帧比较交换链后备缓冲与自持目标上玻璃条带的同一像素。
+static volatile LONG g_probeBurst = 0;
+static volatile LONG g_presentId2 = 0;
 
 static void* g_rtvVt = nullptr;
 static volatile LONG g_ctxTid = 0;
@@ -2255,6 +2258,7 @@ static void glass_apply_pending_target(void)
     remember_known_tex(tex);
     g_rtDesc = desc;
     glass_pipe_release();
+    InterlockedExchange(&g_probeBurst, 30);
     const LONG n = InterlockedIncrement(&g_targetSwitches);
     if (n <= 32)
         logf("应用渲染目标切换：%ux%u 用法=%u 绑定=0x%x 杂项=0x%x 质量=%u（旧 %p -> 新 %p）", desc.Width, desc.Height,
@@ -3771,6 +3775,42 @@ extern "C" void DwmDiscTick(void* self, int id)
     if (id == 2)
     {
         const bool onCtx = GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
+        InterlockedIncrement(&g_presentId2);
+        // 呈现探针：目标切换后 DWM 会重建成新的合成目标，此时要分清两种情况——
+        // 一是 DWM 这一帧合成的后备缓冲里根本没有玻璃（说明我们画的不是上屏目标），
+        // 二是缓冲里已经有玻璃（说明画对了，问题出在别处）。同一坐标回读两边像素即可判定。
+        if (onCtx && InterlockedCompareExchange(&g_probeBurst, 0, 0) > 0 && g_rtTex && g_ctx && g_pipe.lastUsed > 0)
+        {
+            InterlockedDecrement(&g_probeBurst);
+            __try
+            {
+                void* ch = nullptr;
+                if (safe_read_ptr((const char*)self + 0x108, &ch) && ch)
+                {
+                    IDXGISwapChain* sc = (IDXGISwapChain*)ch;
+                    ID3D11Texture2D* bb = nullptr;
+                    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                    {
+                        D3D11_TEXTURE2D_DESC bd = {};
+                        bb->GetDesc(&bd);
+                        const UINT px = (UINT)g_pipe.lastX[0] + (UINT)g_pipe.lastW[0] - 24;
+                        const UINT py = (UINT)g_pipe.lastY[0] + 16;
+                        unsigned char ca[4] = {}, rt[4] = {};
+                        const bool okA = read_pixel_at(bb, px, py, ca);
+                        const bool okB = read_pixel_at(g_rtTex, px, py, rt);
+                        logf("呈现探针 切换=%ld 链=%p 缓冲=%ux%u fmt=%u 同自持=%d 坐标=(%u,%u) 链像素[%d]=%02X%02X%02X 自持[%d]=%02X%02X%02X",
+                             (long)InterlockedCompareExchange(&g_targetSwitches, 0, 0), ch,
+                             bd.Width, bd.Height, (unsigned)bd.Format, bb == g_rtTex ? 1 : 0, px, py,
+                             okA ? 1 : 0, ca[0], ca[1], ca[2], okB ? 1 : 0, rt[0], rt[1], rt[2]);
+                        bb->Release();
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                logf("呈现探针发生异常");
+            }
+        }
         if (onCtx && n <= 2)
         {
             probe_backbuffer(self);
@@ -4102,10 +4142,10 @@ static DWORD WINAPI worker(LPVOID)
     for (int i = 0; i < 120 && !g_stop; i++)
     {
         Sleep(2000);
-        logf("载荷存活 已运行=%ldms PostRender调用=%ld 写入帧=%ld 就绪=%ld 有上下文=%d 有目标=%d 有条带=%d",
+        logf("载荷存活 已运行=%ldms PostRender调用=%ld 写入帧=%ld 就绪=%ld 有上下文=%d 有目标=%d 有条带=%d 呈现=%ld",
              (long)(GetTickCount() - g_t0), (long)InterlockedCompareExchange(&g_hits, 0, 0),
              (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0), (long)InterlockedCompareExchange(&g_ready, 0, 0),
-             g_ctx ? 1 : 0, g_rtTex ? 1 : 0, g_band ? 1 : 0);
+             g_ctx ? 1 : 0, g_rtTex ? 1 : 0, g_band ? 1 : 0, (long)InterlockedCompareExchange(&g_presentId2, 0, 0));
     }
 
     logf("worker 退出 写入帧=%ld", (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0));
