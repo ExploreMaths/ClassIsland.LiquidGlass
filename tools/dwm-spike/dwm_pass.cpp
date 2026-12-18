@@ -2068,6 +2068,9 @@ struct GlassPipe
     // 会留在这一帧的渲染目标里；若直接拿它当背景采样，就会把玻璃自己截进去，
     // 表现为文本自适应变色时整块玻璃被自己糊住、约一秒后才恢复。
     ID3D11Texture2D* clean = nullptr;
+    // 最近一次完整绘制后的整帧输出。RenderAndPresent 返回到下一次呈现之间时间极短，
+    // 不在那里重跑整条管线（曾导致 dwm 崩溃），只把这里的玻璃条带拷回渲染目标。
+    ID3D11Texture2D* out = nullptr;
     bool cleanValid = false;
     LONG lastX[8] = {}, lastY[8] = {}, lastW[8] = {}, lastH[8] = {};
     UINT lastUsed = 0;
@@ -2229,6 +2232,7 @@ static bool glass_pipe_ensure()
     if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.source.tex)) || !g_pipe.source.tex) return false;
     if (FAILED(g_dev->CreateShaderResourceView(g_pipe.source.tex, nullptr, &g_pipe.source.srv))) return false;
     if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.clean)) || !g_pipe.clean) return false;
+    if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.out)) || !g_pipe.out) return false;
 
     const UINT hw = W / 2 ? W / 2 : 1;
     const UINT hh = H / 2 ? H / 2 : 1;
@@ -2265,6 +2269,7 @@ static void glass_pipe_release()
 {
     if (g_pipe.frameRtv) { g_pipe.frameRtv->Release(); g_pipe.frameRtv = nullptr; }
     if (g_pipe.clean) { g_pipe.clean->Release(); g_pipe.clean = nullptr; }
+    if (g_pipe.out) { g_pipe.out->Release(); g_pipe.out = nullptr; }
     g_pipe.cleanValid = false;
     g_pipe.lastUsed = 0;
     g_pipe.probeValid = false;
@@ -3157,6 +3162,9 @@ static bool glass_pipe_frame()
         }
     }
 
+    // 把画完的整帧另存一份：RenderAndPresent 返回后的轻量回拷从这里取玻璃。
+    if (g_pipe.out) g_ctx->CopyResource(g_pipe.out, g_rtTex);
+
     // 记录玻璃输出上的一个探测像素，供下一帧还原前判断渲染目标是否被合成器重绘过。
     g_pipe.probeValid = false;
     if (used > 0 && bw[0] >= 64 && bh[0] >= 16)
@@ -3973,11 +3981,40 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     if (c <= 4 || c % 240 == 0)
         logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_ready || !g_ctx || !g_rtTex) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    // 这里不做任何状态改动，也不重跑着色器：只把上次画好的玻璃条带从输出纹理拷回渲染目标。
     InterlockedExchange(&g_inPayload, 1);
-    const bool d = glass_pipe_frame();
+    const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
+    UINT n = 0;
+    for (UINT i = 0; i < g_pipe.lastUsed; i++)
+    {
+        D3D11_BOX b = {};
+        b.left = (UINT)g_pipe.lastX[i];
+        b.top = (UINT)g_pipe.lastY[i];
+        b.front = 0;
+        b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+        b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+        b.back = 1;
+        if (b.right > b.left && b.bottom > b.top && b.right <= W && b.bottom <= H)
+        {
+            g_ctx->CopySubresourceRegion(g_rtTex, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
+            n++;
+        }
+    }
+    g_ctx->Flush();
     InterlockedExchange(&g_inPayload, 0);
-    if (d) glass_trace_push(1081);
+    if (n > 0 && g_pipe.probeValid == false)
+    {
+        // 玻璃已重新写回探测点，恢复探测状态，避免下一次绘制前把干净背景当作「仍是我的玻璃」。
+        // 探测像素值仍是上次绘制时记录的，与输出纹理里的玻璃一致。
+        g_pipe.probeValid = true;
+    }
+    static LONG logged = 0;
+    if (n > 0 && logged < 4)
+    {
+        logged++;
+        logf("RenderAndPresent 返回后已把 %u 个玻璃条带从输出纹理拷回渲染目标", n);
+    }
 }
 
 extern "C" void DwmDiscTick(void* self, int id)
