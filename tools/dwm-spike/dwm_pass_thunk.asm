@@ -294,6 +294,8 @@ DwmDiscSaveAndCall MACRO idVal
     movdqu  xmmword ptr [rsp+70h], xmm5
     mov     rcx, qword ptr [rsp+0B8h]
     mov     edx, idVal
+    mov     r8, qword ptr [rsp+0C0h]          ; 原始 rdx 作为第三个参数传入（诊断读取入口参数）
+    mov     r9, qword ptr [rsp+0C8h]          ; 原始 r8 作为第四个参数传入
     call    DwmDiscTick
     movdqu  xmm0, xmmword ptr [rsp+20h]
     movdqu  xmm1, xmmword ptr [rsp+30h]

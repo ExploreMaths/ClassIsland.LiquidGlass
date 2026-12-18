@@ -4035,8 +4035,111 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     }
 }
 
-extern "C" void DwmDiscTick(void* self, int id)
+// 交换链枚举：dwm.exe 里除了 CLegacySwapChain 持有的那条交换链，还可能存在真正负责上屏的交换链。
+// 按已知交换链对象的虚表在私有内存里搜相同虚表的对象，逐个人 SEH 保护地 GetDesc 验证并回读像素。
+static void enumerate_swapchains_once()
 {
+    void* known = g_legacySwapchain;
+    void* scVt = nullptr;
+    if (!known || !safe_read_ptr(known, &scVt) || !scVt)
+    {
+        logf("交换链枚举：已知交换链不可用（%p）", known);
+        return;
+    }
+    logf("交换链枚举：已知交换链=%p 虚表=%p", known, scVt);
+    SYSTEM_INFO si;
+    GetSystemInfo(&si);
+    const unsigned char* addr = (const unsigned char*)si.lpMinimumApplicationAddress;
+    const unsigned char* maxAddr = (const unsigned char*)si.lpMaximumApplicationAddress;
+    LONG hitsTotal = 0, validCount = 0;
+    while (addr < maxAddr && validCount < 12)
+    {
+        MEMORY_BASIC_INFORMATION mbi;
+        if (VirtualQuery(addr, &mbi, sizeof(mbi)) != sizeof(mbi)) break;
+        addr = (const unsigned char*)mbi.BaseAddress + mbi.RegionSize;
+        if (mbi.State != MEM_COMMIT) continue;
+        if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) continue;
+        const DWORD ok = PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY |
+                         PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        if (!(mbi.Protect & ok)) continue;
+        if (mbi.Type == MEM_MAPPED || mbi.Type == MEM_IMAGE) continue;
+        if (mbi.RegionSize > 0x8000000) continue;
+        const unsigned char* p = (const unsigned char*)mbi.BaseAddress;
+        const unsigned char* end = p + mbi.RegionSize - sizeof(void*);
+        for (; p <= end; p += sizeof(void*))
+        {
+            if (*(const void* const*)p != scVt) continue;
+            hitsTotal++;
+            if (hitsTotal > 400) continue;
+            __try
+            {
+                IDXGISwapChain* sc = (IDXGISwapChain*)p;
+                DXGI_SWAP_CHAIN_DESC dd = {};
+                if (SUCCEEDED(sc->GetDesc(&dd)) && dd.BufferDesc.Width > 0 && dd.BufferDesc.Width <= 16384)
+                {
+                    validCount++;
+                    char binfo[128] = "buf0=none";
+                    ID3D11Texture2D* b0 = nullptr;
+                    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&b0)) && b0)
+                    {
+                        D3D11_TEXTURE2D_DESC td = {};
+                        b0->GetDesc(&td);
+                        // 注意：工作线程不能碰 DWM 的立即上下文（g_ctx），这里只比对地址，不回读像素。
+                        snprintf(binfo, sizeof(binfo), "buf0=%p %ux%u fmt=%u 同自持=%d 已知=%d",
+                                 b0, td.Width, td.Height, (unsigned)td.Format, b0 == g_rtTex ? 1 : 0,
+                                 is_known_tex(b0) ? 1 : 0);
+                        b0->Release();
+                    }
+                    logf("交换链枚举 #%ld 对象=%p 缓冲=%u %ux%u fmt=%u 窗口=%p 已知=%d | %s",
+                         (long)validCount, (void*)p, dd.BufferCount, dd.BufferDesc.Width, dd.BufferDesc.Height,
+                         (unsigned)dd.BufferDesc.Format, dd.OutputWindow, (void*)p == known ? 1 : 0, binfo);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+            }
+        }
+    }
+    logf("交换链枚举：完成 同虚表候选=%ld 有效=%ld", (long)hitsTotal, (long)validCount);
+}
+
+// 只读转储对象前 maxOff 字节里的指针字段（纯读内存，不调用对象方法），用于辨认对象里的 D3D/DComp 部件。
+static void dump_this_fields(void* self, size_t maxOff)
+{
+    for (size_t o = 0; o + sizeof(void*) <= maxOff; o += sizeof(void*))
+    {
+        void* v = nullptr;
+        if (!safe_read_ptr((const char*)self + o, &v) || !v || (uintptr_t)v < 0x10000) continue;
+        unsigned long rva = 0;
+        const char* m = which_module(v, &rva);
+        if (m)
+        {
+            char mn[64];
+            lstrcpynA(mn, m, 64);
+            logf("  字段+0x%zX = %p (%s+0x%lX)", o, v, mn, rva);
+            continue;
+        }
+        void* vt = nullptr;
+        if (safe_read_ptr(v, &vt) && vt)
+        {
+            unsigned long vr = 0;
+            const char* vm = which_module(vt, &vr);
+            if (vm)
+            {
+                char vn[64];
+                lstrcpynA(vn, vm, 64);
+                logf("  字段+0x%zX = %p (对象 vtable=%s+0x%lX)", o, v, vn, vr);
+            }
+        }
+    }
+}
+
+// CLegacySwapChain::Present 里 [this+0x108] 指向的 DXGI 交换链（只是旧合成链的呈现缓冲，不上屏）。
+static void* g_legacySwapchain = nullptr;
+
+extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
+{
+    (void)arg2; (void)arg3;
     static volatile LONG hits[64] = {};
     if (id < 1 || id > 54) return;
     glass_trace_push(id);
@@ -4085,69 +4188,20 @@ extern "C" void DwmDiscTick(void* self, int id)
         if (id == 45 && n <= 2)
         {
             // 只读转储 CSurfaceFactory 前 0x180 字节里的指针字段（纯读内存，不调用对象方法）。
-            for (size_t o = 0; o + sizeof(void*) <= 0x180; o += sizeof(void*))
-            {
-                void* v = nullptr;
-                if (!safe_read_ptr((const char*)self + o, &v) || !v || (uintptr_t)v < 0x10000) continue;
-                unsigned long rva = 0;
-                const char* m = which_module(v, &rva);
-                if (m)
-                {
-                    char mn[64];
-                    lstrcpynA(mn, m, 64);
-                    logf("  字段+0x%zX = %p (%s+0x%lX)", o, v, mn, rva);
-                    continue;
-                }
-                void* vt = nullptr;
-                if (safe_read_ptr(v, &vt) && vt)
-                {
-                    unsigned long vr = 0;
-                    const char* vm = which_module(vt, &vr);
-                    if (vm)
-                    {
-                        char vn[64];
-                        lstrcpynA(vn, vm, 64);
-                        logf("  字段+0x%zX = %p (对象 vtable=%s+0x%lX)", o, v, vn, vr);
-                    }
-                }
-            }
+            dump_this_fields(self, 0x180);
         }
+        if (id == 29 && n == 1)
+        {
+            // CDevice::PresentSurfaceFactories：转储 CDevice 前 0x600 字节，找它管理的表面/设备对象。
+            dump_this_fields(self, 0x600);
+        }
+        if ((id == 29 || id == 45) && n <= 2)
+            logf("  参数 id=%d rdx=%p r8=%p", id, (void*)arg2, (void*)arg3);
         if (id >= 46 && n <= 2)
         {
             // 新候选呈现链（CCompSwapChain / CDDisplaySwapChain::ExecutePresent / CConversionSwapChain 等）：
             // 首次命中时只读转储 this 前 0x200 字节里的指针字段，找可用的 D3D11 纹理/交换链对象。
-            char tag[48];
-            snprintf(tag, sizeof(tag), "扩展 id=%d #%ld", id, (long)n);
-            log_stack(tag, 24);
-            if (n == 1)
-            {
-                for (size_t o = 0; o + sizeof(void*) <= 0x200; o += sizeof(void*))
-                {
-                    void* v = nullptr;
-                    if (!safe_read_ptr((const char*)self + o, &v) || !v || (uintptr_t)v < 0x10000) continue;
-                    unsigned long rva = 0;
-                    const char* m = which_module(v, &rva);
-                    if (m)
-                    {
-                        char mn[64];
-                        lstrcpynA(mn, m, 64);
-                        logf("  字段+0x%zX = %p (%s+0x%lX)", o, v, mn, rva);
-                        continue;
-                    }
-                    void* vt = nullptr;
-                    if (safe_read_ptr(v, &vt) && vt)
-                    {
-                        unsigned long vr = 0;
-                        const char* vm = which_module(vt, &vr);
-                        if (vm)
-                        {
-                            char vn[64];
-                            lstrcpynA(vn, vm, 64);
-                            logf("  字段+0x%zX = %p (对象 vtable=%s+0x%lX)", o, v, vn, vr);
-                        }
-                    }
-                }
-            }
+            dump_this_fields(self, 0x200);
         }
         return;
     }
@@ -4178,6 +4232,11 @@ extern "C" void DwmDiscTick(void* self, int id)
     }
     if (id == 2)
     {
+        {
+            void* chNow = nullptr;
+            if (safe_read_ptr((const char*)self + 0x108, &chNow) && chNow)
+                g_legacySwapchain = chNow;
+        }
         const bool onCtx = GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
         const LONG pid2 = InterlockedIncrement(&g_presentId2);
         {
@@ -4694,6 +4753,7 @@ static DWORD WINAPI worker(LPVOID)
     for (int i = 0; i < 120 && !g_stop; i++)
     {
         Sleep(2000);
+        if (i == 3) enumerate_swapchains_once();
         logf("载荷存活 已运行=%ldms PostRender调用=%ld 写入帧=%ld 就绪=%ld 有上下文=%d 有目标=%d 有条带=%d 呈现=%ld",
              (long)(GetTickCount() - g_t0), (long)InterlockedCompareExchange(&g_hits, 0, 0),
              (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0), (long)InterlockedCompareExchange(&g_ready, 0, 0),
