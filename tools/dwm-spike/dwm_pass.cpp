@@ -43,6 +43,8 @@ static volatile LONG g_framesDrawn = 0;
 static volatile LONG g_inPayload = 0;
 static volatile LONG g_targetSwitches = 0;
 static volatile LONG g_targetRejects = 0;
+/// dwm 内新建 D3D11 设备的次数：换壁纸后 DWM 会重建呈现设备，新上下文的绑定要重新挂钩。
+static volatile LONG g_deviceCreates = 0;
 // 待切换的 DWM 桌面渲染目标：在挂钩回调里只登记并加引用，等下一次合成线程进入 PostRender 时再切换，避免在 DWM 绑定目标的调用中途释放资源。
 static ID3D11Texture2D* g_pendingTarget = nullptr;
 static D3D11_TEXTURE2D_DESC g_pendingDesc = {};
@@ -602,6 +604,31 @@ static void hook_context_slots(ID3D11DeviceContext* ctx)
         st = MH_EnableHook(fn);
         logf("槽位 %d 已挂接 %p（跳板 %p，启用 %d）", it.slot, fn, *it.tramp, (int)st);
     }
+}
+
+/// DWM 在换壁纸等时机可能重建呈现用的 D3D11 设备：新设备的上下文实现地址与旧设备不同，
+/// 之前挂在旧地址上的槽位收不到它的绑定，玻璃就会一直画进已经不上屏的旧目标。
+/// 这里在 dwm 进程内挂住 D3D11CreateDevice，新设备一建出来就把它的上下文槽位一并挂上。
+typedef HRESULT (WINAPI* D3D11CreateDeviceFn)(IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT,
+    const D3D_FEATURE_LEVEL*, UINT, UINT, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+static D3D11CreateDeviceFn g_createDeviceOrig = nullptr;
+
+static HRESULT WINAPI D3D11CreateDeviceThunk(IDXGIAdapter* adapter, D3D_DRIVER_TYPE driverType, HMODULE software,
+    UINT flags, const D3D_FEATURE_LEVEL* levels, UINT levelCount, UINT sdkVersion,
+    ID3D11Device** device, D3D_FEATURE_LEVEL* outLevel, ID3D11DeviceContext** context)
+{
+    const HRESULT hr = g_createDeviceOrig(adapter, driverType, software, flags, levels, levelCount, sdkVersion,
+                                          device, outLevel, context);
+    const LONG n = InterlockedIncrement(&g_deviceCreates);
+    if (n <= 12)
+        logf("D3D11CreateDevice 第 %ld 次 驱动=%d 标志=0x%x hr=0x%08lX 上下文=%p", (long)n, (int)driverType,
+             flags, (unsigned long)hr, (context && *context) ? (void*)*context : nullptr);
+    if (SUCCEEDED(hr) && context && *context)
+    {
+        hook_context_slots(*context);
+        logf("新建设备的上下文槽位已挂接 %p", (void*)*context);
+    }
+    return hr;
 }
 
 /// 只能在 dwm 的合成线程上调用：立即上下文不是线程安全的，
@@ -4449,6 +4476,20 @@ static DWORD WINAPI boot(LPVOID)
     }
     if (MH_EnableHook(target) != MH_OK) { logf("MH_EnableHook 失败"); return 0; }
     logf("hooked trampoline=%p", g_trampoline);
+
+    {
+        // dwm 换壁纸时会重建呈现设备，新设备的上下文要单独挂钩，见 D3D11CreateDeviceThunk。
+        HMODULE d3d11Mod = GetModuleHandleA("d3d11.dll");
+        void* pCreate = d3d11Mod ? (void*)GetProcAddress(d3d11Mod, "D3D11CreateDevice") : nullptr;
+        if (!pCreate) logf("拿不到 d3d11!D3D11CreateDevice，跳过新设备钩子");
+        else if (MH_CreateHook(pCreate, (LPVOID)&D3D11CreateDeviceThunk, (LPVOID*)&g_createDeviceOrig) != MH_OK)
+            logf("D3D11CreateDevice 挂钩失败");
+        else
+        {
+            const MH_STATUS ds = MH_EnableHook(pCreate);
+            logf("D3D11CreateDevice 挂钩启用=%d（跳板 %p）", (int)ds, (void*)g_createDeviceOrig);
+        }
+    }
 
     {
         struct DiscSpec { const char* name; void* thunk; void** tramp; };
