@@ -7,6 +7,11 @@ except ImportError:
     import capstone
 
 path = r'C:\Windows\System32\dwmcore.dll'
+args = sys.argv[1:]
+if args and args[0].startswith('module='):
+    path = args[0][7:]
+    args = args[1:]
+print('MODULE', path)
 data = open(path, 'rb').read()
 pe = struct.unpack_from('<I', data, 0x3C)[0]
 nsec = struct.unpack_from('<H', data, pe + 6)[0]
@@ -28,7 +33,8 @@ def rva2off(rva):
 
 md = capstone.Cs(capstone.CS_ARCH_X86, capstone.CS_MODE_64)
 syms = {}
-for cand in ['out/dwm-symbols.txt', r'C:\Windows\Temp\dwm-symbols.txt']:
+base = os.path.splitext(os.path.basename(path))[0]
+for cand in ['out/%s-symbols.txt' % base, 'out/dwm-symbols.txt', r'C:\Windows\Temp\dwm-symbols.txt']:
     if os.path.exists(cand):
         for line in open(cand, encoding='utf-8', errors='replace'):
             m = re.match(r'\s*(.+?)\s+RVA=(0x[0-9A-Fa-f]+)', line)
@@ -59,7 +65,7 @@ targets = {
     'CLegacySwapChain::PrePresent': 0x1AD190,
     'CLegacySwapChain::PostPresent': 0x1AD1E4,
 }
-want = sys.argv[1:] or list(targets)
+want = args or list(targets)
 for name in want:
     if name.startswith('0x'):
         rva = int(name, 16); name = hex(rva)
