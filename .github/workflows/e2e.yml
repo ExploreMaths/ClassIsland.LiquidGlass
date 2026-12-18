@@ -2136,6 +2136,8 @@ jobs:
           Copy-Item -LiteralPath $log -Destination out -Force
 
           $text = [string]::Join([string][char]10, (Get-Content -LiteralPath $log -Encoding UTF8))
+          # 载荷日志每行都带「时:分:秒.毫秒」前缀，断言按行首锚点匹配，先剥掉前缀再判。
+          $text = [regex]::Replace($text, '(?m)^\d{2}:\d{2}:\d{2}\.\d{3} ', '')
           if (-not [regex]::IsMatch($text, '(?m)^hooked trampoline=')) { throw '挂钩未建立' }
           if (-not [regex]::IsMatch($text, '(?m)^rt=\d+x\d+ fmt=')) { throw '没有取到 dwm 的渲染目标' }
           if ($text -notmatch '色带创建 hr=0x00000000') { throw '测试色带创建失败' }
