@@ -3469,6 +3469,20 @@ extern "C" void DwmDiscTick(void* self, int id)
                         const char* vm = (v && safe_read_ptr(v, &vvt)) ? which_module(vvt, &vvr) : nullptr;
                         if (vm) logf("    +0x%02X -> 指向 %s+0x%lX", a * 8, vm, vvr);
                     }
+                    // 重点看 +0x20 指向的对象（疑似纹理/表面包装）。
+                    void* p20 = (void*)q[4];
+                    if (p20)
+                    {
+                        unsigned long long p20q[12] = {};
+                        memcmp_safe(p20, p20q, sizeof(p20q));
+                        unsigned long v20r = 0;
+                        const char* m20 = which_module((void*)p20q[0], &v20r);
+                        logf("    +0x20=%p 首字=%016llX(%s+0x%lX) 与自持目标相同=%d 是纹理虚表=%d",
+                             p20, p20q[0], m20 ? m20 : "?", v20r, p20 == g_rtTex ? 1 : 0,
+                             g_texVt && (void*)p20q[0] == g_texVt ? 1 : 0);
+                        logf("      +0x00: %016llX %016llX %016llX %016llX %016llX %016llX %016llX %016llX",
+                             p20q[0], p20q[1], p20q[2], p20q[3], p20q[4], p20q[5], p20q[6], p20q[7]);
+                    }
                 }
             }
         }
