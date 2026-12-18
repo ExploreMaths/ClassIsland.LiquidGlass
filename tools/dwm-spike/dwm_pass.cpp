@@ -3195,8 +3195,33 @@ static bool glass_pipe_frame()
 /// 由跳板每次 PreRender 调用进入。必须保持轻量。
 extern "C" void* g_passSelf = nullptr;
 
+// 诊断·命中顺序环：记录最近的钩子命中编号（1=PostRender 返回后玻璃绘制完成，2..45=DwmDiscTick 的 id），
+// 用于在发现「画完后的探测像素被改」时回看这期间依次发生过哪些钩子。仅诊断，不做同步。
+static volatile LONG g_traceW = 0;
+static LONG g_traceRing[96] = {};
+static inline void glass_trace_push(LONG v)
+{
+    const LONG i = InterlockedIncrement(&g_traceW);
+    g_traceRing[(i - 1) % 96] = v;
+}
+static void glass_trace_dump(const char* why)
+{
+    char buf[480];
+    int off = 0;
+    const LONG w = InterlockedCompareExchange(&g_traceW, 0, 0);
+    const LONG cnt = w < 96 ? w : 96;
+    off += snprintf(buf + off, sizeof(buf) - off, "最近命中序列(%s，旧->新):", why);
+    for (LONG k = cnt; k > 0 && off < (int)sizeof(buf) - 10; k--)
+    {
+        const LONG v = g_traceRing[((w - k) % 96 + 96) % 96];
+        off += snprintf(buf + off, sizeof(buf) - off, " %ld", (long)v);
+    }
+    logf("%s", buf);
+}
+
 extern "C" void DwmPassTick(void* self)
 {
+    glass_trace_push(1);
     STAGE("tick-entry");
     const LONG n = InterlockedIncrement(&g_hits);
     if (n == 1)
@@ -3334,6 +3359,7 @@ extern "C" void DwmPassTick(void* self)
     InterlockedExchange(&g_inPayload, 1);
     const bool drawn = glass_pipe_frame();
     InterlockedExchange(&g_inPayload, 0);
+    if (drawn) glass_trace_push(101);
     STAGE("pipe-done");
     static LONG lastLoggedSwitch = 0;
     const LONG swNow = InterlockedCompareExchange(&g_targetSwitches, 0, 0);
@@ -3939,6 +3965,7 @@ extern "C" void DwmDiscTick(void* self, int id)
 {
     static volatile LONG hits[64] = {};
     if (id < 1 || id > 45) return;
+    glass_trace_push(id);
     const LONG n = InterlockedIncrement(&hits[id]);
     // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
     if (n <= 4000000) InterlockedIncrement(&g_hookHits[id]);
@@ -3956,10 +3983,13 @@ extern "C" void DwmDiscTick(void* self, int id)
                 static volatile LONG ovrHits[64] = {};
                 const int oi = (id >= 0 && id < 64) ? id : 63;
                 const LONG on = InterlockedIncrement(&ovrHits[oi]);
-                if (on <= 6)
+                if (on <= 3)
+                {
                     logf("重绘定位：画完后首次发现探测像素已变的钩子 id=%d self=%p（%02X%02X%02X -> %02X%02X%02X，该 id 第 %ld 次）",
                          id, self, g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2],
                          nowPx[0], nowPx[1], nowPx[2], (long)on);
+                    glass_trace_dump("重绘定位");
+                }
                 g_pipe.probeValid = false;
             }
         }
