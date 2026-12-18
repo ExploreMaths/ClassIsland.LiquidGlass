@@ -464,6 +464,20 @@ extern "C" void DwmCtxTick(void* self, int slot)
         logf("槽位 %d 首次命中（this=%p）", slot, self);
     }
 
+    const ULONG_PTR numViews = g_slotArg0;
+    const ULONG_PTR viewArray = g_slotArg1;
+
+    const D3D11_DEVICE_CONTEXT_TYPE ctxType = ((ID3D11DeviceContext*)self)->GetType();
+
+    if (!g_ctx && ctxType == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+    {
+        g_ctx = (ID3D11DeviceContext*)self;
+        g_ctxTid = (LONG)GetCurrentThreadId();
+        InterlockedExchange(&g_ready, 1);
+        logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu，视图数 %llu）",
+             self, slot, (unsigned long)GetCurrentThreadId(), (unsigned long long)numViews);
+    }
+
     if (slot == 46 || slot == 47 || slot == 57)
     {
         // 资源复制探测：记录 DWM 把合成目标（或交换链缓冲）拷到哪张纹理、从哪张纹理拷出。
