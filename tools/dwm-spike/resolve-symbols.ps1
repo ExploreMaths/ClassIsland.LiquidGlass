@@ -16,7 +16,10 @@
 [CmdletBinding()]
 param(
     [string]$Masks = '*Composit*,*Present*,*Frame*,*Render*',
-    [int]$MaxPerMask = 40
+    [int]$MaxPerMask = 40,
+    [string]$Module = 'C:\Windows\System32\dwmcore.dll',
+    [string]$OutFile = 'out\dwm-symbols.txt',
+    [string]$SymDir = 'C:\dwm-sym'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -24,7 +27,7 @@ $root = (Get-Location).Path
 $outDir = Join-Path $root 'out'
 $toolDir = Join-Path $root 'tools\dwm-spike\symdump'
 $binDir = Join-Path $outDir 'symdump'
-$reportPath = Join-Path $outDir 'dwm-symbols.txt'
+$reportPath = Join-Path $root $OutFile
 
 New-Item -ItemType Directory -Force $outDir | Out-Null
 
@@ -55,7 +58,7 @@ if (-not (Test-Path $exe)) { throw "未生成 symdump.exe：$exe" }
 
 Write-Host ''
 Write-Host '===== 解析符号 ====='
-& $exe 'C:\Windows\System32\dwmcore.dll' 'C:\dwm-sym' $Masks $MaxPerMask 2>&1 |
+& $exe $Module $SymDir $Masks $MaxPerMask 2>&1 |
     Tee-Object -FilePath $reportPath
 $code = $LASTEXITCODE
 
