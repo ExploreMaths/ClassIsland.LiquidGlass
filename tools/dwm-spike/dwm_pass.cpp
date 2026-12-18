@@ -3185,6 +3185,23 @@ static const char* which_module(const void* p, unsigned long* rva)
     return out;
 }
 
+// 诊断：抓取当前线程的调用栈返回地址，只记录落在已知模块里的符号。
+static void log_stack(const char* tag, int maxFrames)
+{
+    void* frames[32] = {};
+    const USHORT n = RtlCaptureStackBackTrace(1, 32, frames, nullptr);
+    char buf[1200];
+    int off = snprintf(buf, sizeof(buf), "%s 栈:", tag);
+    for (int i = 0; i < (int)n && i < maxFrames && off < (int)sizeof(buf) - 80; i++)
+    {
+        unsigned long rva = 0;
+        const char* m = which_module(frames[i], &rva);
+        if (!m) continue;
+        off += snprintf(buf + off, sizeof(buf) - off, " %s+0x%lX", m, rva);
+    }
+    logf("%s", buf);
+}
+
 // 崩溃定位：访问违例时把栈上的返回地址落到日志里（g_stage 定义在文件前部）。
 static LONG CALLBACK payload_veh(PEXCEPTION_POINTERS ep)
 {
@@ -3686,6 +3703,42 @@ extern "C" void DwmDiscTick(void* self, int id)
     {
         if (n <= 8)
             logf("发现钩子 扩展 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
+        if ((id == 29 || id == 45) && n <= 2)
+        {
+            char tag[48];
+            snprintf(tag, sizeof(tag), "扩展 id=%d #%ld", id, (long)n);
+            log_stack(tag, 24);
+        }
+        if (id == 45 && n <= 2)
+        {
+            // 只读转储 CSurfaceFactory 前 0x180 字节里的指针字段（纯读内存，不调用对象方法）。
+            for (size_t o = 0; o + sizeof(void*) <= 0x180; o += sizeof(void*))
+            {
+                void* v = nullptr;
+                if (!safe_read_ptr((const char*)self + o, &v) || !v || (uintptr_t)v < 0x10000) continue;
+                unsigned long rva = 0;
+                const char* m = which_module(v, &rva);
+                if (m)
+                {
+                    char mn[64];
+                    lstrcpynA(mn, m, 64);
+                    logf("  字段+0x%zX = %p (%s+0x%lX)", o, v, mn, rva);
+                    continue;
+                }
+                void* vt = nullptr;
+                if (safe_read_ptr(v, &vt) && vt)
+                {
+                    unsigned long vr = 0;
+                    const char* vm = which_module(vt, &vr);
+                    if (vm)
+                    {
+                        char vn[64];
+                        lstrcpynA(vn, vm, 64);
+                        logf("  字段+0x%zX = %p (对象 vtable=%s+0x%lX)", o, v, vn, vr);
+                    }
+                }
+            }
+        }
         return;
     }
     if (id == 8 && n <= 8)
