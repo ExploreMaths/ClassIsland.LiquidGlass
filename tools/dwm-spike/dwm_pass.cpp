@@ -3820,6 +3820,60 @@ extern "C" void DwmDiscTick(void* self, int id)
             static LONG pdLogs = 0;
             if (pdLogs < 12) { pdLogs++; logf("Present 入口绘制 结果=%d", pd ? 1 : 0); }
         }
+        // 实验：自持合成目标是 1080+8 行的内部目标，真正提交呈现的是交换链的后备缓冲。
+        // 在 Present 入口把自持目标上已合成的玻璃区（上一帧 PostRender 画好的矩形并集）
+        // 拷进交换链的两张缓冲，验证玻璃能否随这次呈现上屏。
+        if (onCtx && g_ready && g_ctx && g_rtTex && g_pipe.lastUsed > 0)
+        {
+            __try
+            {
+                void* ch = nullptr;
+                if (safe_read_ptr((const char*)self + 0x108, &ch) && ch)
+                {
+                    InterlockedExchange(&g_inPayload, 1);
+                    LONG x0 = LONG_MAX, y0 = LONG_MAX, x1 = LONG_MIN, y1 = LONG_MIN;
+                    for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
+                    {
+                        if (g_pipe.lastX[i] < x0) x0 = g_pipe.lastX[i];
+                        if (g_pipe.lastY[i] < y0) y0 = g_pipe.lastY[i];
+                        if (g_pipe.lastX[i] + g_pipe.lastW[i] > x1) x1 = g_pipe.lastX[i] + g_pipe.lastW[i];
+                        if (g_pipe.lastY[i] + g_pipe.lastH[i] > y1) y1 = g_pipe.lastY[i] + g_pipe.lastH[i];
+                    }
+                    if (x1 > x0 && y1 > y0 && x0 >= 0 && y0 >= 0)
+                    {
+                        D3D11_BOX box = {};
+                        box.left = (UINT)x0; box.top = (UINT)y0; box.front = 0;
+                        box.right = (UINT)x1; box.bottom = (UINT)y1; box.back = 1;
+                        IDXGISwapChain* sc = (IDXGISwapChain*)ch;
+                        static volatile LONG copyLogs = 0;
+                        for (UINT idx = 0; idx < 2; idx++)
+                        {
+                            ID3D11Texture2D* bb = nullptr;
+                            if (SUCCEEDED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                            {
+                                D3D11_TEXTURE2D_DESC bd = {};
+                                bb->GetDesc(&bd);
+                                if (bd.Width >= (UINT)x1 && bd.Height >= (UINT)y1)
+                                {
+                                    g_ctx->CopySubresourceRegion(bb, 0, (UINT)x0, (UINT)y0, 0, g_rtTex, 0, &box);
+                                }
+                                bb->Release();
+                            }
+                        }
+                        g_ctx->Flush();
+                        const LONG cl = InterlockedIncrement(&copyLogs);
+                        if (cl <= 8)
+                            logf("Present 入口已把玻璃区 (%ld,%ld)-(%ld,%ld) 从自持目标拷入两张交换链缓冲 #%ld", x0, y0, x1, y1, (long)cl);
+                    }
+                    InterlockedExchange(&g_inPayload, 0);
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                InterlockedExchange(&g_inPayload, 0);
+                logf("Present 入口拷入交换链缓冲发生异常");
+            }
+        }
     }
     static bool surfProbed = false;
     if (id == 6 && g_swCapture && !surfProbed)
