@@ -3557,6 +3557,38 @@ extern "C" void DwmDiscTick(void* self, int id)
             if (SUCCEEDED(unk->QueryInterface(__uuidof(IDXGISurface), &o)) && o) { logf("  this+0x108 支持 IDXGISurface"); ((IUnknown*)o)->Release(); }
         }
     }
+    // 验证：在 CLegacySwapChain::Present 入口直接往该交换链自己的两张后备缓冲各写一条品红色带，
+    // 若能出现在真实屏幕截图里，说明「交换链缓冲才是上屏表面」，后续就应画到这里而不是自持中间目标。
+    if (id == 2 && n <= 60 && g_ctx && g_band &&
+        GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
+    {
+        static volatile LONG scWriteLogs = 0;
+        if (InterlockedCompareExchange(&scWriteLogs, 0, 0) < 8)
+        {
+            IDXGISwapChain* chain = nullptr;
+            safe_read_ptr((const char*)self + 0x108, &chain);
+            if (chain)
+            {
+                for (UINT bi = 0; bi < 2; bi++)
+                {
+                    ID3D11Texture2D* bb = nullptr;
+                    if (SUCCEEDED(chain->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                    {
+                        if (InterlockedIncrement(&scWriteLogs) <= 8)
+                        {
+                            D3D11_BOX mb = {};
+                            mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
+                            const UINT yy = bi == 0 ? 300 : 600;
+                            g_ctx->CopySubresourceRegion(bb, 0, 640, yy, 0, g_band, 0, &mb);
+                            g_ctx->Flush();
+                            logf("交换链直写色带：buf%u tex=%p y=%u 与自持目标相同=%d", bi, bb, yy, bb == g_rtTex ? 1 : 0);
+                        }
+                        bb->Release();
+                    }
+                }
+            }
+        }
+    }
     if (n > 8) return;
     char buf[1400];
     int off = 0;
