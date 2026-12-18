@@ -3581,7 +3581,14 @@ extern "C" void DwmDiscTick(void* self, int id)
                         D3D11_BOX mb = {};
                         mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
                         const UINT yy = bi == 0 ? 300 : 600;
+                        unsigned char beforePx[4] = {}, afterPx[4] = {};
+                        const bool gotB = n <= 3 && read_pixel_at(bb, 700, yy + 20, beforePx);
                         g_ctx->CopySubresourceRegion(bb, 0, 640, yy, 0, g_band, 0, &mb);
+                        const bool gotA = n <= 3 && read_pixel_at(bb, 700, yy + 20, afterPx);
+                        if (n <= 3)
+                            logf("交换链色带回读 buf%u: before=%d:%02X%02X%02X%02X after=%d:%02X%02X%02X%02X",
+                                 bi, gotB, beforePx[0], beforePx[1], beforePx[2], beforePx[3],
+                                 gotA, afterPx[0], afterPx[1], afterPx[2], afterPx[3]);
                         bb->Release();
                     }
                 }
