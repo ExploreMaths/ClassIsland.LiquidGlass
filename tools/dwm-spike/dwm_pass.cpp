@@ -3599,7 +3599,7 @@ extern "C" void DwmDiscTick(void* self, int id)
                     if (SUCCEEDED(ch1->GetDesc1(&sd1)))
                         logf("交换链 Desc1 w=%u h=%u fmt=%u count=%u effect=%u usage=%u alpha=%u scaling=%u flags=0x%x",
                              sd1.Width, sd1.Height, (unsigned)sd1.Format, sd1.BufferCount, (unsigned)sd1.SwapEffect,
-                             (unsigned)sd1.Usage, (unsigned)sd1.AlphaMode, (unsigned)sd1.Scaling, sd1.Flags);
+                             (unsigned)sd1.BufferUsage, (unsigned)sd1.AlphaMode, (unsigned)sd1.Scaling, sd1.Flags);
                     ch1->Release();
                 }
             }
