@@ -3560,9 +3560,24 @@ extern "C" void DwmDiscTick(void* self, int id)
             logf("发现钩子 dcomp id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
         return;
     }
-    if (id == 2 && n <= 4 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
+    if (id == 2)
     {
-        probe_backbuffer(self);
+        const bool onCtx = GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
+        if (onCtx && n <= 2)
+        {
+            probe_backbuffer(self);
+        }
+        // 实验：若 CComposition::PostRender 的回调发生在呈现之后，在那里画的玻璃会被下一帧覆盖；
+        // 改在 CLegacySwapChain::Present 入口、真正提交呈现之前再画一次，验证玻璃能否随之上一屏。
+        if (onCtx && g_ready && g_ctx && g_rtTex && g_band && !g_inPayload)
+        {
+            STAGE("present-draw");
+            InterlockedExchange(&g_inPayload, 1);
+            const bool pd = glass_pipe_frame();
+            InterlockedExchange(&g_inPayload, 0);
+            static LONG pdLogs = 0;
+            if (pdLogs < 12) { pdLogs++; logf("Present 入口绘制 结果=%d", pd ? 1 : 0); }
+        }
     }
     static bool surfProbed = false;
     if (id == 6 && g_swCapture && !surfProbed)
