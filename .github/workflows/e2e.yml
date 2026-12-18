@@ -1301,7 +1301,17 @@ jobs:
               Sort-Object LastWriteTime -Descending)
             if ($diagCandidates.Count -eq 0) { continue }
             $diagPath = $diagCandidates[0].FullName
-            $text = [System.IO.File]::ReadAllText($diagPath, [System.Text.Encoding]::UTF8)
+            # 宿主仍在写这份日志，必须以 FileShare.ReadWrite 方式打开；ReadAllText 默认只允许别人读不允许别人写，
+            # 会偶发报「being used by another process」把整轮 E2E 打断。
+            try
+            {
+              $fs = [System.IO.File]::Open($diagPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+              $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+              $text = $sr.ReadToEnd()
+              $sr.Dispose()
+              $fs.Dispose()
+            }
+            catch { continue }
             if ($text -match '\[DWM\] 首帧参数') { break }
           }
           if (-not $diagPath) { throw '没有宿主诊断日志' }
