@@ -37,8 +37,13 @@ EXTERN g_ctxOrig12:QWORD
 EXTERN g_ctxOrig13:QWORD
 EXTERN g_ctxOrig33:QWORD
 EXTERN g_ctxOrig34:QWORD
+EXTERN g_ctxOrig46:QWORD
+EXTERN g_ctxOrig47:QWORD
+EXTERN g_ctxOrig57:QWORD
 EXTERN g_slotArg0:QWORD
 EXTERN g_slotArg1:QWORD
+EXTERN g_slotArg2:QWORD
+EXTERN g_slotArg3:QWORD
 EXTERN g_presentArg1:QWORD
 EXTERN g_presentArg2:QWORD
 
@@ -155,6 +160,49 @@ DwmCtxThunk34 PROC
     DwmCtxSaveAndCall 34
     jmp     qword ptr [g_ctxOrig34]
 DwmCtxThunk34 ENDP
+
+; 带 5 个参数的槽位跳板：额外保存第 5 个栈参数（rcx 之后的第 4 个：src 资源等）。
+DwmCtxSaveAndCall5 MACRO slotId
+    push    rax
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    sub     rsp, 40h
+    mov     qword ptr [g_slotArg0], rdx
+    mov     qword ptr [g_slotArg1], r8
+    mov     qword ptr [g_slotArg2], r9
+    mov     rax, qword ptr [rsp+0A0h]
+    mov     qword ptr [g_slotArg3], rax
+    mov     edx, slotId
+    call    DwmCtxTick
+    add     rsp, 40h
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    pop     rax
+ENDM
+
+DwmCtxThunk46 PROC
+    DwmCtxSaveAndCall5 46
+    jmp     qword ptr [g_ctxOrig46]
+DwmCtxThunk46 ENDP
+
+DwmCtxThunk47 PROC
+    DwmCtxSaveAndCall5 47
+    jmp     qword ptr [g_ctxOrig47]
+DwmCtxThunk47 ENDP
+
+DwmCtxThunk57 PROC
+    DwmCtxSaveAndCall5 57
+    jmp     qword ptr [g_ctxOrig57]
+DwmCtxThunk57 ENDP
+
 
 
 DwmPresentThunk PROC

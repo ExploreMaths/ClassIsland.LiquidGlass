@@ -66,7 +66,7 @@ static uintptr_t g_refDevRva = 0;
 static ID3D11DeviceContext* g_ctx = nullptr;
 
 /// 跳板在进入绘制类方法时备份的原始 rdx/r8：OMSetRenderTargets 系列的视图数量与视图数组指针。
-extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; }
+extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; ULONG_PTR g_slotArg2 = 0; ULONG_PTR g_slotArg3 = 0; }
 static ID3D11Device* g_dev = nullptr;
 // 载荷在本进程内就能直接以 ID3D11Device 的接口方法调用找到的对象，
 // 因此不需要按槽位跨进程调用：候选设备逐个取立即上下文，谁的渲染目标可用就用谁。
@@ -161,6 +161,12 @@ void* g_ctxOrig12 = nullptr;
 void* g_ctxOrig13 = nullptr;
 void* g_ctxOrig33 = nullptr;
 void* g_ctxOrig34 = nullptr;
+void* g_ctxOrig46 = nullptr;
+void* g_ctxOrig47 = nullptr;
+void* g_ctxOrig57 = nullptr;
+void DwmCtxThunk46(void);
+void DwmCtxThunk47(void);
+void DwmCtxThunk57(void);
 }
 
 static void logf(const char* fmt, ...)
@@ -367,6 +373,26 @@ static void* find_object(HMODULE wantMod, uintptr_t wantRva, const char* label)
 /// 这里只做首次记录，不做任何跨线程操作。
 static volatile LONG g_ctxHits[64] = {};
 
+// 已知的桌面合成目标纹理（自持目标 + 更换过的目标 + 交换链后备缓冲），用于过滤资源复制探测。
+static void* g_knownTex[24] = {};
+static volatile LONG g_knownTexN = 0;
+static void remember_known_tex(void* p)
+{
+    if (!p) return;
+    const LONG n = InterlockedCompareExchange(&g_knownTexN, 0, 0);
+    for (LONG i = 0; i < n; i++) if (g_knownTex[i] == p) return;
+    if (n >= 24) return;
+    g_knownTex[n] = p;
+    InterlockedIncrement(&g_knownTexN);
+}
+static bool is_known_tex(const void* p)
+{
+    if (!p) return false;
+    const LONG n = InterlockedCompareExchange(&g_knownTexN, 0, 0);
+    for (LONG i = 0; i < n; i++) if (g_knownTex[i] == p) return true;
+    return false;
+}
+
 static bool prepare(ID3D11RenderTargetView* bound);
 static void glass_switch_target(ID3D11RenderTargetView* rtv);
 
@@ -395,6 +421,37 @@ extern "C" void DwmCtxTick(void* self, int slot)
              self, slot, (unsigned long)GetCurrentThreadId(), (unsigned long long)numViews);
     }
 
+    if (slot == 46 || slot == 47 || slot == 57)
+    {
+        // 资源复制探测：记录 DWM 把合成目标（或交换链缓冲）拷到哪张纹理、从哪张纹理拷出。
+        void* dst = (void*)g_slotArg0;
+        void* src = slot == 46 ? (void*)g_slotArg3 : (slot == 47 ? (void*)g_slotArg1 : (void*)g_slotArg2);
+        if (!dst || !src) return;
+        const bool dk = is_known_tex(dst), sk = is_known_tex(src);
+        if (!dk && !sk) return;
+        static struct { void* a; void* b; int slot; } seen[96] = {};
+        static volatile LONG seenN = 0;
+        const LONG sn = InterlockedCompareExchange(&seenN, 0, 0);
+        for (LONG i = 0; i < sn && i < 96; i++) if (seen[i].slot == slot && seen[i].a == dst && seen[i].b == src) return;
+        if (sn >= 96) { static volatile LONG over = 0; if (InterlockedIncrement(&over) <= 3) logf("资源复制记录已满，忽略后续 slot=%d", slot); return; }
+        const LONG idx = InterlockedIncrement(&seenN) - 1;
+        if (idx >= 96) return;
+        seen[idx].slot = slot; seen[idx].a = dst; seen[idx].b = src;
+        static volatile LONG copyLogs = 0;
+        if (InterlockedIncrement(&copyLogs) > 48) return;
+        ID3D11Texture2D* dt = nullptr; ID3D11Texture2D* st = nullptr;
+        const bool dok = SUCCEEDED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) && dt;
+        const bool sok = SUCCEEDED(((IUnknown*)src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&st)) && st;
+        D3D11_TEXTURE2D_DESC dd = {}, sd = {};
+        if (dok) dt->GetDesc(&dd);
+        if (sok) st->GetDesc(&sd);
+        logf("资源复制 slot=%d dst=%p(%s%ux%u fmt=%u 已知=%d) src=%p(%s%ux%u fmt=%u 已知=%d)",
+             slot, dst, dok ? "" : "非纹理 ", dok ? dd.Width : 0u, dok ? dd.Height : 0u, dok ? (unsigned)dd.Format : 0u, dk ? 1 : 0,
+             src, sok ? "" : "非纹理 ", sok ? sd.Width : 0u, sok ? sd.Height : 0u, sok ? (unsigned)sd.Format : 0u, sk ? 1 : 0);
+        if (dt) dt->Release();
+        if (st) st->Release();
+        return;
+    }
     // 绑定渲染目标的那一刻参数里就有视图数组，直接取用，比事后再问上下文更可靠。
     if (slot != 33 && slot != 34) return;
     if (!viewArray || numViews < 1) return;
@@ -466,6 +523,10 @@ static void hook_context_slots(ID3D11DeviceContext* ctx)
         { 13, (void*)&DwmCtxThunk13, &g_ctxOrig13 },
         { 33, (void*)&DwmCtxThunk33, &g_ctxOrig33 },
         { 34, (void*)&DwmCtxThunk34, &g_ctxOrig34 },
+        // 资源复制/解析槽位：用于发现合成目标究竟被拷到哪里去上屏。
+        { 46, (void*)&DwmCtxThunk46, &g_ctxOrig46 },
+        { 47, (void*)&DwmCtxThunk47, &g_ctxOrig47 },
+        { 57, (void*)&DwmCtxThunk57, &g_ctxOrig57 },
     };
 
     for (auto& it : items)
@@ -2150,6 +2211,7 @@ static void glass_apply_pending_target(void)
     if (!tex) return;
     ID3D11Texture2D* old = g_rtTex;
     g_rtTex = tex;
+    remember_known_tex(tex);
     g_rtDesc = desc;
     glass_pipe_release();
     const LONG n = InterlockedIncrement(&g_targetSwitches);
@@ -3547,6 +3609,7 @@ static void probe_backbuffer(void* self)
                 bb->GetDesc(&bd);
                 logf("背缓冲[%u] hr=0x%08lX tex=%p %ux%u fmt=%u 与自持目标相同=%d", idx, (unsigned long)hr, bb,
                      bd.Width, bd.Height, (unsigned)bd.Format, bb == g_rtTex ? 1 : 0);
+                remember_known_tex(bb);
                 if (bb != g_rtTex && g_rtTex && g_ctx && g_pipe.lastUsed > 0)
                 {
                     D3D11_BOX src = {};
