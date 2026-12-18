@@ -3725,11 +3725,7 @@ static DWORD WINAPI boot(LPVOID)
                 {
                     mc++;
                     if (mc <= 160)
-                    {
-                        char narrow[64] = {};
-                        WideCharToMultiByte(CP_ACP, 0, me.szModule, -1, narrow, sizeof(narrow) - 1, nullptr, nullptr);
-                        logf("模块 #%d: %s base=%p size=0x%lX", mc, narrow, me.modBaseAddr, (unsigned long)me.modBaseSize);
-                    }
+                        logf("模块 #%d: %s base=%p size=0x%lX", mc, (const char*)me.szModule, me.modBaseAddr, (unsigned long)me.modBaseSize);
                 } while (Module32Next(snap, &me));
                 logf("模块总数=%d", mc);
             }
