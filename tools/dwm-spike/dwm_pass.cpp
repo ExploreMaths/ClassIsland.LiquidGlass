@@ -5169,21 +5169,41 @@ static DWORD WINAPI boot(LPVOID)
             DWORD64 imgBase = 0;
             PRUNTIME_FUNCTION rf = RtlLookupFunctionEntry((DWORD64)p, &imgBase, nullptr);
             const int isBegin = (rf && rf->BeginAddress == rva) ? 1 : 0;
-            if (rf && !isBegin)
-                logf("d2d1 钩子 校验失败：rva 不是函数入口（所在函数起始 RVA=0x%X）", (unsigned)rf->BeginAddress);
             logf("d2d1 钩子 校验 rva=0x%X isBegin=%d 首字节=%02X %02X %02X %02X %02X %02X %02X %02X", (unsigned)rva, isBegin,
                  code[0], code[1], code[2], code[3], code[4], code[5], code[6], code[7]);
-            if (isBegin)
+            // 观测（run 50378853014）：该 RVA 不是函数入口，字节是 `48 81 E9 78 02 00 00 E9` =
+            // sub rcx,0x278; jmp rel32——一个 this 调整跳板。跟随跳转取真正的实现函数，校验它是函数入口后再挂钩。
+            void* hookAt = nullptr;
             {
-                MH_STATUS s = MH_CreateHook(p, (LPVOID)&DwmD2dHk, &g_d2dTramp);
+                unsigned char* q = (unsigned char*)p;
+                if (q[0] == 0x48 && q[1] == 0x81 && q[2] == 0xE9 && q[7] == 0xE9)
+                {
+                    int rel = 0;
+                    memcpy(&rel, q + 8, 4);
+                    void* tgt = (void*)(q + 12 + rel);
+                    DWORD64 tb = 0;
+                    PRUNTIME_FUNCTION trf = RtlLookupFunctionEntry((DWORD64)tgt, &tb, nullptr);
+                    const DWORD trva = (DWORD)((unsigned char*)tgt - (unsigned char*)d2d);
+                    const int tBegin = (trf && trf->BeginAddress == trva) ? 1 : 0;
+                    logf("d2d1 钩子 跳板目标=%p(偏移 0x%X) 是函数入口=%d", tgt, (unsigned)trva, tBegin);
+                    if (tBegin) hookAt = tgt;
+                }
+                else if (isBegin)
+                    hookAt = p;
+            }
+            if (hookAt)
+            {
+                MH_STATUS s = MH_CreateHook(hookAt, (LPVOID)&DwmD2dHk, &g_d2dTramp);
                 if (s == MH_OK)
                 {
-                    s = MH_EnableHook(p);
-                    logf("d2d1 钩子 target=%p tramp=%p 启用=%d", p, g_d2dTramp, (int)s);
+                    s = MH_EnableHook(hookAt);
+                    logf("d2d1 钩子 target=%p tramp=%p 启用=%d", hookAt, g_d2dTramp, (int)s);
                 }
                 else
                     logf("d2d1 钩子 创建失败 st=%d", (int)s);
             }
+            else
+                logf("d2d1 钩子 未找到可挂在函数入口上的地址，跳过");
         }
         else
             logf("d2d1 钩子 找不到 d2d1.dll");
