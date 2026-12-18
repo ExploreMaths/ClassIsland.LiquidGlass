@@ -4058,24 +4058,25 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
     static volatile LONG calls = 0;
     const LONG callNo = InterlockedIncrement(&calls);
     glass_trace_push(109);
-    if (callNo <= 8)
-        logf("dcomp 表面呈现后置钩子 #%ld 进入 inLegacyPresent=%ld inPayload=%ld ready=%d ctx=%p rt=%p out=%p used=%u",
-             (long)callNo, (long)InterlockedCompareExchange(&g_inLegacyPresent, 0, 0),
+    if (callNo <= 4)
+    {
+        logf("dcomp 表面呈现后置钩子 #%ld tid=%lu ctxTid=%ld inPayload=%ld ready=%d rt=%p out=%p used=%u",
+             (long)callNo, (unsigned long)GetCurrentThreadId(),
+             (long)InterlockedCompareExchange(&g_ctxTid, 0, 0),
              (long)InterlockedCompareExchange(&g_inPayload, 0, 0), g_ready ? 1 : 0,
-             (void*)g_ctx, (void*)g_rtTex, (void*)g_pipe.out, (unsigned)g_pipe.lastUsed);
-    if (InterlockedCompareExchange(&g_inLegacyPresent, 0, 0) == 0) return;
+             (void*)g_rtTex, (void*)g_pipe.out, (unsigned)g_pipe.lastUsed);
+        glass_trace_dump("dcomp 表面呈现时序列");
+    }
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
     InterlockedExchange(&g_inPayload, 1);
     const UINT n = glass_restore_bands_to_rt();
     InterlockedExchange(&g_inPayload, 0);
     if (n > 0 && g_pipe.probeValid == false) g_pipe.probeValid = true;
-    static LONG logged = 0;
-    if (n > 0 && logged < 6)
-    {
-        logged++;
-        logf("dcomp 表面呈现返回后已把 %u 个玻璃条带拷回渲染目标", n);
-    }
+    static volatile LONG logged = 0;
+    const LONG lc = InterlockedIncrement(&logged);
+    if (lc <= 12)
+        logf("dcomp 表面呈现返回后已把 %u 个玻璃条带拷回渲染目标 #%ld", n, (long)lc);
 }
 
 // CLegacySwapChain::Present 里 [this+0x108] 指向的 DXGI 交换链（只是旧合成链的呈现缓冲，不上屏）。
