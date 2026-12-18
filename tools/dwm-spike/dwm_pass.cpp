@@ -49,6 +49,9 @@ static D3D11_TEXTURE2D_DESC g_pendingDesc = {};
 static volatile LONG g_hasPendingTarget = 0;
 static volatile LONG g_ready = 0;
 static volatile LONG g_stop = 0;
+// 崩溃定位：记录当前执行阶段；配合 payload_veh 判断崩溃发生在哪一步。
+static volatile const char* g_stage = "boot";
+#define STAGE(x) (g_stage = (x))
 static HANDLE g_firstHit = nullptr;
 static void* g_self = nullptr;
 
@@ -3055,10 +3058,7 @@ static const char* which_module(const void* p, unsigned long* rva)
     return out;
 }
 
-// 崩溃定位：记录当前阶段，并在访问违例时把栈上的返回地址落到日志里。
-static volatile const char* g_stage = "boot";
-#define STAGE(x) (g_stage = (x))
-
+// 崩溃定位：访问违例时把栈上的返回地址落到日志里（g_stage 定义在文件前部）。
 static LONG CALLBACK payload_veh(PEXCEPTION_POINTERS ep)
 {
     if (!ep || !ep->ExceptionRecord || !ep->ContextRecord) return EXCEPTION_CONTINUE_SEARCH;
