@@ -694,4 +694,136 @@ DwmAfterThunk8 PROC
     ret
 DwmAfterThunk8 ENDP
 
+
+; dcomp 表面呈现后置跳板：先原样执行原函数（会合成/提交桌面表面），返回后再调用 C 侧把玻璃条带
+; 从输出纹理拷回渲染目标，赌上屏翻转发生在这串表面呈现调用之后。
+EXTERN DwmAfterCsSurfacePresentTick:PROC
+DwmAfterThunk29 PROC
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    sub     rsp, 28h
+    call    qword ptr [g_discTramp29]
+    add     rsp, 28h
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    call    DwmAfterCsSurfacePresentTick
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    ret
+DwmAfterThunk29 ENDP
+
+DwmAfterThunk45 PROC
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    sub     rsp, 28h
+    call    qword ptr [g_discTramp45]
+    add     rsp, 28h
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    call    DwmAfterCsSurfacePresentTick
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    ret
+DwmAfterThunk45 ENDP
+
 END

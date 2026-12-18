@@ -41,6 +41,8 @@ static volatile DWORD g_t0 = 0;
 static volatile LONG g_framesDrawn = 0;
 // 载荷自己在合成线程上绑定离屏渲染目标时置 1，避免把自绘目标误当成桌面合成目标。
 static volatile LONG g_inPayload = 0;
+// 合成线程当前是否正处在 CLegacySwapChain::Present(id2) 的函数体里（dcomp 的 29/45 表面呈现就发生在这段期间）。
+static volatile LONG g_inLegacyPresent = 0;
 static volatile LONG g_targetSwitches = 0;
 static volatile LONG g_targetRejects = 0;
 /// 最近一次跟随目标切换的触发来源（只用于日志定位：绑定槽位 / 跟随绑定 / 后备缓冲）。
@@ -92,6 +94,8 @@ extern "C" {
 void* g_trampoline = nullptr;
 void DwmPassThunk(void);
 void DwmAfterThunk8(void);
+void DwmAfterThunk29(void);
+void DwmAfterThunk45(void);
 void* g_presentTrampoline = nullptr;
 void DwmPresentThunk(void);
 void* g_discTramp2 = nullptr;
@@ -3991,17 +3995,10 @@ static void probe_backbuffer(void* self)
 
 /// RenderAndPresent 返回后的绘制入口：CRenderTargetManager::RenderAndPresent 的函数体会重绘整帧并呈现，
 /// 之前画在渲染目标上的玻璃会被覆盖。这里在它返回之后把玻璃画进同一个渲染目标，争取赶在最终提交前上屏。
-extern "C" void DwmAfterRenderAndPresentTick(void* self)
+/// 把最近一帧画好的玻璃条带从输出纹理（g_pipe.out）原样拷回 DWM 渲染目标（g_rtTex）。
+/// 调用方负责 g_inPayload 保护与状态恢复。返回成功拷贝的条带数。
+static UINT glass_restore_bands_to_rt()
 {
-    static volatile LONG afterCalls = 0;
-    const LONG c = InterlockedIncrement(&afterCalls);
-    glass_trace_push(108);
-    if (c <= 4 || c % 240 == 0)
-        logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
-    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
-    // 这里不做任何状态改动，也不重跑着色器：只把上次画好的玻璃条带从输出纹理拷回渲染目标。
-    InterlockedExchange(&g_inPayload, 1);
     const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
     UINT n = 0;
     for (UINT i = 0; i < g_pipe.lastUsed; i++)
@@ -4019,7 +4016,23 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
             n++;
         }
     }
-    g_ctx->Flush();
+    if (n > 0) g_ctx->Flush();
+    return n;
+}
+
+extern "C" void DwmAfterRenderAndPresentTick(void* self)
+{
+    static volatile LONG afterCalls = 0;
+    const LONG c = InterlockedIncrement(&afterCalls);
+    glass_trace_push(108);
+    InterlockedExchange(&g_inLegacyPresent, 0);
+    if (c <= 4 || c % 240 == 0)
+        logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    // 这里不做任何状态改动，也不重跑着色器：只把上次画好的玻璃条带从输出纹理拷回渲染目标。
+    InterlockedExchange(&g_inPayload, 1);
+    const UINT n = glass_restore_bands_to_rt();
     InterlockedExchange(&g_inPayload, 0);
     if (n > 0 && g_pipe.probeValid == false)
     {
@@ -4032,6 +4045,29 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     {
         logged++;
         logf("RenderAndPresent 返回后已把 %u 个玻璃条带从输出纹理拷回渲染目标", n);
+    }
+}
+
+/// dcomp 的 PresentSurfaceFactories(29) / CSurfaceFactory::Present(45) 返回后的回拷入口。
+/// 观测（run 50366049934）：进入 CLegacySwapChain::Present(id2) 后渲染目标立刻被重写成干净桌面，
+/// 随后 dcomp 线程（与合成线程不同）出现一串 29/45 调用，之后 RenderAndPresent 才返回。
+/// 如果上屏的翻转发生在这串表面呈现调用之后，那么只有在这串调用过程中把玻璃拷回渲染目标，
+/// 玻璃才会留在最终上屏的画面上（此前在 id2 入口、108 处的写入都被这串调用重写掉了）。
+extern "C" void DwmAfterCsSurfacePresentTick(void)
+{
+    glass_trace_push(109);
+    if (InterlockedCompareExchange(&g_inLegacyPresent, 0, 0) == 0) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    InterlockedExchange(&g_inPayload, 1);
+    const UINT n = glass_restore_bands_to_rt();
+    InterlockedExchange(&g_inPayload, 0);
+    if (n > 0 && g_pipe.probeValid == false) g_pipe.probeValid = true;
+    static LONG logged = 0;
+    if (n > 0 && logged < 6)
+    {
+        logged++;
+        logf("dcomp 表面呈现返回后已把 %u 个玻璃条带拷回渲染目标", n);
     }
 }
 
@@ -4243,6 +4279,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id == 2)
     {
+        InterlockedExchange(&g_inLegacyPresent, 1);
         {
             void* chNow = nullptr;
             if (safe_read_ptr((const char*)self + 0x108, &chNow) && chNow)
@@ -4984,7 +5021,7 @@ static DWORD WINAPI boot(LPVOID)
             { "dcomp!DirectComposition::CDeviceTextureManagerD3D12::Present", (void*)&DwmDiscThunk26, &g_discTramp26 },
             { "dcomp!DirectComposition::CDevice::RenderVisual", (void*)&DwmDiscThunk27, &g_discTramp27 },
             { "dcomp!DirectComposition::CDevice::ForceRender", (void*)&DwmDiscThunk28, &g_discTramp28 },
-            { "dcomp!DirectComposition::CDevice::PresentSurfaceFactories", (void*)&DwmDiscThunk29, &g_discTramp29 },
+            { "dcomp!DirectComposition::CDevice::PresentSurfaceFactories", (void*)&DwmAfterThunk29, &g_discTramp29 },
             { "dcomp!DirectComposition::CDxDevice::PresentCompositionBuffers", (void*)&DwmDiscThunk30, &g_discTramp30 },
             { "dcomp!Flip::CFlipProducer::Present", (void*)&DwmDiscThunk31, &g_discTramp31 },
             { "dcomp!Flip::CFlipProducer::PresentCancel", (void*)&DwmDiscThunk32, &g_discTramp32 },
@@ -5000,7 +5037,7 @@ static DWORD WINAPI boot(LPVOID)
             { "dcomp!DirectComposition::CDevice::CreateDDisplayRenderTarget", (void*)&DwmDiscThunk42, &g_discTramp42 },
             { "dcomp!CPresentationManager::AddBuffer", (void*)&DwmDiscThunk43, &g_discTramp43 },
             { "dcomp!DirectComposition::CAtlasSurfacePool::CommitRendering", (void*)&DwmDiscThunk44, &g_discTramp44 },
-            { "dcomp!DirectComposition::CSurfaceFactory::Present", (void*)&DwmDiscThunk45, &g_discTramp45 },
+            { "dcomp!DirectComposition::CSurfaceFactory::Present", (void*)&DwmAfterThunk45, &g_discTramp45 },
             { "CCompSwapChain::Present", (void*)&DwmDiscThunk46, &g_discTramp46 },
             { "CDDisplaySwapChain::ExecutePresent", (void*)&DwmDiscThunk47, &g_discTramp47 },
             { "CConversionSwapChain::Present", (void*)&DwmDiscThunk48, &g_discTramp48 },
