@@ -3910,6 +3910,41 @@ extern "C" void DwmDiscTick(void* self, int id)
         }
         // 实验：若 CComposition::PostRender 的回调发生在呈现之后，在那里画的玻璃会被下一帧覆盖；
         // 改在 CLegacySwapChain::Present 入口、真正提交呈现之前再画一次，验证玻璃能否随之上一屏。
+        // 以交换链后备缓冲为准跟随：它才是真正被扫出上屏的表面（早期取证里它与自持目标是同一张纹理）。
+        // 换壁纸时 DWM 会重建呈现资源、换掉后备缓冲，而这次重建的绑定不经过挂钩的绑定槽位；
+        // 只靠绑定回调会继续画进已经不上屏的旧纹理，屏幕上玻璃整块消失。
+        if (onCtx && g_ctx && g_rtTex && g_dev)
+        {
+            __try
+            {
+                void* ch = nullptr;
+                if (safe_read_ptr((const char*)self + 0x108, &ch) && ch)
+                {
+                    IDXGISwapChain* sc = (IDXGISwapChain*)ch;
+                    ID3D11Texture2D* bb = nullptr;
+                    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                    {
+                        if (bb != g_rtTex)
+                        {
+                            ID3D11RenderTargetView* rtv = nullptr;
+                            if (SUCCEEDED(g_dev->CreateRenderTargetView(bb, nullptr, &rtv)) && rtv)
+                            {
+                                static volatile LONG followLogs = 0;
+                                if (InterlockedIncrement(&followLogs) <= 6)
+                                    logf("交换链后备缓冲与自持目标不同，改以后备缓冲为准：%p（旧 %p）", bb, g_rtTex);
+                                glass_switch_target(rtv);
+                                rtv->Release();
+                            }
+                        }
+                        bb->Release();
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                logf("跟随交换链后备缓冲发生异常");
+            }
+        }
         if (onCtx && g_ready && g_ctx && g_rtTex && g_band && !g_inPayload)
         {
             STAGE("present-draw");
