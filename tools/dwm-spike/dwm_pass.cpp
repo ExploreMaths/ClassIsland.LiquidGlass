@@ -3767,7 +3767,23 @@ extern "C" void DwmDiscTick(void* self, int id)
     if (id == 2)
     {
         const bool onCtx = GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
-        InterlockedIncrement(&g_presentId2);
+        const LONG pid2 = InterlockedIncrement(&g_presentId2);
+        // 呈现线程与合成线程是否同一条：拷贝玻璃区只在合成线程上做，一旦 DWM 把呈现换到别的线程，
+        // 画进 1088 目标（非上屏缓冲）的玻璃就再也不会被搬上屏，表现为「玻璃消失但载荷还在画」。
+        {
+            const DWORD tid = GetCurrentThreadId();
+            const DWORD ctid = (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
+            static volatile LONG seenTid = 0;
+            static volatile LONG threadLogs = 0;
+            if ((LONG)tid != InterlockedCompareExchange(&seenTid, 0, 0))
+            {
+                InterlockedExchange(&seenTid, (LONG)tid);
+                if (InterlockedIncrement(&threadLogs) <= 12)
+                    logf("呈现线程 tid=%lu 合成线程 tid=%lu 一致=%d（第 %ld 次呈现）", tid, ctid, tid == ctid ? 1 : 0, (long)pid2);
+            }
+            if (pid2 % 200 == 0)
+                logf("呈现计数 %ld 线程=%lu 合成=%lu 一致=%d 自持=%p", (long)pid2, tid, ctid, tid == ctid ? 1 : 0, g_rtTex);
+        }
         // 呈现探针：目标切换后 DWM 会重建成新的合成目标，此时要分清两种情况——
         // 一是 DWM 这一帧合成的后备缓冲里根本没有玻璃（说明我们画的不是上屏目标），
         // 二是缓冲里已经有玻璃（说明画对了，问题出在别处）。同一坐标回读两边像素即可判定。
