@@ -154,6 +154,10 @@ void* g_discTramp51 = nullptr;
 void* g_discTramp52 = nullptr;
 void* g_discTramp53 = nullptr;
 void* g_discTramp54 = nullptr;
+void* g_discTramp55 = nullptr;
+void* g_discTramp56 = nullptr;
+void* g_discTramp57 = nullptr;
+void* g_discTramp58 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
@@ -207,6 +211,10 @@ void DwmDiscThunk51(void);
 void DwmDiscThunk52(void);
 void DwmDiscThunk53(void);
 void DwmDiscThunk54(void);
+void DwmDiscThunk55(void);
+void DwmDiscThunk56(void);
+void DwmDiscThunk57(void);
+void DwmDiscThunk58(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -3254,6 +3262,8 @@ static void glass_trace_dump(const char* why)
     logf("%s", buf);
 }
 
+static void log_stack(const char* tag, int maxFrames);   // 定义在文件后部，这里提前声明供各钩子打调用栈
+
 extern "C" void DwmPassTick(void* self)
 {
     glass_trace_push(1);
@@ -3264,6 +3274,7 @@ extern "C" void DwmPassTick(void* self)
         g_self = self;
         if (g_firstHit) SetEvent(g_firstHit);
     }
+    if (n <= 2) log_stack("PostRender 栈", 16);
 
     if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
     if (!g_ctx) return;
@@ -4087,6 +4098,7 @@ extern "C" void DwmD2dTick(void)
     static volatile LONG c = 0;
     const LONG n = InterlockedIncrement(&c);
     glass_trace_push(111);
+    if (n <= 2) log_stack("d2d1 虚方法 栈", 18);
     if (n <= 12 || (n % 720) == 0)
         logf("d2d1 虚方法 #%ld tid=%lu inPayload=%ld", (long)n, (unsigned long)GetCurrentThreadId(),
              (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
@@ -4100,6 +4112,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     static volatile LONG calls = 0;
     const LONG c = InterlockedIncrement(&calls);
     glass_trace_push(110);
+    if (c <= 2) log_stack("LegacyPresent 返回后 栈", 18);
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
     InterlockedExchange(&g_inPayload, 1);
@@ -4159,6 +4172,7 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     static volatile LONG afterCalls = 0;
     const LONG c = InterlockedIncrement(&afterCalls);
     glass_trace_push(108);
+    if (c <= 2) log_stack("RenderAndPresent 返回后 栈", 18);
     InterlockedExchange(&g_inLegacyPresent, 0);
     if (c <= 4 || c % 240 == 0)
         logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
@@ -4192,6 +4206,7 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
     static volatile LONG calls = 0;
     const LONG callNo = InterlockedIncrement(&calls);
     glass_trace_push(109);
+    if (callNo <= 2) log_stack("dcomp 表面呈现返回后 栈", 18);
     if (callNo <= 4)
     {
         logf("dcomp 表面呈现后置钩子 #%ld tid=%lu ctxTid=%ld inPayload=%ld ready=%d rt=%p out=%p used=%u",
@@ -4330,7 +4345,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
     static volatile LONG hits[64] = {};
-    if (id < 1 || id > 54) return;
+    if (id < 1 || id > 58) return;
     glass_trace_push(id);
     const LONG n = InterlockedIncrement(&hits[id]);
     // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
@@ -4362,6 +4377,12 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id < 9 && (n <= 3 || n == 9 || n == 100 || n == 1000))
         logf("钩子 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
+    if (n <= 2 && (id == 5 || id == 6))
+    {
+        char tag[48];
+        snprintf(tag, sizeof(tag), "钩子 id=%d #%ld 栈", id, (long)n);
+        log_stack(tag, 18);
+    }
     // 候选呈现链的内部对象不做内存扫描（避免误调方法导致 DWM 停帧或崩溃）；
     // 只记录命中次数与入口 this，足以确认哪些呈现相关函数真的在 DWM 出帧时被调用。
     if (id >= 9)
@@ -5188,6 +5209,11 @@ static DWORD WINAPI boot(LPVOID)
             { "Present_DFlip", (void*)&DwmDiscThunk52, &g_discTramp52 },
             { "Present_Legacy", (void*)&DwmDiscThunk53, &g_discTramp53 },
             { "CConversionSwapChain::ConvertSingleResource", (void*)&DwmDiscThunk54, &g_discTramp54 },
+            // 诊断第三轮：桌面场景树/合成主循环里从未挂过的候选，确认「整帧桌面是在哪个函数里画出来的」。
+            { "CComposeTop::FullRender", (void*)&DwmDiscThunk55, &g_discTramp55 },
+            { "CComposeTop::RenderWorker", (void*)&DwmDiscThunk56, &g_discTramp56 },
+            { "CVisual::RenderContent", (void*)&DwmDiscThunk57, &g_discTramp57 },
+            { "CComposition::PreRender", (void*)&DwmDiscThunk58, &g_discTramp58 },
         };
         HMODULE dcompMod = GetModuleHandleA("dcomp.dll");
         for (int i = 0; i < (int)(sizeof(specs) / sizeof(specs[0])); i++)

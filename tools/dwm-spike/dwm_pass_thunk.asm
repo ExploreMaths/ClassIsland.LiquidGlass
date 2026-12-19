@@ -62,6 +62,10 @@ EXTERN g_discTramp51:QWORD
 EXTERN g_discTramp52:QWORD
 EXTERN g_discTramp53:QWORD
 EXTERN g_discTramp54:QWORD
+EXTERN g_discTramp55:QWORD
+EXTERN g_discTramp56:QWORD
+EXTERN g_discTramp57:QWORD
+EXTERN g_discTramp58:QWORD
 EXTERN DwmCtxTick:PROC
 EXTERN g_trampoline:QWORD
 EXTERN g_ctxOrig12:QWORD
@@ -577,6 +581,26 @@ DwmDiscThunk54 PROC
     DwmDiscSaveAndCall 54
     jmp     qword ptr [g_discTramp54]
 DwmDiscThunk54 ENDP
+
+DwmDiscThunk55 PROC
+    DwmDiscSaveAndCall 55
+    jmp     qword ptr [g_discTramp55]
+DwmDiscThunk55 ENDP
+
+DwmDiscThunk56 PROC
+    DwmDiscSaveAndCall 56
+    jmp     qword ptr [g_discTramp56]
+DwmDiscThunk56 ENDP
+
+DwmDiscThunk57 PROC
+    DwmDiscSaveAndCall 57
+    jmp     qword ptr [g_discTramp57]
+DwmDiscThunk57 ENDP
+
+DwmDiscThunk58 PROC
+    DwmDiscSaveAndCall 58
+    jmp     qword ptr [g_discTramp58]
+DwmDiscThunk58 ENDP
 
 EXTERN DwmScTick:PROC
 EXTERN g_scTramp8:QWORD
