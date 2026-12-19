@@ -4703,6 +4703,15 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
              (void*)g_rtTex, (void*)g_pipe.out, (unsigned)g_pipe.lastUsed);
         glass_trace_dump("dcomp 表面呈现时序列");
     }
+    // 诊断：dcomp 线程做表面呈现时，自持目标（交换链 bb0）此刻是「玻璃帧」还是「干净桌面」。
+    // 若此刻已是干净桌面，说明这一帧在到 dcomp 之前就被重写/换成了另一份内容（我们画在 121/123 的像素没进去）。
+    if (callNo > 4 && (callNo % 32) == 0 && g_ready && g_rtTex)
+    {
+        const int st = glass_probe_state();
+        logf("dcomp 表面呈现 #%ld tid=%lu 探针=%d 自持=%p 绑定线程=%ld", (long)callNo,
+             (unsigned long)GetCurrentThreadId(), st, (void*)g_rtTex,
+             (long)InterlockedCompareExchange(&g_ctxTid, 0, 0));
+    }
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
     InterlockedExchange(&g_inPayload, 1);
