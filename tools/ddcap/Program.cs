@@ -35,22 +35,33 @@ internal static unsafe class Program
             return 1;
         }
 
-        var waitMs = args.Length > 1 ? int.Parse(args[1]) : 2500;
+        // trace 模式的参数位置与单图模式不同（args[1] 是 CSV 路径，args[2] 是持续毫秒数），
+        // 所以 waitMs 不能在分支之前直接 int.Parse(args[1])——那会把 CSV 路径当数字解析。
+        int waitMs;
         var samples = new List<(int X, int Y)>();
-        for (var i = traceMode ? 3 : 2; i < args.Length; i++)
-        {
-            var p = args[i].Split(',');
-            if (p.Length == 2) samples.Add((int.Parse(p[0]), int.Parse(p[1])));
-        }
         if (traceMode)
         {
-            // trace 的参数位置与单图模式不同：args[1] 是 CSV 路径，args[2] 是持续毫秒数。
             outPath = args[1];
             waitMs = int.Parse(args[2]);
+            for (var i = 3; i < args.Length; i++)
+            {
+                var p = args[i].Split(',');
+                if (p.Length == 2) samples.Add((int.Parse(p[0]), int.Parse(p[1])));
+            }
+
             if (samples.Count == 0)
             {
                 Console.WriteLine("usage: ddcap trace <out.csv> <durationMs> <x,y> [x,y ...]");
                 return 1;
+            }
+        }
+        else
+        {
+            waitMs = args.Length > 1 ? int.Parse(args[1]) : 2500;
+            for (var i = 2; i < args.Length; i++)
+            {
+                var p = args[i].Split(',');
+                if (p.Length == 2) samples.Add((int.Parse(p[0]), int.Parse(p[1])));
             }
         }
 
