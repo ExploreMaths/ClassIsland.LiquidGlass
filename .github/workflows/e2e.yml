@@ -1821,8 +1821,11 @@ jobs:
               if ($r.R0 -gt 150 -and $r.B0 -lt 90) { $wallState += 'R' } elseif ($r.B0 -gt 150 -and $r.R0 -lt 90) { $wallState += 'B' } else { $wallState += 'X' }
               if ($r.R1 -gt $r.B1 + 25) { $glassState += 'R' } elseif ($r.B1 -gt $r.R1 + 25) { $glassState += 'B' } else { $glassState += 'X' }
             }
-            $trans = 0; $glassTrans = 0; $bad = 0; $badDetail = @()
+            $trans = 0; $glassTrans = 0; $bad = 0; $badDetail = @(); $noGlass = 0
             for ($i = 1; $i -lt $rows.Count; $i++) {
+              # 玻璃采样点必须和裸壁纸点不同色：两者完全相同说明玻璃根本没画到采样点上
+              # （例如玻璃消失、或画到了别的目标），否则「玻璃=壁纸本色」会被状态分类当成同帧而假通过。
+              if ([math]::Abs($rows[$i].R1 - $rows[$i].R0) -le 2 -and [math]::Abs($rows[$i].G1 - $rows[$i].G0) -le 2 -and [math]::Abs($rows[$i].B1 - $rows[$i].B0) -le 2) { $noGlass++ }
               if ($wallState[$i] -ne $wallState[$i - 1] -and $wallState[$i] -ne 'X' -and $wallState[$i - 1] -ne 'X') {
                 $trans++
                 if ($glassState[$i] -ne $wallState[$i]) {
@@ -1832,6 +1835,7 @@ jobs:
               }
               if ($glassState[$i] -ne $glassState[$i - 1] -and $glassState[$i] -ne 'X' -and $glassState[$i - 1] -ne 'X') { $glassTrans++ }
             }
+            if ($noGlass -gt 0) { throw ("同帧轨迹里玻璃采样点与裸壁纸点同色的帧有 {0} 个（玻璃没有画在采样点上，无法判定同帧）" -f $noGlass) }
             Write-Host ("同帧翻转：DD 帧 {0}，壁纸点切换 {1} 次，玻璃点切换 {2} 次，错帧 {3}；壁纸点 RGB=({4},{5},{6})→({7},{8},{9})，玻璃点 RGB=({10},{11},{12})→({13},{14},{15})" -f `
               $rows.Count, $trans, $glassTrans, $bad, `
               $rows[0].R0, $rows[0].G0, $rows[0].B0, $rows[-1].R0, $rows[-1].G0, $rows[-1].B0, `
