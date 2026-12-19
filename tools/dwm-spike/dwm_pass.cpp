@@ -4093,11 +4093,41 @@ static UINT glass_restore_bands_to_rt()
     return n;
 }
 
+/// 诊断：读取自持目标探测点当前是否仍是「上次画完的玻璃像素」。
+/// 返回 1=玻璃完好，0=已被重绘，-1=无法判定。
+static int glass_probe_state()
+{
+    if (!g_rtTex || !g_pipe.probeValid) return -1;
+    unsigned char px[4] = {};
+    if (!read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, px)) return -1;
+    return (px[0] == g_pipe.probePx[0] && px[1] == g_pipe.probePx[1] &&
+            px[2] == g_pipe.probePx[2] && px[3] == g_pipe.probePx[3]) ? 1 : 0;
+}
+
+/// 诊断：观察「画进去的玻璃像素」在后续各钩子处是否还活着（只记录状态变化点）。
+static void glass_watch_state(const char* tag, int id)
+{
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    const int st = glass_probe_state();
+    if (st < 0) return;
+    static volatile LONG lastSt = -1;
+    const LONG prev = InterlockedExchange(&lastSt, st);
+    if (st != prev)
+    {
+        static volatile LONG logs = 0;
+        const LONG l = InterlockedIncrement(&logs);
+        if (l <= 80)
+            logf("探针状态 %s(id=%d): %s（玻璃像素=%02X%02X%02X）", tag, id,
+                 st == 1 ? "玻璃完好" : "已被重绘", g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2]);
+    }
+}
+
 extern "C" void DwmD2dTick(void)
 {
     static volatile LONG c = 0;
     const LONG n = InterlockedIncrement(&c);
     glass_trace_push(111);
+    glass_watch_state("d2d1虚方法", 111);
     if (n <= 2) log_stack("d2d1 虚方法 栈", 18);
     if (n <= 12 || (n % 720) == 0)
         logf("d2d1 虚方法 #%ld tid=%lu inPayload=%ld", (long)n, (unsigned long)GetCurrentThreadId(),
@@ -4112,6 +4142,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     static volatile LONG calls = 0;
     const LONG c = InterlockedIncrement(&calls);
     glass_trace_push(110);
+    glass_watch_state("LegacyPresent返回后", 110);
     if (c <= 2) log_stack("LegacyPresent 返回后 栈", 18);
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
@@ -4172,6 +4203,7 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     static volatile LONG afterCalls = 0;
     const LONG c = InterlockedIncrement(&afterCalls);
     glass_trace_push(108);
+    glass_watch_state("RenderAndPresent返回后", 108);
     if (c <= 2) log_stack("RenderAndPresent 返回后 栈", 18);
     InterlockedExchange(&g_inLegacyPresent, 0);
     if (c <= 4 || c % 240 == 0)
@@ -4382,6 +4414,58 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
         char tag[48];
         snprintf(tag, sizeof(tag), "钩子 id=%d #%ld 栈", id, (long)n);
         log_stack(tag, 18);
+    }
+    if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
+        glass_watch_state("disc", id);
+    // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
+    // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
+    if (id == 6 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0) &&
+        InterlockedCompareExchange(&g_inPayload, 0, 0) == 0)
+    {
+        InterlockedExchange(&g_inPayload, 1);
+        __try
+        {
+            if (g_ready && g_ctx)
+            {
+                glass_follow_bound_target();
+                glass_apply_pending_target();
+                static volatile LONG rtLogs = 0;
+                if (InterlockedIncrement(&rtLogs) <= 6)
+                {
+                    ID3D11RenderTargetView* rtv = nullptr;
+                    g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
+                    if (rtv)
+                    {
+                        ID3D11Resource* res = nullptr;
+                        rtv->GetResource(&res);
+                        ID3D11Texture2D* tex = nullptr;
+                        if (res && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) && tex)
+                        {
+                            D3D11_TEXTURE2D_DESC d = {};
+                            tex->GetDesc(&d);
+                            logf("6入口 当前绑定=%p %ux%u 同自持=%d（自持=%p）", tex, d.Width, d.Height, tex == g_rtTex ? 1 : 0, g_rtTex);
+                            tex->Release();
+                        }
+                        if (res) res->Release();
+                        rtv->Release();
+                    }
+                    else logf("6入口 没有绑定渲染目标");
+                }
+                const int before = glass_probe_state();
+                g_lastDrawMs = 0; // 绕过 8ms 节流，确保这一帧一定画
+                const bool drawn = glass_pipe_frame();
+                const int after = glass_probe_state();
+                static volatile LONG drawLogs = 0;
+                const LONG dl = InterlockedIncrement(&drawLogs);
+                if (dl <= 12)
+                    logf("6入口 绘制=%d 画前探针=%d 画后探针=%d", drawn ? 1 : 0, before, after);
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER)
+        {
+            logf("6入口 绘制玻璃发生异常");
+        }
+        InterlockedExchange(&g_inPayload, 0);
     }
     // 候选呈现链的内部对象不做内存扫描（避免误调方法导致 DWM 停帧或崩溃）；
     // 只记录命中次数与入口 this，足以确认哪些呈现相关函数真的在 DWM 出帧时被调用。
