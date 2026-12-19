@@ -119,6 +119,10 @@ unsigned long long g_outerPresentHr = 0;   // 外层 Present 包装本次返回�
 void* g_outerPresentRet = nullptr;         // 外层 Present 包装原本的返回地址（返回跳板用）
 }
 void DwmDxgiPresentThunk(void);
+void* g_corePresentTrampA = nullptr;   // 内层真 Present 实现（dxgi+0x2CA0）跳板
+void* g_corePresentTrampB = nullptr;   // 内层 Present1 实现（dxgi+0x51D80）跳板
+void DwmCorePresentThunkA(void);
+void DwmCorePresentThunkB(void);
 extern "C" void DwmDxgiPresentTick(void* swapchain);
 static void try_hook_dxgi_present(void* comboThis);
 extern "C" void DwmInnerPresentPreTick(void);
@@ -4368,6 +4372,56 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
 /// 诊断：D2D 冲刷（真正的画面绘制）之后、翻转移交之前——dxgi 交换链 Present 实现的入口。
 /// 前几轮实测：PostRender 里画的玻璃会被 CVisual::RenderContent/D2D 冲刷覆盖；6 入口（冲刷前）画的也会被
 /// 同一次冲刷覆盖；只有这里写入的玻璃才在「最终画面」里，随后该调用把后备缓冲翻转上屏。
+/// 内层真 Present 实现的公共入口处理：只做探测回读 + 画玻璃，不碰交换链对象指针
+/// （内层实现收到的 this 是 dxgi 内部对象，不是 IDXGISwapChain 接口指针）。
+static void core_present_entry(const char* tag)
+{
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_dev) return;
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        glass_follow_bound_target();
+        glass_apply_pending_target();
+        const int before = glass_probe_state();
+        g_lastDrawMs = 0; // 绕过 8ms 节流，确保这一帧一定画
+        const bool drawn = glass_pipe_frame();
+        const int after = glass_probe_state();
+        static volatile LONG drawLogs = 0;
+        const LONG dl = InterlockedIncrement(&drawLogs);
+        if (dl <= 12 || (dl % 200) == 0)
+            logf("%s 绘制=%d 画前探针=%d 画后探针=%d", tag, drawn ? 1 : 0, before, after);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("%s 绘制玻璃发生异常", tag);
+    }
+    InterlockedExchange(&g_inPayload, 0);
+}
+
+extern "C" void DwmCorePresentTickA(void* self)
+{
+    static volatile LONG c = 0;
+    const LONG n = InterlockedIncrement(&c);
+    glass_trace_push(124);
+    if (n <= 8 || (n % 200) == 0)
+        logf("内层真 Present 实现(dxgi+0x2CA0) 入口 #%ld tid=%lu this=%p inPayload=%ld", (long)n,
+             (unsigned long)GetCurrentThreadId(), self, (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+    core_present_entry("内层真Present");
+}
+
+extern "C" void DwmCorePresentTickB(void* self)
+{
+    static volatile LONG c = 0;
+    const LONG n = InterlockedIncrement(&c);
+    glass_trace_push(125);
+    if (n <= 8 || (n % 200) == 0)
+        logf("内层 Present1 实现(dxgi+0x51D80) 入口 #%ld tid=%lu this=%p inPayload=%ld", (long)n,
+             (unsigned long)GetCurrentThreadId(), self, (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+    core_present_entry("内层Present1");
+}
+
 extern "C" void DwmDxgiPresentTick(void* swapchain)
 {
     static volatile LONG hits = 0;
@@ -4622,6 +4676,47 @@ static void try_hook_dxgi_present(void* comboThis)
                 ok = (es == MH_OK);
             }
             else logf("DXGI 真 Present 创建钩子失败 st=%d", (int)hs);
+            // 外层 Present/Present1 只是转发层（mov rcx,[rcx+0x40]; ... jmp 内部虚表槽）：
+            // 外层 Present（vt+0x40）实测每帧 0 命中 —— d2d1 里那条呈现路径可能直接拿内部对象调用。
+            // 所以继续追内部对象（sc+0x40）的虚表：+0x40=真 Present 实现，+0x90=Present1 实现，都挂上。
+            {
+                void* p40 = nullptr; void* p40vt = nullptr;
+                void* corePres = nullptr; void* corePres1 = nullptr;
+                if (safe_read_ptr((const char*)sc + 0x40, &p40) && p40 &&
+                    safe_read_ptr(p40, &p40vt) && p40vt &&
+                    safe_read_ptr((const char*)p40vt + 0x40, &corePres) && corePres &&
+                    safe_read_ptr((const char*)p40vt + 0x90, &corePres1) && corePres1)
+                {
+                    // corePres 通常是 this 调整 thunk：48 83 E9 78 E9 rel32（sub rcx,0x78; jmp rel32），跟到真正入口。
+                    void* corePresReal = corePres;
+                    const unsigned char* cb = (const unsigned char*)corePres;
+                    __try
+                    {
+                        if (cb[0] == 0x48 && cb[1] == 0x83 && cb[2] == 0xE9 && cb[3] == 0x78 && cb[4] == 0xE9)
+                        {
+                            int rel = 0;
+                            memcpy(&rel, cb + 5, 4);
+                            corePresReal = (void*)(cb + 9 + rel);
+                        }
+                    }
+                    __except (EXCEPTION_EXECUTE_HANDLER) {}
+                    unsigned long rA = 0, rB = 0, rT = 0;
+                    const char* mA = which_module(corePresReal, &rA);
+                    const char* mB = which_module(corePres1, &rB);
+                    const char* mT = which_module(corePres, &rT);
+                    logf("DXGI 内层呈现对象 p40=%p vt=%p 槽0x40=%p(%s+0x%lX) 槽0x90=%p(%s+0x%lX)",
+                         p40, p40vt, corePresReal, mA ? mA : "?", rA, corePres1, mB ? mB : "?", rB);
+                    MH_STATUS hA = MH_CreateHook(corePresReal, (LPVOID)&DwmCorePresentThunkA, &g_corePresentTrampA);
+                    if (hA == MH_OK)
+                        logf("  内层真 Present 挂钩 %s+0x%lX 启用=%d", mA ? mA : "?", rA, (int)MH_EnableHook(corePresReal));
+                    else logf("  内层真 Present 创建钩子失败 st=%d", (int)hA);
+                    MH_STATUS hB2 = MH_CreateHook(corePres1, (LPVOID)&DwmCorePresentThunkB, &g_corePresentTrampB);
+                    if (hB2 == MH_OK)
+                        logf("  内层 Present1 挂钩 %s+0x%lX 启用=%d", mB ? mB : "?", rB, (int)MH_EnableHook(corePres1));
+                    else logf("  内层 Present1 创建钩子失败 st=%d", (int)hB2);
+                }
+                else logf("DXGI 内层呈现对象定位失败");
+            }
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
