@@ -1783,6 +1783,58 @@ jobs:
           }
           Write-Host 'PASS: 壁纸变化实时透到 DWM 玻璃，且玻璃仍在'
 
+          # ---- 同帧：整屏背景窗在红/蓝间整块翻转，逐 DD 帧比对「壁纸点」与「玻璃点」是否同一帧切换 ----
+          # 玻璃点取带内右侧留白列（与壁纸点同高，避开文字）：无遮挡时它显示玻璃对背景的模糊/折射结果。
+          # 同帧 = 壁纸点切到新色的那一帧，玻璃点也已经是新色的混合结果（0 错帧）；
+          # 若玻璃比桌面画面慢 1 帧，切换帧上就会出现「壁纸已变、玻璃还是旧色」的错帧。
+          # 置底模式（winlayer=0）下玻璃被上方窗口遮住，采到的玻璃点是遮挡窗口本身，不作同帧判定。
+          if ($env:LG_WINLAYER -eq '0') {
+            Write-Host '置底模式：玻璃被上方窗口遮住，跳过同帧逐帧判定'
+          } else {
+            $flipReady = 'C:\Windows\Temp\lg-flip-ready.txt'
+            Remove-Item -LiteralPath $flipReady -Force -ErrorAction SilentlyContinue
+            $env:LG_FLIP_READY = $flipReady
+            $flipProc = Start-Process pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '700') -PassThru
+            $flipDeadline = (Get-Date).AddSeconds(30)
+            while ((Get-Date) -lt $flipDeadline -and -not (Test-Path -LiteralPath $flipReady) -and -not $flipProc.HasExited) { Start-Sleep -Milliseconds 300 }
+            if (-not (Test-Path -LiteralPath $flipReady)) { throw '同帧翻转背景窗未就绪' }
+            Start-Sleep -Milliseconds 600
+            $traceCsv = 'out/dwm-sync-trace.csv'
+            & out/ddcap/ddcap.exe trace $traceCsv 5200 ("{0},{1}" -f $rx, ($by + [int]($bh / 2))) ("{0},{1}" -f $gx, ($by + [int]($bh / 2)))
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $traceCsv)) { throw ("同帧逐帧抓取失败：退出码 {0}" -f $LASTEXITCODE) }
+            Stop-Process -Id $flipProc.Id -Force -ErrorAction SilentlyContinue
+            $rows = @(Get-Content -LiteralPath $traceCsv | Select-Object -Skip 1 | Where-Object { $_ -match '^\d' } | ForEach-Object {
+              $p = $_.Split(',')
+              [pscustomobject]@{ T = [double]$p[0]; R0 = [int]$p[1]; G0 = [int]$p[2]; B0 = [int]$p[3]; R1 = [int]$p[4]; G1 = [int]$p[5]; B1 = [int]$p[6] }
+            })
+            if ($rows.Count -lt 10) { throw ("同帧逐帧抓取帧数过少：{0}" -f $rows.Count) }
+            $wallState = @(); $glassState = @()
+            foreach ($r in $rows) {
+              if ($r.R0 -gt 150 -and $r.B0 -lt 90) { $wallState += 'R' } elseif ($r.B0 -gt 150 -and $r.R0 -lt 90) { $wallState += 'B' } else { $wallState += 'X' }
+              if ($r.R1 -gt $r.B1 + 25) { $glassState += 'R' } elseif ($r.B1 -gt $r.R1 + 25) { $glassState += 'B' } else { $glassState += 'X' }
+            }
+            $trans = 0; $glassTrans = 0; $bad = 0; $badDetail = @()
+            for ($i = 1; $i -lt $rows.Count; $i++) {
+              if ($wallState[$i] -ne $wallState[$i - 1] -and $wallState[$i] -ne 'X' -and $wallState[$i - 1] -ne 'X') {
+                $trans++
+                if ($glassState[$i] -ne $wallState[$i]) {
+                  $bad++
+                  if ($badDetail.Count -lt 6) { $badDetail += ("t={0:F0}ms 壁纸 {1}->{2} 该帧玻璃={3} 玻璃点RGB=({4},{5},{6})" -f $rows[$i].T, $wallState[$i - 1], $wallState[$i], $glassState[$i], $rows[$i].R1, $rows[$i].G1, $rows[$i].B1) }
+                }
+              }
+              if ($glassState[$i] -ne $glassState[$i - 1] -and $glassState[$i] -ne 'X' -and $glassState[$i - 1] -ne 'X') { $glassTrans++ }
+            }
+            Write-Host ("同帧翻转：DD 帧 {0}，壁纸点切换 {1} 次，玻璃点切换 {2} 次，错帧 {3}；壁纸点 RGB=({4},{5},{6})→({7},{8},{9})，玻璃点 RGB=({10},{11},{12})→({13},{14},{15})" -f `
+              $rows.Count, $trans, $glassTrans, $bad, `
+              $rows[0].R0, $rows[0].G0, $rows[0].B0, $rows[-1].R0, $rows[-1].G0, $rows[-1].B0, `
+              $rows[0].R1, $rows[0].G1, $rows[0].B1, $rows[-1].R1, $rows[-1].G1, $rows[-1].B1)
+            $badDetail | ForEach-Object { Write-Host ("  错帧样本：{0}" -f $_) }
+            if ($trans -lt 3) { throw ("背景翻转次数不足，无法判定同帧：{0}" -f $trans) }
+            if ($glassTrans -lt 3) { throw ("玻璃点没有跟着背景翻转（没采到玻璃或玻璃没更新）：{0}" -f $glassTrans) }
+            if ($bad -gt 0) { throw ("玻璃折射背景与桌面画面不同帧：{0}/{1} 次切换出现错帧" -f $bad, $trans) }
+            Write-Host 'PASS: 玻璃与桌面画面同帧（背景整块翻转 0 错帧）'
+          }
+
           # ---- 遮挡窗口：盖在玻璃上方的其他窗口必须按原样保留，不能被玻璃画到下面 ----
           $markerX = $bx + [int]($bw / 2) - 70
           $markerY = $by + 12

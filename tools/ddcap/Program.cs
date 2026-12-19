@@ -6,6 +6,10 @@
 //
 // 用法：ddcap <out.bmp> [waitMs=2500] [sampleX,sampleY ...]
 // 输出：stdout 打印 W/H、帧数、以及每个采样点的 BGR 十六进制值（与载荷日志同格式，方便对照）。
+//
+// 逐帧轨迹模式：ddcap trace <out.csv> <durationMs> <x,y> [x,y ...]
+//   持续抓取 durationMs 毫秒内每一帧 DD 画面，逐帧把每个采样点的 RGB 写进 CSV（首列 t_ms 为抓到此帧的时刻）。
+//   用于「同帧」判定：背景整块翻转时，比对壁纸点与玻璃点是否在同一帧切换（玻璃比画面慢 1 帧会出现错帧）。
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -24,12 +28,30 @@ internal static unsafe class Program
         }
 
         var outPath = args[0];
+        var traceMode = outPath == "trace";
+        if (traceMode && args.Length < 4)
+        {
+            Console.WriteLine("usage: ddcap trace <out.csv> <durationMs> <x,y> [x,y ...]");
+            return 1;
+        }
+
         var waitMs = args.Length > 1 ? int.Parse(args[1]) : 2500;
         var samples = new List<(int X, int Y)>();
-        for (var i = 2; i < args.Length; i++)
+        for (var i = traceMode ? 3 : 2; i < args.Length; i++)
         {
             var p = args[i].Split(',');
             if (p.Length == 2) samples.Add((int.Parse(p[0]), int.Parse(p[1])));
+        }
+        if (traceMode)
+        {
+            // trace 的参数位置与单图模式不同：args[1] 是 CSV 路径，args[2] 是持续毫秒数。
+            outPath = args[1];
+            waitMs = int.Parse(args[2]);
+            if (samples.Count == 0)
+            {
+                Console.WriteLine("usage: ddcap trace <out.csv> <durationMs> <x,y> [x,y ...]");
+                return 1;
+            }
         }
 
         ID3D11Device device;
@@ -97,6 +119,11 @@ internal static unsafe class Program
 
             using (dup)
             {
+                if (traceMode)
+                {
+                    return RunTrace(device, context, dup, outPath, waitMs, samples);
+                }
+
                 var sw = Stopwatch.StartNew();
                 var frames = 0;
                 var saved = false;
@@ -168,6 +195,81 @@ internal static unsafe class Program
                 return 0;
             }
         }
+    }
+
+    // 逐帧轨迹：durationMs 内每抓到一帧就记下每个采样点的 RGB，供上层逐帧判定「同帧」。
+    private static unsafe int RunTrace(ID3D11Device device, ID3D11DeviceContext context, IDXGIOutputDuplication dup,
+        string csvPath, int durationMs, List<(int X, int Y)> pts)
+    {
+        var sw = Stopwatch.StartNew();
+        ID3D11Texture2D? staging = null;
+        var frames = 0;
+        using var writer = new StreamWriter(csvPath, false, new UTF8Encoding(false));
+        var header = new StringBuilder("t_ms");
+        for (var i = 0; i < pts.Count; i++) header.Append($",x{i}_r,x{i}_g,x{i}_b");
+        writer.WriteLine(header.ToString());
+
+        while (sw.ElapsedMilliseconds < durationMs)
+        {
+            var res = dup.AcquireNextFrame(100, out _, out var resource);
+            if (res.Failure || resource == null) continue;
+            try
+            {
+                using var tex = resource.QueryInterface<ID3D11Texture2D>();
+                var desc = tex.Description;
+                if (staging == null || staging.Description.Width != desc.Width || staging.Description.Height != desc.Height)
+                {
+                    staging?.Dispose();
+                    staging = device.CreateTexture2D(new Texture2DDescription
+                    {
+                        Width = desc.Width,
+                        Height = desc.Height,
+                        MipLevels = 1,
+                        ArraySize = 1,
+                        Format = desc.Format,
+                        SampleDescription = new SampleDescription(1, 0),
+                        Usage = ResourceUsage.Staging,
+                        BindFlags = BindFlags.None,
+                        CPUAccessFlags = CpuAccessFlags.Read,
+                        MiscFlags = ResourceOptionFlags.None
+                    });
+                }
+
+                context.CopyResource(staging, tex);
+                var mapped = context.Map(staging, 0, MapMode.Read);
+                var wpx = (int)desc.Width;
+                var hpx = (int)desc.Height;
+                var pitch = (int)mapped.RowPitch;
+                var line = new StringBuilder();
+                line.Append(sw.Elapsed.TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
+                byte* basePtr = (byte*)mapped.DataPointer;
+                foreach (var (x, y) in pts)
+                {
+                    if (x < 0 || y < 0 || x >= wpx || y >= hpx)
+                    {
+                        line.Append(",-1,-1,-1");
+                        continue;
+                    }
+
+                    var q = basePtr + y * pitch + x * 4;
+                    // CSV 按 RGB 顺序写（内存里是 BGRA）。
+                    line.Append($",{q[2]},{q[1]},{q[0]}");
+                }
+
+                context.Unmap(staging, 0);
+                writer.WriteLine(line.ToString());
+                frames++;
+            }
+            finally
+            {
+                dup.ReleaseFrame();
+            }
+        }
+
+        staging?.Dispose();
+        writer.Flush();
+        Console.WriteLine($"DDCAP trace ok frames={frames} file={csvPath} durationMs={durationMs}");
+        return frames > 0 ? 0 : 4;
     }
 
     // 写 32 位 BI_RGB BMP（自下而上，行宽 4 字节对齐，BGRA 字节序与 D3D 的 B8G8R8A8 一致）。
