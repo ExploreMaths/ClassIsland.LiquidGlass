@@ -1793,11 +1793,17 @@ jobs:
           } else {
             $flipReady = 'C:\Windows\Temp\lg-flip-ready.txt'
             Remove-Item -LiteralPath $flipReady -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath ($flipReady + '.err') -Force -ErrorAction SilentlyContinue
             $env:LG_FLIP_READY = $flipReady
             $flipProc = Start-Process pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '700') -PassThru
-            $flipDeadline = (Get-Date).AddSeconds(30)
+            $flipDeadline = (Get-Date).AddSeconds(40)
             while ((Get-Date) -lt $flipDeadline -and -not (Test-Path -LiteralPath $flipReady) -and -not $flipProc.HasExited) { Start-Sleep -Milliseconds 300 }
-            if (-not (Test-Path -LiteralPath $flipReady)) { throw '同帧翻转背景窗未就绪' }
+            if (-not (Test-Path -LiteralPath $flipReady)) {
+              $flipErr = '(无出错文件)'
+              if (Test-Path -LiteralPath ($flipReady + '.err')) { $flipErr = Get-Content -LiteralPath ($flipReady + '.err') -Raw; Copy-Item -LiteralPath ($flipReady + '.err') -Destination out/flip-err.txt -Force -ErrorAction SilentlyContinue }
+              Stop-Process -Id $flipProc.Id -Force -ErrorAction SilentlyContinue
+              throw ("同帧翻转背景窗未就绪：已退出={0} 退出码={1} 错误={2}" -f $flipProc.HasExited, $(if ($flipProc.HasExited) { $flipProc.ExitCode } else { 'running' }), $flipErr)
+            }
             Start-Sleep -Milliseconds 600
             $traceCsv = 'out/dwm-sync-trace.csv'
             & out/ddcap/ddcap.exe trace $traceCsv 5200 ("{0},{1}" -f $rx, ($by + [int]($bh / 2))) ("{0},{1}" -f $gx, ($by + [int]($bh / 2)))

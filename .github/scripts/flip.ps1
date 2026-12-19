@@ -2,35 +2,44 @@
 #
 # 为什么非置顶：ClassIsland 主窗在置顶模式下会自动抢回 Z 序顶部（见 MainWindow.ReCheckTopmostState），
 # 背景窗保持在它下面，玻璃带内折射到的就是这块背景；玻璃带外（壁纸列）直接采到它的纯色。
-# 窗体真正显示后写就绪标志（$env:LG_FLIP_READY），避免上层按固定时间盲等。
+# 写法照搬 .github/scripts/flicker.ps1（跑通过的样本）：变量统一 $script: 前缀、Show() 后显式 Start 定时器。
+# 就绪文件（$env:LG_FLIP_READY）、出错文件（同路径 + .err）都写到 C:\Windows\Temp，方便上层排查。
 param([int]$IntervalMs = 700)
 
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
+$script:readyPath = $env:LG_FLIP_READY
+try {
+    Add-Type -AssemblyName System.Windows.Forms
+    Add-Type -AssemblyName System.Drawing
 
-$red = [System.Drawing.Color]::FromArgb(230, 20, 20)
-$blue = [System.Drawing.Color]::FromArgb(20, 40, 230)
+    $script:red = [System.Drawing.Color]::FromArgb(230, 20, 20)
+    $script:blue = [System.Drawing.Color]::FromArgb(20, 40, 230)
+    $script:flipIndex = 0
 
-$form = New-Object System.Windows.Forms.Form
-$form.FormBorderStyle = [System.Windows.Forms.FormBorderStyle]::None
-$form.StartPosition = [System.Windows.Forms.FormStartPosition]::Manual
-$form.Location = New-Object System.Drawing.Point(0, 0)
-$b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$form.Size = New-Object System.Drawing.Size($b.Width, $b.Height)
-$form.TopMost = $false
-$form.ShowInTaskbar = $false
-$form.BackColor = $red
+    $script:form = New-Object System.Windows.Forms.Form
+    $script:form.FormBorderStyle = 'None'
+    $script:form.StartPosition = 'Manual'
+    $script:form.Location = New-Object System.Drawing.Point(0, 0)
+    $script:bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $script:form.Size = New-Object System.Drawing.Size($script:bounds.Width, $script:bounds.Height)
+    $script:form.TopMost = $false
+    $script:form.ShowInTaskbar = $false
+    $script:form.BackColor = $script:red
 
-$script:flipIndex = 0
-$script:flipTimer = New-Object System.Windows.Forms.Timer
-$script:flipTimer.Interval = $IntervalMs
-$script:flipTimer.Add_Tick({
-    $script:flipIndex = 1 - $script:flipIndex
-    if ($script:flipIndex -eq 1) { $form.BackColor = $blue } else { $form.BackColor = $red }
-})
-$form.Add_Shown({
-    $script:flipTimer.Start()
-    if ($env:LG_FLIP_READY) { [System.IO.File]::WriteAllText($env:LG_FLIP_READY, 'ready') }
-})
+    $script:timer = New-Object System.Windows.Forms.Timer
+    $script:timer.Interval = $IntervalMs
+    $script:timer.Add_Tick({
+        $script:flipIndex = 1 - $script:flipIndex
+        if ($script:flipIndex -eq 1) { $script:form.BackColor = $script:blue } else { $script:form.BackColor = $script:red }
+    })
 
-[System.Windows.Forms.Application]::Run($form)
+    $script:form.Show()
+    $script:timer.Start()
+    if ($script:readyPath) { [System.IO.File]::WriteAllText($script:readyPath, 'ready') }
+    [System.Windows.Forms.Application]::Run($script:form)
+}
+catch {
+    if ($script:readyPath) {
+        try { [System.IO.File]::WriteAllText($script:readyPath + '.err', ($_ | Out-String) + "`n" + $_.ScriptStackTrace) } catch {}
+    }
+    exit 1
+}
