@@ -1050,10 +1050,15 @@ DwmDxgiPresentThunk PROC
     jmp     qword ptr [g_dxgiPresentTramp]
 DwmDxgiPresentThunk ENDP
 
-; DXGI Present 包装内部转调的真正实现入口/返回钩子：前置打点 -> 调原实现 -> 后置打点（必要时补画玻璃）。
+; DXGI Present 包装内部转调的真正实现入口/返回钩子。
+; 该函数带 5 个栈传参（见 dxgi 包装 41C60 的子调用，参数压在 [rsp+0x20]..[rsp+0x48]），
+; 所以不能用 call trampoline（会把栈参数整体下移 0x28 导致实现读到垃圾）。
+; 做法：前置打点后恢复原栈布局 jmp 进 trampoline；同时把栈顶返回地址换成 ReturnThunk，
+; 实现函数 ret 回到这里做后置打点，最后再跳回包装原本的返回地址。
 EXTERN DwmInnerPresentPreTick:PROC
 EXTERN DwmInnerPresentPostTick:PROC
 EXTERN g_innerPresentTramp:QWORD
+EXTERN g_innerPresentRet:QWORD
 DwmInnerPresentThunk PROC
     push    r11
     push    r10
@@ -1084,9 +1089,13 @@ DwmInnerPresentThunk PROC
     pop     r9
     pop     r10
     pop     r11
-    sub     rsp, 28h
-    call    qword ptr [g_innerPresentTramp]
-    add     rsp, 28h
+    lea     r10, [DwmInnerPresentReturnThunk]
+    xchg    r10, qword ptr [rsp]
+    mov     qword ptr [g_innerPresentRet], r10
+    jmp     qword ptr [g_innerPresentTramp]
+DwmInnerPresentThunk ENDP
+
+DwmInnerPresentReturnThunk PROC
     push    r11
     push    r10
     push    r9
@@ -1094,7 +1103,7 @@ DwmInnerPresentThunk PROC
     push    rdx
     push    rcx
     push    rax
-    sub     rsp, 0B0h
+    sub     rsp, 0A8h
     movdqu  xmmword ptr [rsp+20h], xmm0
     movdqu  xmmword ptr [rsp+30h], xmm1
     movdqu  xmmword ptr [rsp+40h], xmm2
@@ -1108,7 +1117,7 @@ DwmInnerPresentThunk PROC
     movdqu  xmm3, xmmword ptr [rsp+50h]
     movdqu  xmm4, xmmword ptr [rsp+60h]
     movdqu  xmm5, xmmword ptr [rsp+70h]
-    add     rsp, 0B0h
+    add     rsp, 0A8h
     pop     rax
     pop     rcx
     pop     rdx
@@ -1116,7 +1125,7 @@ DwmInnerPresentThunk PROC
     pop     r9
     pop     r10
     pop     r11
-    ret
-DwmInnerPresentThunk ENDP
+    jmp     qword ptr [g_innerPresentRet]
+DwmInnerPresentReturnThunk ENDP
 
 END
