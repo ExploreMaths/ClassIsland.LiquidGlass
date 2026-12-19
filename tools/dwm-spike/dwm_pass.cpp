@@ -110,9 +110,14 @@ void* g_discTramp8 = nullptr;
 void* g_d2dTramp = nullptr;
 void DwmD2dHk(void);
 void* g_dxgiPresentTramp = nullptr;   // 交换链 Present 实现（D2D 冲刷之后的真正翻转移交）跳板
+static void* g_dxgiSwapchain = nullptr;   // 已挂钩的 DXGI 交换链对象（IDXGISwapChain*）
+void* g_innerPresentTramp = nullptr;   // Present 包装内部转调的真正实现跳板（动态定位）
 void DwmDxgiPresentThunk(void);
 extern "C" void DwmDxgiPresentTick(void);
 static void try_hook_dxgi_present(void* comboThis);
+extern "C" void DwmInnerPresentPreTick(void);
+extern "C" void DwmInnerPresentPostTick(void);
+void DwmInnerPresentThunk(void);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
@@ -4286,10 +4291,76 @@ extern "C" void DwmDxgiPresentTick(void)
         const LONG l = InterlockedIncrement(&logs);
         if (l <= 12)
             logf("dxgi Present 入口 绘制=%d 画前探针=%d 画后探针=%d", drawn ? 1 : 0, before, after);
+        if (l <= 3)
+        {
+            // 核对交换链后备缓冲与自持目标的关系。
+            if (g_dxgiSwapchain)
+            {
+                IDXGISwapChain* sc = (IDXGISwapChain*)g_dxgiSwapchain;
+                for (UINT bi = 0; bi < 2; bi++)
+                {
+                    ID3D11Texture2D* bb = nullptr;
+                    if (SUCCEEDED(sc->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                    {
+                        D3D11_TEXTURE2D_DESC bd = {};
+                        bb->GetDesc(&bd);
+                        unsigned char px[4] = {};
+                        const bool got = read_pixel_at(bb, (UINT)g_pipe.probeX, (UINT)g_pipe.probeY, px);
+                        logf("dxgi Present 入口 缓冲[%u]=%p %ux%u fmt=%u 同自持=%d 探针像素=%02X%02X%02X", bi, bb,
+                             bd.Width, bd.Height, (unsigned)bd.Format, bb == g_rtTex ? 1 : 0,
+                             got ? px[2] : 0, got ? px[1] : 0, got ? px[0] : 0);
+                        bb->Release();
+                    }
+                }
+            }
+        }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
         logf("dxgi Present 入口 绘制玻璃发生异常");
+    }
+    InterlockedExchange(&g_inPayload, 0);
+}
+
+/// 诊断：Present 包装（dxgi+slot0x80）内部还会转调 [[sc+0x40]+0x78] 虚表槽 0x80 的实现函数。
+/// 在该实现函数入口/返回处打点，判断画完玻璃后在「真正 Present 实现」内部是否被重绘覆盖；
+/// 若在返回处发现已被覆盖，就地在返回前补画一次玻璃，争取让它随这次翻转一起上屏。
+extern "C" void DwmInnerPresentPreTick(void)
+{
+    static volatile LONG n = 0;
+    const LONG c = InterlockedIncrement(&n);
+    glass_trace_push(122);
+    if (c <= 6)
+        logf("dxgi 内部 Present 入口 #%ld tid=%lu inPayload=%ld 探针=%d", (long)c, (unsigned long)GetCurrentThreadId(),
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0), glass_probe_state());
+}
+
+extern "C" void DwmInnerPresentPostTick(void)
+{
+    static volatile LONG n = 0;
+    const LONG c = InterlockedIncrement(&n);
+    glass_trace_push(123);
+    const int stBefore = glass_probe_state();
+    if (c <= 6)
+        logf("dxgi 内部 Present 返回 #%ld 探针=%d inPayload=%ld", (long)c, stBefore,
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        g_lastDrawMs = 0;
+        const bool drawn = glass_pipe_frame();
+        const int stAfter = glass_probe_state();
+        static volatile LONG logs = 0;
+        const LONG l = InterlockedIncrement(&logs);
+        if (l <= 8)
+            logf("dxgi 内部 Present 返回处补画 绘制=%d 探针 前=%d 后=%d", drawn ? 1 : 0, stBefore, stAfter);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("dxgi 内部 Present 返回处补画异常");
     }
     InterlockedExchange(&g_inPayload, 0);
 }
@@ -4310,12 +4381,33 @@ static void try_hook_dxgi_present(void* comboThis)
             unsigned long rva = 0;
             const char* m = which_module(fn, &rva);
             logf("DXGI Present 候选：sc=%p vt=%p slot80=%p (%s+0x%lX)", sc, vt, fn, m ? m : "?", rva);
+            g_dxgiSwapchain = sc;
             MH_STATUS hs = MH_CreateHook(fn, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
             if (hs == MH_OK)
             {
                 MH_STATUS es = MH_EnableHook(fn);
                 logf("DXGI Present 挂钩 %s+0x%lX 创建=0 tramp=%p 启用=%d", m ? m : "?", rva, g_dxgiPresentTramp, (int)es);
                 ok = (es == MH_OK);
+                {
+                    // 继续定位包装内部转调的真正 Present 实现：sc+0x40 -> p；p+0x78 -> obj；[obj]+0x80 -> fn2
+                    void* p40 = nullptr; void* obj = nullptr; void* vt2 = nullptr; void* fn2 = nullptr;
+                    if (safe_read_ptr((const char*)sc + 0x40, &p40) && p40 &&
+                        safe_read_ptr((const char*)p40 + 0x78, &obj) && obj &&
+                        safe_read_ptr(obj, &vt2) && vt2 && safe_read_ptr((const char*)vt2 + 0x80, &fn2) && fn2)
+                    {
+                        unsigned long r2 = 0;
+                        const char* m2 = which_module(fn2, &r2);
+                        logf("DXGI 内部 Present 候选：p40=%p obj=%p vt=%p fn=%p (%s+0x%lX)", p40, obj, vt2, fn2, m2 ? m2 : "?", r2);
+                        MH_STATUS h2 = MH_CreateHook(fn2, (LPVOID)&DwmInnerPresentThunk, &g_innerPresentTramp);
+                        if (h2 == MH_OK)
+                        {
+                            MH_STATUS e2 = MH_EnableHook(fn2);
+                            logf("DXGI 内部 Present 挂钩 创建=0 tramp=%p 启用=%d", g_innerPresentTramp, (int)e2);
+                        }
+                        else logf("DXGI 内部 Present 创建钩子失败 st=%d", (int)h2);
+                    }
+                    else logf("DXGI 内部 Present 候选定位失败");
+                }
             }
             else logf("DXGI Present 创建钩子失败 st=%d", (int)hs);
         }
