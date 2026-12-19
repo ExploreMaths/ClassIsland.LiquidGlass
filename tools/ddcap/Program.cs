@@ -209,9 +209,13 @@ internal static unsafe class Program
     }
 
     // 逐帧轨迹：durationMs 内每抓到一帧就记下每个采样点的 RGB，供上层逐帧判定「同帧」。
+    // 只把每个采样点周围 3x3 的小块 CopySubresourceRegion 到一张很小的 staging 再 Map：
+    // 整帧 CopyResource+Map 在 CI 虚拟显示上单帧要几百毫秒，采样率被压到 2~3Hz，
+    // 看不出「错一帧」到底是真延迟还是两帧之间漏采；小块拷贝后每帧只剩几毫秒，能跟到逐帧。
     private static unsafe int RunTrace(ID3D11Device device, ID3D11DeviceContext context, IDXGIOutputDuplication dup,
         string csvPath, int durationMs, List<(int X, int Y)> pts)
     {
+        const int Box = 3;
         var sw = Stopwatch.StartNew();
         ID3D11Texture2D? staging = null;
         var frames = 0;
@@ -228,13 +232,15 @@ internal static unsafe class Program
             {
                 using var tex = resource.QueryInterface<ID3D11Texture2D>();
                 var desc = tex.Description;
-                if (staging == null || staging.Description.Width != desc.Width || staging.Description.Height != desc.Height)
+                var wpx = (int)desc.Width;
+                var hpx = (int)desc.Height;
+                if (staging == null || staging.Description.Width != (uint)(Box * pts.Count) || staging.Description.Height != Box)
                 {
                     staging?.Dispose();
                     staging = device.CreateTexture2D(new Texture2DDescription
                     {
-                        Width = desc.Width,
-                        Height = desc.Height,
+                        Width = (uint)(Box * pts.Count),
+                        Height = Box,
                         MipLevels = 1,
                         ArraySize = 1,
                         Format = desc.Format,
@@ -246,23 +252,30 @@ internal static unsafe class Program
                     });
                 }
 
-                context.CopyResource(staging, tex);
+                for (var i = 0; i < pts.Count; i++)
+                {
+                    var (x, y) = pts[i];
+                    if (x < 1 || y < 1 || x >= wpx - 1 || y >= hpx - 1) continue;
+                    var box = new Vortice.Mathematics.Box(x - 1, y - 1, 0, x + 2, y + 2, 1);
+                    context.CopySubresourceRegion(staging, 0, (uint)(i * Box), 0, 0, tex, 0, box);
+                }
+
                 var mapped = context.Map(staging, 0, MapMode.Read);
-                var wpx = (int)desc.Width;
-                var hpx = (int)desc.Height;
                 var pitch = (int)mapped.RowPitch;
                 var line = new StringBuilder();
                 line.Append(sw.Elapsed.TotalMilliseconds.ToString("F1", System.Globalization.CultureInfo.InvariantCulture));
                 byte* basePtr = (byte*)mapped.DataPointer;
-                foreach (var (x, y) in pts)
+                for (var i = 0; i < pts.Count; i++)
                 {
-                    if (x < 0 || y < 0 || x >= wpx || y >= hpx)
+                    var (x, y) = pts[i];
+                    if (x < 1 || y < 1 || x >= wpx - 1 || y >= hpx - 1)
                     {
                         line.Append(",-1,-1,-1");
                         continue;
                     }
 
-                    var q = basePtr + y * pitch + x * 4;
+                    // 每个采样点占一行 3 像素宽的小格，取中间行（第 1 行）中间列（第 1 列）。
+                    var q = basePtr + pitch + (i * Box + 1) * 4;
                     // CSV 按 RGB 顺序写（内存里是 BGRA）。
                     line.Append($",{q[2]},{q[1]},{q[0]}");
                 }
