@@ -519,6 +519,7 @@ static bool is_known_tex(const void* p)
 static bool prepare(ID3D11RenderTargetView* bound);
 static void glass_switch_target(ID3D11RenderTargetView* rtv);
 static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc);
+static bool glass_redirect_copy_to_composite(void* self, void* dst, void* src);
 
 extern "C" int DwmCtxTick(void* self, int slot)
 {
@@ -552,40 +553,7 @@ extern "C" int DwmCtxTick(void* self, int slot)
         void* dst = (void*)g_slotArg0;
         void* src = slot == 46 ? (void*)g_slotArg4 : (slot == 47 ? (void*)g_slotArg1 : (void*)g_slotArg2);
         if ((uintptr_t)dst < 0x10000 || (uintptr_t)src < 0x10000) return 0;
-        if (slot == 47 && g_ctx && g_rtTex && g_pipe.out && g_pipe.lastUsed > 0 &&
-            src == (void*)g_rtTex && dst != (void*)g_rtTex)
-        {
-            // 换壁纸后 DWM 的合成流程变为：渲染到自持目标 -> CopyResource 到另一张 1920x1080 纹理上屏。
-            // 这次 CopyResource 时自持目标已被内部 Present 重绘回干净桌面，直接拷过去玻璃就丢了；
-            // 这里把源换成刚合成好的整帧 g_pipe.out（干净桌面+玻璃条带），并跳过原调用。
-            __try
-            {
-                ID3D11Texture2D* dt = nullptr;
-                D3D11_TEXTURE2D_DESC dd = {};
-                D3D11_TEXTURE2D_DESC rd = {};
-                const bool dok = SUCCEEDED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) && dt;
-                if (dok) dt->GetDesc(&dd);
-                if (dt) dt->Release();
-                ((ID3D11Texture2D*)g_rtTex)->GetDesc(&rd);
-                if (dok && dd.Width == rd.Width && dd.Height == rd.Height && dd.Format == rd.Format &&
-                    g_ctxOrig47)
-                {
-                    typedef void (*CopyResFn)(void*, void*, void*);
-                    CopyResFn orig = (CopyResFn)g_ctxOrig47;
-                    orig(self, dst, (void*)g_pipe.out);
-                    g_ctxSkip = 1;
-                    static volatile LONG redirectLogs = 0;
-                    const LONG rl = InterlockedIncrement(&redirectLogs);
-                    if (rl <= 6 || (rl % 200) == 0)
-                        logf("资源复制改道为合成帧 dst=%p（源 自持目标 -> g_pipe.out）#%ld", dst, (long)rl);
-                    return 1;
-                }
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER)
-            {
-                logf("资源复制改道异常，回退原复制");
-            }
-        }
+        if (slot == 47 && glass_redirect_copy_to_composite(self, dst, src)) return 1;
         const bool dk = is_known_tex(dst), sk = is_known_tex(src);
         if (!dk && !sk) return 0;
         static struct { void* a; void* b; int slot; } seen[96] = {};
@@ -2184,6 +2152,42 @@ struct GlassPipe
 };
 
 static GlassPipe g_pipe;
+
+/// 换壁纸后 DWM 的合成流程变为：渲染到自持目标 -> CopyResource 到另一张 1920x1080 纹理上屏。
+/// 这次 CopyResource 时自持目标已被内部 Present 重绘回干净桌面，直接拷过去玻璃就丢了；
+/// 这里把源换成刚合成好的整帧 g_pipe.out（干净桌面+玻璃条带），并跳过原调用（返回 true 表示已处理）。
+static bool glass_redirect_copy_to_composite(void* self, void* dst, void* src)
+{
+    if (!g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0 || !g_ctxOrig47) return false;
+    if (src != (void*)g_rtTex || dst == (void*)g_rtTex) return false;
+    __try
+    {
+        ID3D11Texture2D* dt = nullptr;
+        D3D11_TEXTURE2D_DESC dd = {};
+        D3D11_TEXTURE2D_DESC rd = {};
+        const bool dok = SUCCEEDED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) && dt;
+        if (dok) dt->GetDesc(&dd);
+        if (dt) dt->Release();
+        ((ID3D11Texture2D*)g_rtTex)->GetDesc(&rd);
+        if (dok && dd.Width == rd.Width && dd.Height == rd.Height && dd.Format == rd.Format && dd.SampleDesc.Count == 1)
+        {
+            typedef void (*CopyResFn)(void*, void*, void*);
+            CopyResFn orig = (CopyResFn)g_ctxOrig47;
+            orig(self, dst, (void*)g_pipe.out);
+            g_ctxSkip = 1;
+            static volatile LONG redirectLogs = 0;
+            const LONG rl = InterlockedIncrement(&redirectLogs);
+            if (rl <= 6 || (rl % 200) == 0)
+                logf("资源复制改道为合成帧 dst=%p（源 自持目标 -> g_pipe.out）#%ld", dst, (long)rl);
+            return true;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("资源复制改道异常，回退原复制");
+    }
+    return false;
+}
 
 /// 判断上一帧的 clean 备份是否已经过期：还原前先回读探测像素，与上一帧画完时留下的值不同，
 /// 说明合成器已经把渲染目标重绘过了（例如换壁纸），此时旧 clean 装的是过时背景。
