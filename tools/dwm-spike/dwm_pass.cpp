@@ -2234,15 +2234,215 @@ static bool glass_clean_stale()
     return true;
 }
 
+// ---- 按渲染目标隔离的玻璃状态（槽位） ----
+// DWM 会在两张后备缓冲之间来回切换渲染目标（每次 Present 绑定的目标都可能换一张），
+// 换壁纸时还会重建新目标。玻璃的「画前背景备份 clean / 整帧输出 out / 探测像素 / 上一帧几何」
+// 只对产生它的那张目标有效：以前每次目标切换都整份丢掉，回到旧目标时它里面残留的旧玻璃
+// 就被当成桌面背景采样，逐帧自我叠加，心跳像素从 7F067A 漂到 A4078F -> E706AF -> E806C7。
+// 现在每张目标各自保存一份状态，切换时存回去、切回来时原样取回。
+struct GlassTargetSlot
+{
+    ID3D11Texture2D* tex = nullptr;   // 槽位键，持有引用
+    UINT W = 0, H = 0;
+    ID3D11RenderTargetView* frameRtv = nullptr;
+    ID3D11Texture2D* clean = nullptr;
+    ID3D11Texture2D* out = nullptr;
+    bool cleanValid = false;
+    LONG lastX[8] = {}, lastY[8] = {}, lastW[8] = {}, lastH[8] = {};
+    UINT lastUsed = 0;
+    bool probeValid = false;
+    UINT probeX = 0, probeY = 0;
+    unsigned char probePx[4] = {};
+    LONG stamp = 0;                   // 最近一次使用序号（LRU 淘汰用）
+};
+
+#define GLASS_SLOT_N 6
+static GlassTargetSlot g_slots[GLASS_SLOT_N];
+static int g_slotCur = -1;            // 当前 g_pipe 里那份目标状态属于哪个槽位（-1=未归属）
+static LONG g_slotClock = 0;
+
+static void glass_slot_reset(GlassTargetSlot& s)
+{
+    if (s.frameRtv) { s.frameRtv->Release(); s.frameRtv = nullptr; }
+    if (s.clean) { s.clean->Release(); s.clean = nullptr; }
+    if (s.out) { s.out->Release(); s.out = nullptr; }
+    if (s.tex) { s.tex->Release(); s.tex = nullptr; }
+    s.W = s.H = 0;
+    s.cleanValid = false;
+    s.lastUsed = 0;
+    s.probeValid = false;
+    s.probeX = s.probeY = 0;
+    memset(s.probePx, 0, sizeof(s.probePx));
+    for (int i = 0; i < 8; i++) { s.lastX[i] = s.lastY[i] = s.lastW[i] = s.lastH[i] = 0; }
+    s.stamp = 0;
+}
+
+static int glass_slot_find(ID3D11Texture2D* tex)
+{
+    if (!tex) return -1;
+    for (int i = 0; i < GLASS_SLOT_N; i++)
+        if (g_slots[i].tex == tex) return i;
+    return -1;
+}
+
+/// 为新目标开一个空槽位（优先空槽，其次最久未用的槽；绝不驱逐当前正在用的槽位）。
+static int glass_slot_alloc(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc)
+{
+    if (!tex) return -1;
+    int pick = -1;
+    for (int i = 0; i < GLASS_SLOT_N; i++)
+    {
+        if (i == g_slotCur) continue;
+        if (!g_slots[i].tex) { pick = i; break; }
+        if (pick < 0 || g_slots[i].stamp < g_slots[pick].stamp) pick = i;
+    }
+    if (pick < 0) return -1;
+    glass_slot_reset(g_slots[pick]);
+    g_slots[pick].tex = tex;
+    tex->AddRef();
+    g_slots[pick].W = desc.Width;
+    g_slots[pick].H = desc.Height;
+    return pick;
+}
+
+/// 把当前 g_pipe 里承载的目标状态存回它所属的槽位（指针所有权移交给槽位）。
+static void glass_slot_stash_active()
+{
+    if (g_slotCur < 0 || g_slotCur >= GLASS_SLOT_N) return;
+    GlassTargetSlot& s = g_slots[g_slotCur];
+    s.frameRtv = g_pipe.frameRtv; g_pipe.frameRtv = nullptr;
+    s.clean = g_pipe.clean; g_pipe.clean = nullptr;
+    s.out = g_pipe.out; g_pipe.out = nullptr;
+    s.cleanValid = g_pipe.cleanValid; g_pipe.cleanValid = false;
+    s.lastUsed = g_pipe.lastUsed; g_pipe.lastUsed = 0;
+    for (int i = 0; i < 8; i++)
+    {
+        s.lastX[i] = g_pipe.lastX[i]; s.lastY[i] = g_pipe.lastY[i];
+        s.lastW[i] = g_pipe.lastW[i]; s.lastH[i] = g_pipe.lastH[i];
+    }
+    s.probeValid = g_pipe.probeValid; g_pipe.probeValid = false;
+    s.probeX = g_pipe.probeX; s.probeY = g_pipe.probeY;
+    memcpy(s.probePx, g_pipe.probePx, sizeof(s.probePx));
+    s.stamp = ++g_slotClock;
+}
+
+/// 把某个槽位保存的状态取回 g_pipe 作为当前目标的状态（槽位清空指针所有权）。
+static void glass_slot_take_active(int idx)
+{
+    GlassTargetSlot& s = g_slots[idx];
+    g_pipe.frameRtv = s.frameRtv; s.frameRtv = nullptr;
+    g_pipe.clean = s.clean; s.clean = nullptr;
+    g_pipe.out = s.out; s.out = nullptr;
+    g_pipe.cleanValid = s.cleanValid; s.cleanValid = false;
+    g_pipe.lastUsed = s.lastUsed; s.lastUsed = 0;
+    for (int i = 0; i < 8; i++)
+    {
+        g_pipe.lastX[i] = s.lastX[i]; g_pipe.lastY[i] = s.lastY[i];
+        g_pipe.lastW[i] = s.lastW[i]; g_pipe.lastH[i] = s.lastH[i];
+        s.lastX[i] = s.lastY[i] = s.lastW[i] = s.lastH[i] = 0;
+    }
+    g_pipe.probeValid = s.probeValid; s.probeValid = false;
+    g_pipe.probeX = s.probeX; g_pipe.probeY = s.probeY;
+    s.probeX = s.probeY = 0;
+    memcpy(g_pipe.probePx, s.probePx, sizeof(s.probePx));
+    memset(s.probePx, 0, sizeof(s.probePx));
+}
+
+/// 把当前这一帧的玻璃（g_pipe.out）与画前背景（g_pipe.clean）一起投送到另一张渲染目标 dst
+/// （例如交换链的另一张后备缓冲），并同步 dst 槽位的状态，使「dst 上有我们的玻璃、它的
+/// clean 备份和探测像素是什么」始终自洽。否则下次切换到 dst 时会把残留在 dst 里的旧玻璃
+/// 当成桌面背景采样，逐帧自我叠加形成反馈漂移。
+static bool glass_publish_to_target(ID3D11Texture2D* dst)
+{
+    if (!dst || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return false;
+    if (dst == g_rtTex) return true;   // 当前目标就是玻璃的产地，状态本来就一致
+    D3D11_TEXTURE2D_DESC dd = {};
+    dst->GetDesc(&dd);
+    int si = glass_slot_find(dst);
+    if (si < 0) si = glass_slot_alloc(dst, dd);
+    if (si < 0) return false;
+    GlassTargetSlot& s = g_slots[si];
+    D3D11_TEXTURE2D_DESC sd = {};
+    sd.Width = s.W; sd.Height = s.H;
+    sd.MipLevels = 1; sd.ArraySize = 1;
+    sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    sd.SampleDesc.Count = 1; sd.SampleDesc.Quality = 0;
+    sd.Usage = D3D11_USAGE_DEFAULT;
+    sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (!s.clean && (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &s.clean)) || !s.clean)) return false;
+    if (!s.out && (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &s.out)) || !s.out)) return false;
+    UINT copied = 0;
+    for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
+    {
+        const LONG x = g_pipe.lastX[i], y = g_pipe.lastY[i];
+        const LONG w = g_pipe.lastW[i], h = g_pipe.lastH[i];
+        if (x < 0 || y < 0 || w <= 0 || h <= 0) continue;
+        if (x + w > (LONG)dd.Width || y + h > (LONG)dd.Height) continue;
+        D3D11_BOX b = {};
+        b.left = (UINT)x; b.top = (UINT)y; b.front = 0;
+        b.right = (UINT)(x + w); b.bottom = (UINT)(y + h); b.back = 1;
+        g_ctx->CopySubresourceRegion(dst, 0, (UINT)x, (UINT)y, 0, g_pipe.out, 0, &b);
+        g_ctx->CopySubresourceRegion(s.out, 0, (UINT)x, (UINT)y, 0, g_pipe.out, 0, &b);
+        if (g_pipe.cleanValid && g_pipe.clean)
+            g_ctx->CopySubresourceRegion(s.clean, 0, (UINT)x, (UINT)y, 0, g_pipe.clean, 0, &b);
+        copied++;
+    }
+    if (copied == 0) return false;
+    s.cleanValid = g_pipe.cleanValid;
+    s.lastUsed = g_pipe.lastUsed;
+    for (int i = 0; i < 8; i++)
+    {
+        s.lastX[i] = g_pipe.lastX[i]; s.lastY[i] = g_pipe.lastY[i];
+        s.lastW[i] = g_pipe.lastW[i]; s.lastH[i] = g_pipe.lastH[i];
+    }
+    s.probeValid = g_pipe.probeValid;
+    s.probeX = g_pipe.probeX; s.probeY = g_pipe.probeY;
+    memcpy(s.probePx, g_pipe.probePx, sizeof(s.probePx));
+    s.stamp = ++g_slotClock;
+    g_ctx->Flush();
+    return true;
+}
+
 static bool glass_pipe_ensure()
 {
     const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
-    if (g_pipe.ready && g_pipe.W == W && g_pipe.H == H) return true;
+    // 首次捕获（prepare 直接设置 g_rtTex）还没归属槽位：先给当前目标登记一个槽位。
+    if (g_slotCur < 0 && g_rtTex)
+    {
+        int si = glass_slot_find(g_rtTex);
+        if (si < 0) si = glass_slot_alloc(g_rtTex, g_rtDesc);
+        if (si >= 0)
+        {
+            g_slotCur = si;
+            g_slots[si].stamp = ++g_slotClock;
+        }
+    }
+    if (g_pipe.ready && g_pipe.W == W && g_pipe.H == H)
+    {
+        // 共享资源已按该尺寸就绪；当前目标自己的 clean/out/帧 RTV 归槽位保管，缺失时补建。
+        D3D11_TEXTURE2D_DESC sd = g_rtDesc;
+        sd.Usage = D3D11_USAGE_DEFAULT;
+        sd.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        sd.CPUAccessFlags = 0;
+        sd.MipLevels = 1;
+        sd.ArraySize = 1;
+        sd.SampleDesc.Count = 1;
+        sd.SampleDesc.Quality = 0;
+        sd.MiscFlags = 0;
+        sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        if (!g_pipe.frameRtv && FAILED(g_dev->CreateRenderTargetView(g_rtTex, nullptr, &g_pipe.frameRtv)))
+            return false;
+        if (!g_pipe.clean && (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.clean)) || !g_pipe.clean))
+            return false;
+        if (!g_pipe.out && (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.out)) || !g_pipe.out))
+            return false;
+        return true;
+    }
 
-    // 分辨率变化：整条管线重建。
+    // 分辨率变化/首次建管线：只重建按尺寸共享的中间资源；
+    // 各目标自己的 clean/out/frameRtv 由槽位保管，切换回来时继续使用，不能在这里释放。
     if (g_pipe.ready)
     {
-        if (g_pipe.frameRtv) g_pipe.frameRtv->Release();
         g_pipe.source.release();
         g_pipe.down.release();
         g_pipe.mid.release();
@@ -2360,8 +2560,8 @@ static bool glass_pipe_ensure()
     sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
     if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.source.tex)) || !g_pipe.source.tex) return false;
     if (FAILED(g_dev->CreateShaderResourceView(g_pipe.source.tex, nullptr, &g_pipe.source.srv))) return false;
-    if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.clean)) || !g_pipe.clean) return false;
-    if (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.out)) || !g_pipe.out) return false;
+    if (!g_pipe.clean && (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.clean)) || !g_pipe.clean)) return false;
+    if (!g_pipe.out && (FAILED(g_dev->CreateTexture2D(&sd, nullptr, &g_pipe.out)) || !g_pipe.out)) return false;
 
     const UINT hw = W / 2 ? W / 2 : 1;
     const UINT hh = H / 2 ? H / 2 : 1;
@@ -2385,39 +2585,13 @@ static bool glass_pipe_ensure()
         g_pipe.lastLumMs = 0;
     }
 
-    if (FAILED(g_dev->CreateRenderTargetView(g_rtTex, nullptr, &g_pipe.frameRtv))) return false;
+    if (!g_pipe.frameRtv && FAILED(g_dev->CreateRenderTargetView(g_rtTex, nullptr, &g_pipe.frameRtv))) return false;
 
     g_pipe.W = W;
     g_pipe.H = H;
     g_pipe.ready = true;
     logf("玻璃管线：就绪 %ux%u", W, H);
     return true;
-}
-
-static void glass_pipe_release()
-{
-    if (g_pipe.frameRtv) { g_pipe.frameRtv->Release(); g_pipe.frameRtv = nullptr; }
-    if (g_pipe.clean) { g_pipe.clean->Release(); g_pipe.clean = nullptr; }
-    if (g_pipe.out) { g_pipe.out->Release(); g_pipe.out = nullptr; }
-    g_pipe.cleanValid = false;
-    g_pipe.lastUsed = 0;
-    g_pipe.probeValid = false;
-    g_pipe.source.release();
-    g_pipe.down.release();
-    g_pipe.mid.release();
-    g_pipe.bg.release();
-    g_pipe.zero.release();
-    g_pipe.shA.release(); g_pipe.shB.release(); g_pipe.inA.release(); g_pipe.inB.release();
-    g_pipe.shW = g_pipe.shH = 0;
-    g_pipe.lumTex.release();
-    if (g_pipe.lumStage) { g_pipe.lumStage->Release(); g_pipe.lumStage = nullptr; }
-    g_pipe.lumPending = false;
-    if (g_pipe.ovSrv) { g_pipe.ovSrv->Release(); g_pipe.ovSrv = nullptr; }
-    if (g_pipe.ovTex) { g_pipe.ovTex->Release(); g_pipe.ovTex = nullptr; }
-    g_pipe.ovW = g_pipe.ovH = 0;
-    g_pipe.ovVer = 0;
-    g_pipe.ovValid = false;
-    g_pipe.ready = false;
 }
 
 /// 取主屏尺寸。载荷只链接 d3d11/dxgi，不额外依赖 user32 的导入库，这里运行时解析入口。
@@ -2583,7 +2757,8 @@ static void glass_follow_bound_target()
     }
 }
 
-/// 在合成线程上应用已登记的渲染目标切换；旧目标上画的玻璃状态不能带到新目标。
+/// 在合成线程上应用已登记的渲染目标切换。旧目标上画的玻璃状态不能带到新目标上，
+/// 但也不能丢弃：存回旧目标的槽位，新目标若以前画过就把它的状态取回来。
 static void glass_apply_pending_target(void)
 {
     if (InterlockedCompareExchange(&g_hasPendingTarget, 0, 0) == 0) return;
@@ -2596,15 +2771,48 @@ static void glass_apply_pending_target(void)
     g_pendingTarget = nullptr;
     if (!tex) return;
     ID3D11Texture2D* old = g_rtTex;
+    // 1) 当前目标的玻璃状态存回它自己的槽位。
+    if (g_slotCur >= 0 && g_slotCur < GLASS_SLOT_N && g_slots[g_slotCur].tex == old)
+    {
+        glass_slot_stash_active();
+    }
+    else
+    {
+        // 状态不属于任何槽位（异常遗留）：不能带到新目标上，直接释放。
+        if (g_pipe.frameRtv) { g_pipe.frameRtv->Release(); g_pipe.frameRtv = nullptr; }
+        if (g_pipe.clean) { g_pipe.clean->Release(); g_pipe.clean = nullptr; }
+        if (g_pipe.out) { g_pipe.out->Release(); g_pipe.out = nullptr; }
+        g_pipe.cleanValid = false;
+        g_pipe.lastUsed = 0;
+        g_pipe.probeValid = false;
+    }
+    g_slotCur = -1;
+    // 2) 新目标：以前画过的槽位原样取回（它里面残留的玻璃就认得出来、能正确还原）；
+    //    没画过的新目标开一个空槽位。
+    int hit = glass_slot_find(tex);
+    bool reused = hit >= 0;
+    if (hit < 0) hit = glass_slot_alloc(tex, desc);
     g_rtTex = tex;
     remember_known_tex(tex);
     g_rtDesc = desc;
-    glass_pipe_release();
+    if (hit >= 0)
+    {
+        glass_slot_take_active(hit);
+        g_slotCur = hit;
+        g_slots[hit].stamp = ++g_slotClock;
+    }
     InterlockedExchange(&g_probeBurst, 30);
     const LONG n = InterlockedIncrement(&g_targetSwitches);
     if (n <= 32)
         logf("应用渲染目标切换：%ux%u 用法=%u 绑定=0x%x 杂项=0x%x 质量=%u（旧 %p -> 新 %p）", desc.Width, desc.Height,
              (unsigned)desc.Usage, (unsigned)desc.BindFlags, (unsigned)desc.MiscFlags, desc.Format, old, g_rtTex);
+    if (n <= 32)
+    {
+        static volatile LONG slotLogs = 0;
+        if (InterlockedIncrement(&slotLogs) <= 32)
+            logf("目标状态槽位=%d 命中旧状态=%d（cleanValid=%d probeValid=%d lastUsed=%u）", hit, reused ? 1 : 0,
+                 g_pipe.cleanValid ? 1 : 0, g_pipe.probeValid ? 1 : 0, (unsigned)g_pipe.lastUsed);
+    }
     if (n <= 32) glass_trace_dump("应用目标切换");
     if (old) old->Release();
 }
@@ -4223,13 +4431,9 @@ static void probe_backbuffer(void* self)
                 remember_known_tex(bb);
                 if (bb != g_rtTex && g_rtTex && g_ctx && g_pipe.lastUsed > 0)
                 {
-                    D3D11_BOX src = {};
-                    src.left = (UINT)g_pipe.lastX[0]; src.top = (UINT)g_pipe.lastY[0]; src.front = 0;
-                    src.right = (UINT)(g_pipe.lastX[0] + g_pipe.lastW[0]);
-                    src.bottom = (UINT)(g_pipe.lastY[0] + g_pipe.lastH[0]); src.back = 1;
-                    g_ctx->CopySubresourceRegion(bb, 0, src.left, src.top, 0, g_rtTex, 0, &src);
-                    g_ctx->Flush();
-                    logf("背缓冲[%u] 已拷入玻璃带", idx);
+                    // 投送玻璃的同时同步该目标的槽位状态（clean 备份与探测像素），避免以后切到它时把玻璃当背景采样。
+                    const bool pub = glass_publish_to_target(bb);
+                    logf("背缓冲[%u] 玻璃带投送=%d", idx, pub ? 1 : 0);
                 }
                 bb->Release();
             }
@@ -4342,27 +4546,13 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
                 ID3D11Texture2D* bb = nullptr;
                 if (SUCCEEDED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
                 {
-                    D3D11_TEXTURE2D_DESC bd = {};
-                    bb->GetDesc(&bd);
-                    for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
-                    {
-                        D3D11_BOX b = {};
-                        b.left = (UINT)g_pipe.lastX[i];
-                        b.top = (UINT)g_pipe.lastY[i];
-                        b.front = 0;
-                        b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
-                        b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
-                        b.back = 1;
-                        if (b.right > b.left && b.bottom > b.top && b.right <= bd.Width && b.bottom <= bd.Height)
-                        {
-                            g_ctx->CopySubresourceRegion(bb, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
-                            copied++;
-                        }
-                    }
+                    // 与自持目标相同的那张：上面的 glass_restore_bands_to_rt 已经写回玻璃。
+                    // 另一张：用 glass_publish_to_target 投送玻璃并同步它自己的槽位状态（clean 备份与探测像素），
+                    // 否则下次 DWM 切到那张缓冲时会把残留玻璃当成桌面背景采样，逐帧自我叠加漂移。
+                    if (bb != g_rtTex && glass_publish_to_target(bb)) copied++;
                     bb->Release();
                 }
             }
-            if (copied > 0) g_ctx->Flush();
         }
         __except (EXCEPTION_EXECUTE_HANDLER)
         {
@@ -4510,28 +4700,14 @@ static void glass_copy_bands_to_swapchain(const char* tag)
             }
             if (bb != g_rtTex)
             {
-                for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
-                {
-                    LONG x = g_pipe.lastX[i], y = g_pipe.lastY[i];
-                    LONG w = g_pipe.lastW[i], h = g_pipe.lastH[i];
-                    if (x < 0) { w += x; x = 0; }
-                    if (y < 0) { h += y; y = 0; }
-                    if (x + w > (LONG)bd.Width) w = (LONG)bd.Width - x;
-                    if (y + h > (LONG)bd.Height) h = (LONG)bd.Height - y;
-                    if (w <= 0 || h <= 0) continue;
-                    D3D11_BOX b = {};
-                    b.left = (UINT)x; b.top = (UINT)y;
-                    b.right = (UINT)(x + w); b.bottom = (UINT)(y + h);
-                    b.front = 0; b.back = 1;
-                    g_ctx->CopySubresourceRegion(bb, 0, (UINT)x, (UINT)y, 0, g_pipe.out, 0, &b);
-                    copied++;
-                }
+                // 投送玻璃的同时同步该目标的槽位状态（clean 备份、探测像素、上一帧几何），
+                // 以后 DWM 切回这张缓冲时才能认出并正确还原这里残留的玻璃，而不是把它当桌面背景采样。
+                if (glass_publish_to_target(bb)) copied++;
             }
             bb->Release();
         }
         if (copied > 0)
         {
-            g_ctx->Flush();
             static volatile LONG logs = 0;
             const LONG l = InterlockedIncrement(&logs);
             if (l <= 10 || (l % 200) == 0)
@@ -5239,9 +5415,9 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
             static LONG pdLogs = 0;
             if (pdLogs < 12) { pdLogs++; logf("Present 入口绘制 结果=%d", pd ? 1 : 0); }
         }
-        // 实验：自持合成目标是 1080+8 行的内部目标，真正提交呈现的是交换链的后备缓冲。
-        // 在 Present 入口把自持目标上已合成的玻璃区（上一帧 PostRender 画好的矩形并集）
-        // 拷进交换链的两张缓冲，验证玻璃能否随这次呈现上屏。
+        // 自持目标上的玻璃条带同步进交换链的另一张后备缓冲：
+        // 走 glass_publish_to_target，把玻璃和它的 clean 备份、探测像素一起登记到那张缓冲的槽位，
+        // 保证以后 DWM 切到它时能正确还原，不会把残留的玻璃当成桌面背景采样（自我叠加漂移）。
         if (onCtx && g_ready && g_ctx && g_rtTex && g_pipe.lastUsed > 0)
         {
             __try
@@ -5250,40 +5426,21 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
                 if (safe_read_ptr((const char*)self + 0x108, &ch) && ch)
                 {
                     InterlockedExchange(&g_inPayload, 1);
-                    LONG x0 = LONG_MAX, y0 = LONG_MAX, x1 = LONG_MIN, y1 = LONG_MIN;
-                    for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
+                    IDXGISwapChain* sc = (IDXGISwapChain*)ch;
+                    static volatile LONG copyLogs = 0;
+                    LONG pub = 0;
+                    for (UINT idx = 0; idx < 2; idx++)
                     {
-                        if (g_pipe.lastX[i] < x0) x0 = g_pipe.lastX[i];
-                        if (g_pipe.lastY[i] < y0) y0 = g_pipe.lastY[i];
-                        if (g_pipe.lastX[i] + g_pipe.lastW[i] > x1) x1 = g_pipe.lastX[i] + g_pipe.lastW[i];
-                        if (g_pipe.lastY[i] + g_pipe.lastH[i] > y1) y1 = g_pipe.lastY[i] + g_pipe.lastH[i];
-                    }
-                    if (x1 > x0 && y1 > y0 && x0 >= 0 && y0 >= 0)
-                    {
-                        D3D11_BOX box = {};
-                        box.left = (UINT)x0; box.top = (UINT)y0; box.front = 0;
-                        box.right = (UINT)x1; box.bottom = (UINT)y1; box.back = 1;
-                        IDXGISwapChain* sc = (IDXGISwapChain*)ch;
-                        static volatile LONG copyLogs = 0;
-                        for (UINT idx = 0; idx < 2; idx++)
+                        ID3D11Texture2D* bb = nullptr;
+                        if (SUCCEEDED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
                         {
-                            ID3D11Texture2D* bb = nullptr;
-                            if (SUCCEEDED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
-                            {
-                                D3D11_TEXTURE2D_DESC bd = {};
-                                bb->GetDesc(&bd);
-                                if (bd.Width >= (UINT)x1 && bd.Height >= (UINT)y1)
-                                {
-                                    g_ctx->CopySubresourceRegion(bb, 0, (UINT)x0, (UINT)y0, 0, g_rtTex, 0, &box);
-                                }
-                                bb->Release();
-                            }
+                            if (bb != g_rtTex && glass_publish_to_target(bb)) pub++;
+                            bb->Release();
                         }
-                        g_ctx->Flush();
-                        const LONG cl = InterlockedIncrement(&copyLogs);
-                        if (cl <= 8)
-                            logf("Present 入口已把玻璃区 (%ld,%ld)-(%ld,%ld) 从自持目标拷入两张交换链缓冲 #%ld", x0, y0, x1, y1, (long)cl);
                     }
+                    const LONG cl = InterlockedIncrement(&copyLogs);
+                    if (cl <= 8)
+                        logf("Present 入口已把玻璃条带投送到交换链其余缓冲 %ld 张并同步槽位状态 #%ld", (long)pub, (long)cl);
                     InterlockedExchange(&g_inPayload, 0);
                 }
             }
