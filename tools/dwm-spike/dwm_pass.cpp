@@ -509,14 +509,14 @@ static void remember_known_tex(void* p)
     InterlockedIncrement(&g_knownTexN);
 }
 // 候选整屏纹理：换壁纸后 DWM 可能新建 1920x1080 的上屏/中转纹理，登记并持有一个引用以便心跳回读采样。
-static void* g_candTex[32] = {};
+static void* g_candTex[96] = {};
 static volatile LONG g_candN = 0;
 static void remember_cand_tex(void* p)
 {
     if (!p) return;
     const LONG n = InterlockedCompareExchange(&g_candN, 0, 0);
-    for (LONG i = 0; i < n && i < 32; i++) if (g_candTex[i] == p) return;
-    if (n >= 32) return;
+    for (LONG i = 0; i < n && i < 96; i++) if (g_candTex[i] == p) return;
+    if (n >= 96) return;
     ID3D11Texture2D* t = nullptr;
     if (FAILED(((IUnknown*)p)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t) return;
     D3D11_TEXTURE2D_DESC d = {};
@@ -3578,7 +3578,7 @@ extern "C" void DwmPassTick(void* self)
                 if (read_pixel_at(g_rtTex, cx, cy, cpx))
                     doff += snprintf(dl + doff, sizeof(dl) - doff, " rt=%p:%02X%02X%02X", (void*)g_rtTex, cpx[2], cpx[1], cpx[0]);
                 const LONG cn = InterlockedCompareExchange(&g_candN, 0, 0);
-                for (LONG ci = 0; ci < cn && ci < 32 && doff < (int)sizeof(dl) - 48; ci++)
+                for (LONG ci = 0; ci < cn && ci < 48 && doff < (int)sizeof(dl) - 48; ci++)
                 {
                     void* tp = g_candTex[ci];
                     if (!tp || tp == (void*)g_rtTex) continue;
@@ -4459,6 +4459,29 @@ extern "C" void DwmInnerPresentPreTick(void)
     if (c <= 6)
         logf("dxgi 内部 Present 入口 #%ld tid=%lu inPayload=%ld 探针=%d", (long)c, (unsigned long)GetCurrentThreadId(),
              (long)InterlockedCompareExchange(&g_inPayload, 0, 0), glass_probe_state());
+    // 换壁纸后 DWM 会在 121（dxgi Present 包装入口）与这里之间插入 dcomp 表面呈现（id=109），
+    // 把 121 处画好的玻璃重写掉；若此时探测点已不是玻璃像素，就在真正翻转提交之前立刻重画一次。
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_dev) return;
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    const int st = glass_probe_state();
+    if (st == 1) return;
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        g_lastDrawMs = 0;
+        const bool drawn = glass_pipe_frame();
+        const int st2 = glass_probe_state();
+        static volatile LONG logs = 0;
+        const LONG l = InterlockedIncrement(&logs);
+        if (l <= 12 || (l % 200) == 0)
+            logf("dxgi 内部 Present 入口处重画 绘制=%d 探针 前=%d 后=%d", drawn ? 1 : 0, st, st2);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("dxgi 内部 Present 入口处重画异常");
+    }
+    InterlockedExchange(&g_inPayload, 0);
 }
 
 /// 把已画好的玻璃条带（g_pipe.out 中整帧的条带区域）补投到交换链的后备缓冲。
