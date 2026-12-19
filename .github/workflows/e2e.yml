@@ -1582,33 +1582,8 @@ jobs:
           $lumVal = [double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture)
           Write-Host ("载荷亮度回传：raw={0:F3}" -f $lumVal)
           if ($lumVal -lt 0.30 -or $lumVal -gt 0.45) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.45）" -f $lumVal) }
-          # 诊断：Present 入口写入的品红色带是否出现在真实屏幕截图上。
-          Add-Type -AssemblyName System.Drawing
-          if ($true) {
-            # 连拍 10 张（间隔 150ms）：DWM 载荷每帧约 300ms，玻璃/色带在合成目标里约占一半时间，
-            # 单张抓不到可能是相位问题；连拍全都抓不到才能断定「写进合成目标的像素不上屏」。
-            $best = 0
-            for ($shot = 0; $shot -lt 10; $shot++) {
-              $bmp2 = New-Object System.Drawing.Bitmap 1920, 1080
-              $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
-              $g2.CopyFromScreen(0, 0, 0, 0, $bmp2.Size)
-              if ($shot -eq 0) { $bmp2.Save((Join-Path (Get-Location) 'out/dwm-band-check.png')) }
-              foreach ($bandY in @(300, 480)) {
-                $cnt = 0
-                for ($yy = $bandY + 8; $yy -lt $bandY + 88; $yy += 4) {
-                  for ($xx = 648; $xx -lt 1272; $xx += 8) {
-                    $c = $bmp2.GetPixel($xx, $yy)
-                    if ($c.R -gt 200 -and $c.G -lt 80 -and $c.B -gt 200) { $cnt++ }
-                  }
-                }
-                if ($cnt -gt $best) { $best = $cnt }
-                if ($shot -eq 0 -or $cnt -gt 0) { Write-Host ("Present 色带检查 第{0}张 y={1} 品红采样点={2}" -f $shot, $bandY, $cnt) }
-              }
-              $g2.Dispose(); $bmp2.Dispose()
-              Start-Sleep -Milliseconds 150
-            }
-            Write-Host ("Present 色带检查 十张最大品红采样点={0}" -f $best)
-          }
+          # （原「Present 品红色带连拍 10 张 GDI 截图」诊断已删：它依赖的假设「写进合成目标的像素 GDI 截图能抓到」
+          #  已被 run 50528888916 证伪——GDI 截图走的是 DWM 另一次不带载荷后绘内容的组织，见下方 DD 抓屏说明。）
           if ($text -notmatch '\[DWM\] 载荷亮度回传')
           {
             # 等待循环最后一次读取可能与宿主追加写入撞车而拿到旧内容；直接按字面量重扫一遍文件再判定。
@@ -1689,9 +1664,15 @@ jobs:
           Write-Host 'PASS: 弹簧示例期间载荷持续收到形变几何并出帧'
           Write-Host 'PASS: 载荷读到宿主参数并持续绘制'
 
-          # ---- 实时背景更新：截图走真实屏幕 ----
+          # ---- 实时背景更新：判定走 DXGI Desktop Duplication（真实扫描输出） ----
           # 新壁纸用高对比红蓝横条，玻璃在时带内会被模糊并带上新壁纸的主色；
           # 既验证玻璃仍在，也验证它显示的是新壁纸，避免“玻璃消失但像素差值变大”的假阳性。
+          #
+          # 注意：不能用 GDI 截图（CopyFromScreen / BitBlt 屏幕 DC）判定载荷玻璃。实测（run 50528888916）：
+          # GDI 抓屏会让 DWM 重新组织一次画面交给截图方，那份画里没有载荷在 PostRender 后写进渲染目标的
+          # 玻璃（dwm-live-before.png 与画前整帧 dwm-src.bmp 逐像素相同）；同一时刻用 DD 抓到的画面里
+          # 玻璃完好（dwm-dd-before.bmp 的像素与载荷导出的 dwm-glass.bmp 一致），换壁纸后 DD 里
+          # 玻璃也随之透出新壁纸。所以玻璃相关判定一律用 ddcap 抓屏；GDI 截图只留作对照存档。
           Add-Type -AssemblyName System.Windows.Forms
           Add-Type -AssemblyName System.Drawing
           Add-Type -TypeDefinition 'using System.Runtime.InteropServices; public class LgWallDwm { [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int SystemParametersInfo(int u, int w, string p, int f); }'
@@ -1704,6 +1685,11 @@ jobs:
             $g.Dispose()
             $bmp.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
             $bmp.Dispose()
+          }
+          function Save-DdScreen([string]$path)
+          {
+            & out/ddcap/ddcap.exe $path 2500
+            if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $path)) { throw ("Desktop Duplication 抓屏失败：退出码 {0}" -f $LASTEXITCODE) }
           }
           function Measure-BandDiff([string]$pa, [string]$pb, [int]$x, [int]$y, [int]$w, [int]$h)
           {
@@ -1747,10 +1733,7 @@ jobs:
           $sy0 = $by + 16; $sy1 = $by + $bh - 16
           Start-Sleep -Seconds 2
           Save-ScreenPng 'out/dwm-live-before.png'
-          # 对照抓屏：同一时刻再用 DXGI Desktop Duplication 抓一份（GDI 截图会触发 DWM 整屏重绘，
-          # 若 DD 画面里有玻璃而 GDI 没有，就说明「玻璃没上屏」是 GDI 抓屏造成的假象）。
-          & out/ddcap/ddcap.exe out/dwm-dd-before.bmp 2500 "$gx,32"
-          Write-Host ("ddcap 退出码={0} 文件存在={1}" -f $LASTEXITCODE, (Test-Path 'out/dwm-dd-before.bmp'))
+          Save-DdScreen 'out/dwm-dd-before.bmp'
 
           $wp2 = New-Object System.Drawing.Bitmap 1920, 1080
           $gfx2 = [System.Drawing.Graphics]::FromImage($wp2)
@@ -1776,23 +1759,13 @@ jobs:
           }
           Start-Sleep -Seconds 3
           Save-ScreenPng 'out/dwm-live-after.png'
-          & out/ddcap/ddcap.exe out/dwm-dd-after.bmp 2500
-          Write-Host ("ddcap(后) 退出码={0} 文件存在={1}" -f $LASTEXITCODE, (Test-Path 'out/dwm-dd-after.bmp'))
-          foreach ($ddp in @('out/dwm-dd-before.bmp', 'out/dwm-dd-after.bmp'))
-          {
-            if (Test-Path $ddp)
-            {
-              $ddSig = Measure-GlassColumn $ddp $gx $rx $sy0 $sy1
-              $ddBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path $ddp).Path)
-              $ddPx = $ddBmp.GetPixel($gx, $sy0 + 16)
-              $ddBmp.Dispose()
-              Write-Host ("DD 对照 {0}：玻璃列与裸壁纸差值 {1:F2} 均值 RGB=({2:F0},{3:F0},{4:F0}) 像素({5},{6})=({7},{8},{9})" -f $ddp, $ddSig.Diff, $ddSig.MeanR, $ddSig.MeanG, $ddSig.MeanB, $gx, ($sy0 + 16), $ddPx.R, $ddPx.G, $ddPx.B)
-            }
-          }
-          $ctrlDiff = Measure-BandDiff 'out/dwm-live-before.png' 'out/dwm-live-after.png' 60 500 200 120
-          $sigBefore = Measure-GlassColumn 'out/dwm-live-before.png' $gx $rx $sy0 $sy1
-          $sigAfter = Measure-GlassColumn 'out/dwm-live-after.png' $gx $rx $sy0 $sy1
-          Write-Host ("实时背景更新：壁纸区差值 {0:F2}；玻璃列与裸壁纸差值 切换前 {1:F2} 切换后 {2:F2}；切换后玻璃均值 RGB=({3:F0},{4:F0},{5:F0})" -f $ctrlDiff, $sigBefore.Diff, $sigAfter.Diff, $sigAfter.MeanR, $sigAfter.MeanG, $sigAfter.MeanB)
+          Save-DdScreen 'out/dwm-dd-after.bmp'
+          # 判定全部取 DD 抓屏（真实扫描输出）；GDI 截图并存一份用于对照，不参与断言。
+          $ctrlDiff = Measure-BandDiff 'out/dwm-dd-before.bmp' 'out/dwm-dd-after.bmp' 60 500 200 120
+          $sigBefore = Measure-GlassColumn 'out/dwm-dd-before.bmp' $gx $rx $sy0 $sy1
+          $sigAfter = Measure-GlassColumn 'out/dwm-dd-after.bmp' $gx $rx $sy0 $sy1
+          $gdiAfter = Measure-GlassColumn 'out/dwm-live-after.png' $gx $rx $sy0 $sy1
+          Write-Host ("实时背景更新：壁纸区差值 {0:F2}；玻璃列与裸壁纸差值 切换前 {1:F2} 切换后 {2:F2}；切换后玻璃均值 RGB=({3:F0},{4:F0},{5:F0})；GDI 对照差值 {6:F2}" -f $ctrlDiff, $sigBefore.Diff, $sigAfter.Diff, $sigAfter.MeanR, $sigAfter.MeanG, $sigAfter.MeanB, $gdiAfter.Diff)
           if ($ctrlDiff -lt 25) { throw ("壁纸没有切换成功，无法验证玻璃实时更新：壁纸区差值 {0:F2}" -f $ctrlDiff) }
           if ($sigAfter.Diff -lt 8) { throw ("壁纸变化后 DWM 玻璃消失：玻璃列与裸壁纸差值仅 {0:F2}" -f $sigAfter.Diff) }
           if ($sigAfter.MeanG -gt 45 -or $sigAfter.MeanR -lt 55 -or $sigAfter.MeanB -lt 55) {
@@ -1824,21 +1797,23 @@ jobs:
           $markerProc = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $markerPs) -PassThru
           Start-Sleep -Seconds 2
           Save-ScreenPng 'out/dwm-occluder-on.png'
-          $occBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-occluder-on.png').Path)
+          Save-DdScreen 'out/dwm-dd-occluder-on.bmp'
+          $occBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-dd-occluder-on.bmp').Path)
           $markerHit = $occBmp.GetPixel($markerX + 70, $markerY + 20)
           $occBmp.Dispose()
-          Write-Host ("遮挡窗口中心取样：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
+          Write-Host ("遮挡窗口中心取样（DD）：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
           if ($markerHit.R -lt 220 -or $markerHit.G -gt 40 -or $markerHit.B -lt 220) {
             throw ("盖在玻璃上方的窗口被玻璃覆盖或缺失：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
           }
           Stop-Process -Id $markerProc.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
           Save-ScreenPng 'out/dwm-occluder-off.png'
-          $offBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-occluder-off.png').Path)
+          Save-DdScreen 'out/dwm-dd-occluder-off.bmp'
+          $offBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-dd-occluder-off.bmp').Path)
           $afterHit = $offBmp.GetPixel($markerX + 70, $markerY + 20)
           $offBmp.Dispose()
-          $sigOff = Measure-GlassColumn 'out/dwm-occluder-off.png' $gx $rx $sy0 $sy1
-          Write-Host ("遮挡窗口移走后取样：RGB=({0},{1},{2})；玻璃列与裸壁纸差值 {3:F2}" -f $afterHit.R, $afterHit.G, $afterHit.B, $sigOff.Diff)
+          $sigOff = Measure-GlassColumn 'out/dwm-dd-occluder-off.bmp' $gx $rx $sy0 $sy1
+          Write-Host ("遮挡窗口移走后取样（DD）：RGB=({0},{1},{2})；玻璃列与裸壁纸差值 {3:F2}" -f $afterHit.R, $afterHit.G, $afterHit.B, $sigOff.Diff)
           if ($afterHit.R -gt 200 -and $afterHit.G -lt 60 -and $afterHit.B -gt 200) {
             throw ("遮挡窗口移走后标记仍残留：RGB=({0},{1},{2})" -f $afterHit.R, $afterHit.G, $afterHit.B)
           }
@@ -1863,7 +1838,8 @@ jobs:
           if (-not $exited) { throw '宿主没有在 20 秒内退出' }
           Start-Sleep -Seconds 4
           Save-ScreenPng 'out/dwm-after-exit.png'
-          $sigExit = Measure-GlassColumn 'out/dwm-after-exit.png' $gx $rx $sy0 $sy1
+          Save-DdScreen 'out/dwm-dd-after-exit.bmp'
+          $sigExit = Measure-GlassColumn 'out/dwm-dd-after-exit.bmp' $gx $rx $sy0 $sy1
           $goneDiff = $sigExit.Diff
           Write-Host ("宿主退出后原玻璃列与裸壁纸差值 {0:F2}" -f $goneDiff)
           if ($goneDiff -gt 4) { throw ("宿主退出后玻璃残留在桌面上：差值 {0:F2}" -f $goneDiff) }
