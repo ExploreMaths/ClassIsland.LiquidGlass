@@ -113,18 +113,7 @@ void* g_dxgiPresentTramp = nullptr;   // 交换链 Present 实现（D2D 冲刷�
 static void* g_dxgiSwapchain = nullptr;   // 已挂钩的 DXGI 交换链对象（IDXGISwapChain*）
 void* g_innerPresentTramp = nullptr;   // Present 包装内部转调的真正实现跳板（动态定位）
 void* g_innerPresentRet = nullptr;     // 内部 Present 实现原本的返回地址（返回跳板用）
-extern "C" {
-unsigned long long g_innerPresentHr = 0;   // 内层 Present 实现本次返回的 HRESULT（诊断）
-unsigned long long g_outerPresentHr = 0;   // 外层 Present 包装本次返回的 HRESULT（诊断）
-void* g_outerPresentRet = nullptr;         // 外层 Present 包装原本的返回地址（返回跳板用）
-}
 void DwmDxgiPresentThunk(void);
-void* g_corePresentTrampA = nullptr;   // 内层真 Present 实现（dxgi+0x2CA0）跳板
-void* g_corePresentTrampB = nullptr;   // 内层 Present1 实现（dxgi+0x51D80）跳板
-void DwmCorePresentThunkA(void);
-void DwmCorePresentThunkB(void);
-void* g_corePresentTrampC = nullptr;   // CLegacySwapChain::Present 里真正调用的提交函数（obj=[rsi+0xe0] vt+0x68）跳板
-void DwmCorePresentThunkC(void);
 extern "C" void DwmDxgiPresentTick(void* swapchain);
 static void try_hook_dxgi_present(void* comboThis);
 extern "C" void DwmInnerPresentPreTick(void);
@@ -550,6 +539,11 @@ static bool prepare(ID3D11RenderTargetView* bound);
 static void glass_switch_target(ID3D11RenderTargetView* rtv);
 static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc);
 static void remember_cand_tex(void* p);
+static void glass_trace_dump(const char* why);
+// 最近一次触发目标切换判定的上下文（诊断：区分是 dwm 合成上下文还是其它上下文在绑定渲染目标）。
+static void* g_slotBindCtx = nullptr;
+// 每次登记目标切换时的命中序列：定位换壁纸后 DWM 是在帧内哪个阶段绑定新/旧目标的。
+static void log_target_switch_context(const char* tag, void* tex, UINT w, UINT h);
 
 extern "C" void DwmCtxTick(void* self, int slot)
 {
@@ -656,6 +650,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
         // DWM 更换桌面呈现目标（换壁纸、呈现链重建）时跟随切换，否则载荷会继续画进
         // 已经不再显示的旧纹理，表现为玻璃突然消失。
         g_switchSrc = "绑定槽位";
+        g_slotBindCtx = self;
         glass_switch_target(rtv);
         return;
     }
@@ -2537,9 +2532,12 @@ static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DE
     InterlockedExchange(&g_hasPendingTarget, 1);
     const LONG n = InterlockedIncrement(&g_targetSwitches);
     if (n <= 16)
+    {
         logf("登记渲染目标切换 #%ld：%ux%u 用法=%u 绑定=0x%x 杂项=0x%x 质量=%u（待切换，来源=%s，旧 %p -> 新 %p）", (long)n, desc.Width, desc.Height,
              (unsigned)desc.Usage, (unsigned)desc.BindFlags, (unsigned)desc.MiscFlags, desc.Format, g_switchSrc,
              oldPending ? oldPending : g_rtTex, tex);
+        log_target_switch_context("登记", tex, desc.Width, desc.Height);
+    }
     if (oldPending) oldPending->Release();
 }
 
@@ -2607,6 +2605,7 @@ static void glass_apply_pending_target(void)
     if (n <= 32)
         logf("应用渲染目标切换：%ux%u 用法=%u 绑定=0x%x 杂项=0x%x 质量=%u（旧 %p -> 新 %p）", desc.Width, desc.Height,
              (unsigned)desc.Usage, (unsigned)desc.BindFlags, (unsigned)desc.MiscFlags, desc.Format, old, g_rtTex);
+    if (n <= 32) glass_trace_dump("应用目标切换");
     if (old) old->Release();
 }
 
@@ -3361,6 +3360,16 @@ static void glass_trace_dump(const char* why)
         off += snprintf(buf + off, sizeof(buf) - off, " %ld", (long)v);
     }
     logf("%s", buf);
+}
+
+// 诊断：登记目标切换时记录触发上下文（线程、是否 dwm 立即上下文）与当时的钩子命中序列。
+static void log_target_switch_context(const char* tag, void* tex, UINT w, UINT h)
+{
+    logf("目标切换%s上下文：tid=%lu 绑定上下文=%p（dwm 立即上下文=%p，绑定者同立即上下文=%d） %ux%u %p",
+         tag, (unsigned long)GetCurrentThreadId(), g_slotBindCtx, (void*)g_ctx,
+         g_slotBindCtx && (void*)g_ctx == g_slotBindCtx ? 1 : 0, w, h, tex);
+    glass_trace_dump("目标切换");
+    g_slotBindCtx = nullptr;
 }
 
 static void log_stack(const char* tag, int maxFrames);   // 定义在文件后部，这里提前声明供各钩子打调用栈
@@ -4374,76 +4383,11 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
 /// 诊断：D2D 冲刷（真正的画面绘制）之后、翻转移交之前——dxgi 交换链 Present 实现的入口。
 /// 前几轮实测：PostRender 里画的玻璃会被 CVisual::RenderContent/D2D 冲刷覆盖；6 入口（冲刷前）画的也会被
 /// 同一次冲刷覆盖；只有这里写入的玻璃才在「最终画面」里，随后该调用把后备缓冲翻转上屏。
-/// 内层真 Present 实现的公共入口处理：只做探测回读 + 画玻璃，不碰交换链对象指针
-/// （内层实现收到的 this 是 dxgi 内部对象，不是 IDXGISwapChain 接口指针）。
-static void core_present_entry(const char* tag)
-{
-    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_ready || !g_ctx || !g_rtTex || !g_dev) return;
-    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
-    InterlockedExchange(&g_inPayload, 1);
-    __try
-    {
-        glass_follow_bound_target();
-        glass_apply_pending_target();
-        const int before = glass_probe_state();
-        g_lastDrawMs = 0; // 绕过 8ms 节流，确保这一帧一定画
-        const bool drawn = glass_pipe_frame();
-        const int after = glass_probe_state();
-        static volatile LONG drawLogs = 0;
-        const LONG dl = InterlockedIncrement(&drawLogs);
-        if (dl <= 12 || (dl % 200) == 0)
-            logf("%s 绘制=%d 画前探针=%d 画后探针=%d", tag, drawn ? 1 : 0, before, after);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER)
-    {
-        logf("%s 绘制玻璃发生异常", tag);
-    }
-    InterlockedExchange(&g_inPayload, 0);
-}
-
-extern "C" void DwmCorePresentTickA(void* self)
-{
-    static volatile LONG c = 0;
-    const LONG n = InterlockedIncrement(&c);
-    glass_trace_push(124);
-    if (n <= 8 || (n % 200) == 0)
-        logf("内层真 Present 实现(dxgi+0x2CA0) 入口 #%ld tid=%lu this=%p inPayload=%ld", (long)n,
-             (unsigned long)GetCurrentThreadId(), self, (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
-    core_present_entry("内层真Present");
-}
-
-extern "C" void DwmCorePresentTickB(void* self)
-{
-    static volatile LONG c = 0;
-    const LONG n = InterlockedIncrement(&c);
-    glass_trace_push(125);
-    if (n <= 8 || (n % 200) == 0)
-        logf("内层 Present1 实现(dxgi+0x51D80) 入口 #%ld tid=%lu this=%p inPayload=%ld", (long)n,
-             (unsigned long)GetCurrentThreadId(), self, (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
-    core_present_entry("内层Present1");
-}
-
-extern "C" void DwmCorePresentTickC(void* self)
-{
-    static volatile LONG c = 0;
-    const LONG n = InterlockedIncrement(&c);
-    glass_trace_push(126);
-    if (n <= 8 || (n % 200) == 0)
-        logf("Present 提交调用(VT+0x68) 入口 #%ld tid=%lu this=%p inPayload=%ld", (long)n,
-             (unsigned long)GetCurrentThreadId(), self, (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
-    core_present_entry("Present提交调用");
-}
-
 extern "C" void DwmDxgiPresentTick(void* swapchain)
 {
     static volatile LONG hits = 0;
     const LONG n = InterlockedIncrement(&hits);
     glass_trace_push(121);
-    if (n <= 12 || (n % 100) == 0)
-        logf("Present HRESULT 回看 #%ld：上次外层=0x%08lX 上次内层=0x%08lX 当前探针=%d", (long)n,
-             (unsigned long)(g_outerPresentHr & 0xFFFFFFFFu), (unsigned long)(g_innerPresentHr & 0xFFFFFFFFu),
-             glass_probe_state());
     {
         // 换壁纸后 DWM 可能重建交换链：跟随当前真正调用 Present 的对象，而不是第一次抓到的旧对象。
         static void* lastLoggedSc = nullptr;
@@ -4583,10 +4527,9 @@ extern "C" void DwmInnerPresentPostTick(void)
     const LONG c = InterlockedIncrement(&n);
     glass_trace_push(123);
     const int stBefore = glass_probe_state();
-    if (c <= 6 || (c % 100) == 0)
-        logf("dxgi 内部 Present 返回 #%ld 探针=%d inPayload=%ld hr=0x%08lX", (long)c, stBefore,
-             (long)InterlockedCompareExchange(&g_inPayload, 0, 0),
-             (unsigned long)(g_innerPresentHr & 0xFFFFFFFFu));
+    if (c <= 6)
+        logf("dxgi 内部 Present 返回 #%ld 探针=%d inPayload=%ld", (long)c, stBefore,
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
     if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
@@ -4632,7 +4575,6 @@ extern "C" void DwmInnerPresentPostTick(void)
 
 /// 定位并挂钩交换链的 Present 实现：[self+0x108] 指向的 DXGI 交换链对象，虚表槽 0x80（dxgi 的 Present 包装，
 /// 内部转调 dxgi 的 Present 实现）。只在第一次 CLegacySwapChain::Present 入口尝试一次。
-static volatile LONG g_presentSubmitTried = 0;
 static void try_hook_dxgi_present(void* comboThis)
 {
     static volatile LONG state = 0;
@@ -4640,58 +4582,45 @@ static void try_hook_dxgi_present(void* comboThis)
     bool ok = false;
     __try
     {
-        void* sc = nullptr; void* vt = nullptr; void* fnStats = nullptr; void* fnPresent = nullptr;
-        // 上一轮教训：vtable 槽位 +0x80（序号 16）其实是 IDXGISwapChain::GetFrameStatistics，
-        // DWM 每帧都会调它来读帧统计，所以以前挂在那里「每帧都命中」骗过了我们——那不是翻转。
-        // 真正的翻转是序号 8（+0x40）的 IDXGISwapChain::Present：dxgi+0x9ff20 → 内部对象 vt+0x40
-        // （this 调整 thunk sub rcx,0x78 → jmp dxgi+0x2CA0）。
+        void* sc = nullptr; void* vt = nullptr; void* fn = nullptr;
         if (safe_read_ptr((const char*)comboThis + 0x108, &sc) && sc &&
-            safe_read_ptr(sc, &vt) && vt &&
-            safe_read_ptr((const char*)vt + 0x80, &fnStats) && fnStats &&
-            safe_read_ptr((const char*)vt + 0x40, &fnPresent) && fnPresent)
+            safe_read_ptr(sc, &vt) && vt && safe_read_ptr((const char*)vt + 0x80, &fn) && fn)
         {
-            unsigned long rS = 0, rP = 0;
-            const char* mS = which_module(fnStats, &rS);
-            const char* mP = which_module(fnPresent, &rP);
-            logf("DXGI 交换链虚表：sc=%p vt=%p 槽8(Present)=%p(%s+0x%lX) 槽16(GetFrameStatistics)=%p(%s+0x%lX)",
-                 sc, vt, fnPresent, mP ? mP : "?", rP, fnStats, mS ? mS : "?", rS);
+            unsigned long rva = 0;
+            const char* m = which_module(fn, &rva);
+            logf("DXGI Present 候选：sc=%p vt=%p slot80=%p (%s+0x%lX)", sc, vt, fn, m ? m : "?", rva);
             g_dxgiSwapchain = sc;
-            {
-                // 交换链描述：确认缓冲数与模型（真 Present 挂上后再打印一次参数）。
-                DXGI_SWAP_CHAIN_DESC sd = {};
-                HRESULT hd = ((IDXGISwapChain*)sc)->GetDesc(&sd);
-                logf("交换链描述 hr=0x%08lX 缓冲数=%u %ux%u 刷新=%u/%u 格式=%u 用法=0x%X 效果=%d 标志=0x%X 窗口=%p",
-                     (unsigned long)hd, sd.BufferCount, sd.BufferDesc.Width, sd.BufferDesc.Height,
-                     sd.BufferDesc.RefreshRate.Numerator, sd.BufferDesc.RefreshRate.Denominator,
-                     (unsigned)sd.BufferDesc.Format, sd.BufferUsage, (int)sd.SwapEffect, sd.Flags,
-                     sd.OutputWindow);
-                for (UINT bi = 0; bi < sd.BufferCount && bi < 8; bi++)
-                {
-                    ID3D11Texture2D* bb = nullptr;
-                    if (SUCCEEDED(((IDXGISwapChain*)sc)->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
-                    {
-                        D3D11_TEXTURE2D_DESC bd = {};
-                        bb->GetDesc(&bd);
-                        ID3D11Device* bdev = nullptr;
-                        bb->GetDevice(&bdev);
-                        logf("  交换链缓冲[%u]=%p %ux%u 绑定=0x%X 杂项=0x%X 设备=%p 同自建设备=%d", bi, bb, bd.Width, bd.Height,
-                             (unsigned)bd.BindFlags, (unsigned)bd.MiscFlags, (void*)bdev, bdev == g_dev ? 1 : 0);
-                        if (bdev) bdev->Release();
-                        bb->Release();
-                    }
-                }
-            }
-            // 只挂钩真正的 Present（槽 8）。GetFrameStatistics（槽 16）不再挂钩，内层 GetFrameStatistics 实现也不挂。
-            MH_STATUS hs = MH_CreateHook(fnPresent, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
+            MH_STATUS hs = MH_CreateHook(fn, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
             if (hs == MH_OK)
             {
-                MH_STATUS es = MH_EnableHook(fnPresent);
-                logf("DXGI 真 Present 挂钩 %s+0x%lX 创建=0 tramp=%p 启用=%d", mP ? mP : "?", rP, g_dxgiPresentTramp, (int)es);
+                MH_STATUS es = MH_EnableHook(fn);
+                logf("DXGI Present 挂钩 %s+0x%lX 创建=0 tramp=%p 启用=%d", m ? m : "?", rva, g_dxgiPresentTramp, (int)es);
                 ok = (es == MH_OK);
+                {
+                    // 继续定位包装内部转调的真正 Present 实现：sc+0x40 -> p；p+0x78 -> vtInner；[vtInner]+0x80 -> fn2
+                    // 反汇编（dxgi+0x41C60）：
+                    //   mov rcx,[rcx+0x40]; add rcx,0x78; mov rax,[rcx]; mov rax,[rax+0x80]; call guard_dispatch
+                    // 即内部虚表指针 = *(p40+0x78)，目标函数 = *(vtInner+0x80)。
+                    void* p40 = nullptr; void* vtInner = nullptr; void* fn2 = nullptr;
+                    if (safe_read_ptr((const char*)sc + 0x40, &p40) && p40 &&
+                        safe_read_ptr((const char*)p40 + 0x78, &vtInner) && vtInner &&
+                        safe_read_ptr((const char*)vtInner + 0x80, &fn2) && fn2)
+                    {
+                        unsigned long r2 = 0;
+                        const char* m2 = which_module(fn2, &r2);
+                        logf("DXGI 内部 Present 候选：p40=%p vtInner=%p fn=%p (%s+0x%lX)", p40, vtInner, fn2, m2 ? m2 : "?", r2);
+                        MH_STATUS h2 = MH_CreateHook(fn2, (LPVOID)&DwmInnerPresentThunk, &g_innerPresentTramp);
+                        if (h2 == MH_OK)
+                        {
+                            MH_STATUS e2 = MH_EnableHook(fn2);
+                            logf("DXGI 内部 Present 挂钩 创建=0 tramp=%p 启用=%d", g_innerPresentTramp, (int)e2);
+                        }
+                        else logf("DXGI 内部 Present 创建钩子失败 st=%d", (int)h2);
+                    }
+                    else logf("DXGI 内部 Present 候选定位失败");
+                }
             }
-            else logf("DXGI 真 Present 创建钩子失败 st=%d", (int)hs);
-            // 上轮实测：内部对象的 0x2CA0 / 0x52E70 挂上后每帧 0 命中（它们不是这条呈现路径的入口）。
-            // 真正的每帧提交入口改为在 id=59（CLegacySwapChain::PrePresent）里从对象链上定位（见 DwmDiscTick）。
+            else logf("DXGI Present 创建钩子失败 st=%d", (int)hs);
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -4912,44 +4841,6 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id < 9 && (n <= 3 || n == 9 || n == 100 || n == 1000))
         logf("钩子 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
-    // 定位 CLegacySwapChain::Present 真正发起提交的调用：
-    // 反汇编 dwmcore+0x1ACE90（CLegacySwapChain::Present）：r13=this（=self+0x18），
-    //   rsi=[r13+0x28]=[self+0x40]；随后 rcx=[rsi+0xe0]，调用 [rcx]->vt+0x68（guard dispatch 0x2FE010）。
-    // 这个 vt+0x68 才是每帧交给 D3D/DXGI 做翻转的入口 —— 在这里挂钩并画玻璃。
-    if (id == 59 && !g_presentSubmitTried)
-    {
-        g_presentSubmitTried = 1;
-        __try
-        {
-            void* p40 = nullptr;
-            if (safe_read_ptr((const char*)self + 0x40, &p40) && p40)
-            {
-                void* wrapObj = nullptr;
-                if (safe_read_ptr((const char*)p40 + 0xe0, &wrapObj) && wrapObj)
-                {
-                    void* wvt = nullptr; void* fn = nullptr;
-                    if (safe_read_ptr(wrapObj, &wvt) && wvt && safe_read_ptr((const char*)wvt + 0x68, &fn) && fn)
-                    {
-                        unsigned long r = 0;
-                        const char* mm = which_module(fn, &r);
-                        logf("Present 提交调用定位：self=%p p40=%p wrapObj=%p vt=%p vt+0x68=%p (%s+0x%lX)",
-                             self, p40, wrapObj, wvt, fn, mm ? mm : "?", r);
-                        if (mm && (strstr(mm, "dwmcore") || strstr(mm, "dxgi") || strstr(mm, "d2d1")))
-                        {
-                            MH_STATUS hp = MH_CreateHook(fn, (LPVOID)&DwmCorePresentThunkC, &g_corePresentTrampC);
-                            if (hp == MH_OK)
-                                logf("  Present 提交调用挂钩 %s+0x%lX 创建=0 启用=%d", mm, r, (int)MH_EnableHook(fn));
-                            else logf("  Present 提交调用创建钩子失败 st=%d", (int)hp);
-                        }
-                    }
-                    else logf("Present 提交调用定位：wrapObj 无效 %p", wrapObj);
-                }
-                else logf("Present 提交调用定位：p40+0xe0 读取失败 p40=%p", p40);
-            }
-            else logf("Present 提交调用定位：self+0x40 读取失败 self=%p", self);
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) { logf("Present 提交调用定位异常"); }
-    }
     if (n <= 2 && (id == 5 || id == 6))
     {
         char tag[48];

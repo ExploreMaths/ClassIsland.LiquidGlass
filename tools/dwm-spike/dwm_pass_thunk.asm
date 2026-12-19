@@ -1016,116 +1016,6 @@ DwmD2dHk PROC
 DwmD2dHk ENDP
 
 EXTERN DwmDxgiPresentTick:PROC
-EXTERN DwmCorePresentTickA:PROC
-EXTERN DwmCorePresentTickB:PROC
-EXTERN DwmCorePresentTickC:PROC
-EXTERN g_corePresentTrampC:QWORD
-DwmCorePresentThunkC PROC
-    push    r11
-    push    r10
-    push    r9
-    push    r8
-    push    rdx
-    push    rcx
-    push    rax
-    sub     rsp, 0B0h
-    movdqu  xmmword ptr [rsp+20h], xmm0
-    movdqu  xmmword ptr [rsp+30h], xmm1
-    movdqu  xmmword ptr [rsp+40h], xmm2
-    movdqu  xmmword ptr [rsp+50h], xmm3
-    movdqu  xmmword ptr [rsp+60h], xmm4
-    movdqu  xmmword ptr [rsp+70h], xmm5
-    mov     rcx, qword ptr [rsp+0B8h]
-    call    DwmCorePresentTickC
-    movdqu  xmm0, xmmword ptr [rsp+20h]
-    movdqu  xmm1, xmmword ptr [rsp+30h]
-    movdqu  xmm2, xmmword ptr [rsp+40h]
-    movdqu  xmm3, xmmword ptr [rsp+50h]
-    movdqu  xmm4, xmmword ptr [rsp+60h]
-    movdqu  xmm5, xmmword ptr [rsp+70h]
-    add     rsp, 0B0h
-    pop     rax
-    pop     rcx
-    pop     rdx
-    pop     r8
-    pop     r9
-    pop     r10
-    pop     r11
-    jmp     qword ptr [g_corePresentTrampC]
-DwmCorePresentThunkC ENDP
-
-EXTERN g_corePresentTrampA:QWORD
-EXTERN g_corePresentTrampB:QWORD
-DwmCorePresentThunkA PROC
-    push    r11
-    push    r10
-    push    r9
-    push    r8
-    push    rdx
-    push    rcx
-    push    rax
-    sub     rsp, 0B0h
-    movdqu  xmmword ptr [rsp+20h], xmm0
-    movdqu  xmmword ptr [rsp+30h], xmm1
-    movdqu  xmmword ptr [rsp+40h], xmm2
-    movdqu  xmmword ptr [rsp+50h], xmm3
-    movdqu  xmmword ptr [rsp+60h], xmm4
-    movdqu  xmmword ptr [rsp+70h], xmm5
-    mov     rcx, qword ptr [rsp+0B8h]
-    call    DwmCorePresentTickA
-    movdqu  xmm0, xmmword ptr [rsp+20h]
-    movdqu  xmm1, xmmword ptr [rsp+30h]
-    movdqu  xmm2, xmmword ptr [rsp+40h]
-    movdqu  xmm3, xmmword ptr [rsp+50h]
-    movdqu  xmm4, xmmword ptr [rsp+60h]
-    movdqu  xmm5, xmmword ptr [rsp+70h]
-    add     rsp, 0B0h
-    pop     rax
-    pop     rcx
-    pop     rdx
-    pop     r8
-    pop     r9
-    pop     r10
-    pop     r11
-    jmp     qword ptr [g_corePresentTrampA]
-DwmCorePresentThunkA ENDP
-
-DwmCorePresentThunkB PROC
-    push    r11
-    push    r10
-    push    r9
-    push    r8
-    push    rdx
-    push    rcx
-    push    rax
-    sub     rsp, 0B0h
-    movdqu  xmmword ptr [rsp+20h], xmm0
-    movdqu  xmmword ptr [rsp+30h], xmm1
-    movdqu  xmmword ptr [rsp+40h], xmm2
-    movdqu  xmmword ptr [rsp+50h], xmm3
-    movdqu  xmmword ptr [rsp+60h], xmm4
-    movdqu  xmmword ptr [rsp+70h], xmm5
-    mov     rcx, qword ptr [rsp+0B8h]
-    call    DwmCorePresentTickB
-    movdqu  xmm0, xmmword ptr [rsp+20h]
-    movdqu  xmm1, xmmword ptr [rsp+30h]
-    movdqu  xmm2, xmmword ptr [rsp+40h]
-    movdqu  xmm3, xmmword ptr [rsp+50h]
-    movdqu  xmm4, xmmword ptr [rsp+60h]
-    movdqu  xmm5, xmmword ptr [rsp+70h]
-    add     rsp, 0B0h
-    pop     rax
-    pop     rcx
-    pop     rdx
-    pop     r8
-    pop     r9
-    pop     r10
-    pop     r11
-    jmp     qword ptr [g_corePresentTrampB]
-DwmCorePresentThunkB ENDP
-
-EXTERN g_outerPresentHr:QWORD
-EXTERN g_outerPresentRet:QWORD
 EXTERN g_dxgiPresentTramp:QWORD
 DwmDxgiPresentThunk PROC
     push    r11
@@ -1158,17 +1048,8 @@ DwmDxgiPresentThunk PROC
     pop     r9
     pop     r10
     pop     r11
-    lea     r10, [DwmDxgiPresentRetThunk]
-    xchg    r10, qword ptr [rsp]
-    mov     qword ptr [g_outerPresentRet], r10
     jmp     qword ptr [g_dxgiPresentTramp]
 DwmDxgiPresentThunk ENDP
-
-; 外层 Present 包装返回后：记录 HRESULT 再跳回原返回地址（只写内存，不动标志位以外的寄存器）。
-DwmDxgiPresentRetThunk PROC
-    mov     qword ptr [g_outerPresentHr], rax
-    jmp     qword ptr [g_outerPresentRet]
-DwmDxgiPresentRetThunk ENDP
 
 ; DXGI Present 包装内部转调的真正实现入口/返回钩子。
 ; 该函数带 5 个栈传参（见 dxgi 包装 41C60 的子调用，参数压在 [rsp+0x20]..[rsp+0x48]），
@@ -1179,7 +1060,6 @@ EXTERN DwmInnerPresentPreTick:PROC
 EXTERN DwmInnerPresentPostTick:PROC
 EXTERN g_innerPresentTramp:QWORD
 EXTERN g_innerPresentRet:QWORD
-EXTERN g_innerPresentHr:QWORD
 DwmInnerPresentThunk PROC
     push    r11
     push    r10
@@ -1225,7 +1105,6 @@ DwmInnerPresentReturnThunk PROC
     push    rcx
     push    rax
     sub     rsp, 0A8h
-    mov     qword ptr [g_innerPresentHr], rax
     movdqu  xmmword ptr [rsp+20h], xmm0
     movdqu  xmmword ptr [rsp+30h], xmm1
     movdqu  xmmword ptr [rsp+40h], xmm2
