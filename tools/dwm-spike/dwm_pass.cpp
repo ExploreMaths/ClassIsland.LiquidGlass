@@ -2210,6 +2210,13 @@ struct GlassPipe
     bool probeValid = false;
     UINT probeX = 0, probeY = 0;
     unsigned char probePx[4] = {};
+    // 画这份 clean/out 时条带外一个参考点的背景颜色（取自当时的采样源 source.tex）。
+    // 之后合成器若把渲染目标重绘成了新的一帧（背景变了），参考点颜色会跟着变；
+    // 旧 clean / out 只属于旧帧，不能再往渲染目标里回拷，否则屏幕上会出现
+    // 「桌面画面已是新背景、玻璃还是上一帧的旧颜色」的错帧。
+    bool refValid = false;
+    UINT refX = 0, refY = 0;
+    unsigned char refPx[4] = {};
 };
 
 static GlassPipe g_pipe;
@@ -2217,9 +2224,34 @@ static GlassPipe g_pipe;
 /// 判断上一帧的 clean 备份是否已经过期：还原前先回读探测像素，与上一帧画完时留下的值不同，
 /// 说明合成器已经把渲染目标重绘过了（例如换壁纸），此时旧 clean 装的是过时背景。
 /// 返回 true 时已清掉 cleanValid / probeValid，调用方不得再用旧 clean 还原。
+static bool glass_rt_ref_unchanged()
+{
+    if (!g_pipe.refValid || !g_rtTex) return false;
+    unsigned char nowPx[4] = {};
+    if (!read_pixel_fast(g_rtTex, g_pipe.refX, g_pipe.refY, nowPx)) return false;
+    return nowPx[0] == g_pipe.refPx[0] && nowPx[1] == g_pipe.refPx[1] &&
+           nowPx[2] == g_pipe.refPx[2] && nowPx[3] == g_pipe.refPx[3];
+}
+
 static bool glass_clean_stale()
 {
-    if (!g_pipe.probeValid || !g_rtTex) return false;
+    if (!g_rtTex) return false;
+    if (!g_pipe.probeValid)
+    {
+        // 探测点已失效（被「重绘定位」诊断清掉等）时不能默认当作未过期：
+        // 用条带外参考点核对渲染目标是否还是画这份 clean 时的那一帧，变了就丢掉旧 clean。
+        if (g_pipe.refValid && !glass_rt_ref_unchanged())
+        {
+            static LONG staleLogs2 = 0;
+            const LONG sl = InterlockedIncrement(&staleLogs2);
+            if (sl <= 8)
+                logf("玻璃管线：合成目标参考点已变（探测点失效，旧背景备份过期），丢弃旧背景备份（第 %ld 次）", (long)sl);
+            g_pipe.cleanValid = false;
+            g_pipe.refValid = false;
+            return true;
+        }
+        return false;
+    }
     unsigned char nowPx[4] = {};
     if (!read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx)) return false;
     if (nowPx[0] == g_pipe.probePx[0] && nowPx[1] == g_pipe.probePx[1] &&
@@ -2231,6 +2263,7 @@ static bool glass_clean_stale()
              g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2], nowPx[0], nowPx[1], nowPx[2], (long)sl);
     g_pipe.cleanValid = false;
     g_pipe.probeValid = false;
+    g_pipe.refValid = false;
     return true;
 }
 
@@ -2402,6 +2435,7 @@ static void glass_pipe_release()
     g_pipe.cleanValid = false;
     g_pipe.lastUsed = 0;
     g_pipe.probeValid = false;
+    g_pipe.refValid = false;
     g_pipe.source.release();
     g_pipe.down.release();
     g_pipe.mid.release();
@@ -2769,6 +2803,38 @@ static bool glass_pipe_frame()
 
     STAGE("pipe-src-copy");
     g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+
+    // 记下条带外一个参考点的背景颜色（取自刚拷好的采样源），供之后判断渲染目标是否被重绘成了另一帧。
+    // 候选点按 16 等分的比例铺开，优先屏幕底部/左右两侧这些通常没有岛体的位置，并避开所有玻璃条带。
+    g_pipe.refValid = false;
+    {
+        static const int FR[8][2] = { {8,15},{15,8},{1,8},{15,15},{1,1},{8,8},{15,1},{1,15} };
+        for (int c = 0; c < 8 && !g_pipe.refValid; c++)
+        {
+            const UINT rx = (UINT)((long long)W * FR[c][0] / 16);
+            const UINT ry = (UINT)((long long)H * FR[c][1] / 16);
+            if (rx < 4 || ry < 4 || rx + 4 > W || ry + 4 > H) continue;
+            bool inBand = false;
+            for (UINT i = 0; i < used; i++)
+            {
+                if ((LONG)rx >= bx[i] - 4 && (LONG)rx < bx[i] + bw[i] + 4 &&
+                    (LONG)ry >= by[i] - 4 && (LONG)ry < by[i] + bh[i] + 4)
+                {
+                    inBand = true;
+                    break;
+                }
+            }
+            if (inBand) continue;
+            unsigned char ref[4] = {};
+            if (read_pixel_fast(g_pipe.source.tex, rx, ry, ref))
+            {
+                g_pipe.refX = rx;
+                g_pipe.refY = ry;
+                memcpy(g_pipe.refPx, ref, 4);
+                g_pipe.refValid = true;
+            }
+        }
+    }
 
     // 一次性导出「画玻璃之前」的整帧，用来判断偏白是采样源本身带的，还是着色器叠出来的。
     static bool srcDumped = false;
@@ -4252,6 +4318,22 @@ static void probe_backbuffer(void* self)
 static UINT glass_restore_bands_to_rt()
 {
     const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
+    // 渲染目标已经被合成器重绘成另一帧（条带外参考点颜色变了）时，out 里是上一帧的玻璃，
+    // 拷回去就会把旧颜色盖到新画面上。此时丢弃旧的 clean/probe/ref 状态，让后续绘制钩子按新背景整帧重画。
+    if (g_pipe.refValid && !glass_rt_ref_unchanged())
+    {
+        if (g_pipe.cleanValid || g_pipe.probeValid)
+        {
+            static volatile LONG staleLogs = 0;
+            const LONG sl = InterlockedIncrement(&staleLogs);
+            if (sl <= 12)
+                logf("玻璃管线：渲染目标已是新的一帧，跳过旧玻璃回拷（第 %ld 次）", (long)sl);
+        }
+        g_pipe.cleanValid = false;
+        g_pipe.probeValid = false;
+        g_pipe.refValid = false;
+        return 0;
+    }
     UINT n = 0;
     for (UINT i = 0; i < g_pipe.lastUsed; i++)
     {
@@ -4490,6 +4572,8 @@ extern "C" void DwmInnerPresentPreTick(void)
 static void glass_copy_bands_to_swapchain(const char* tag)
 {
     if (!g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    // out 属于上一帧（渲染目标参考点已变）时不要往交换链缓冲里补投旧玻璃。
+    if (g_pipe.refValid && !glass_rt_ref_unchanged()) return;
     void* scp = g_dxgiSwapchain;
     if (!scp) return;
     __try
