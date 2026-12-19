@@ -1016,6 +1016,8 @@ DwmD2dHk PROC
 DwmD2dHk ENDP
 
 EXTERN DwmDxgiPresentTick:PROC
+EXTERN g_outerPresentHr:QWORD
+EXTERN g_outerPresentRet:QWORD
 EXTERN g_dxgiPresentTramp:QWORD
 DwmDxgiPresentThunk PROC
     push    r11
@@ -1048,8 +1050,17 @@ DwmDxgiPresentThunk PROC
     pop     r9
     pop     r10
     pop     r11
+    lea     r10, [DwmDxgiPresentRetThunk]
+    xchg    r10, qword ptr [rsp]
+    mov     qword ptr [g_outerPresentRet], r10
     jmp     qword ptr [g_dxgiPresentTramp]
 DwmDxgiPresentThunk ENDP
+
+; 外层 Present 包装返回后：记录 HRESULT 再跳回原返回地址（只写内存，不动标志位以外的寄存器）。
+DwmDxgiPresentRetThunk PROC
+    mov     qword ptr [g_outerPresentHr], rax
+    jmp     qword ptr [g_outerPresentRet]
+DwmDxgiPresentRetThunk ENDP
 
 ; DXGI Present 包装内部转调的真正实现入口/返回钩子。
 ; 该函数带 5 个栈传参（见 dxgi 包装 41C60 的子调用，参数压在 [rsp+0x20]..[rsp+0x48]），
@@ -1060,6 +1071,7 @@ EXTERN DwmInnerPresentPreTick:PROC
 EXTERN DwmInnerPresentPostTick:PROC
 EXTERN g_innerPresentTramp:QWORD
 EXTERN g_innerPresentRet:QWORD
+EXTERN g_innerPresentHr:QWORD
 DwmInnerPresentThunk PROC
     push    r11
     push    r10
@@ -1105,6 +1117,7 @@ DwmInnerPresentReturnThunk PROC
     push    rcx
     push    rax
     sub     rsp, 0A8h
+    mov     qword ptr [g_innerPresentHr], rax
     movdqu  xmmword ptr [rsp+20h], xmm0
     movdqu  xmmword ptr [rsp+30h], xmm1
     movdqu  xmmword ptr [rsp+40h], xmm2

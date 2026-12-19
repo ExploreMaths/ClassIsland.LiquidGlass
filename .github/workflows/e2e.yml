@@ -1576,21 +1576,29 @@ jobs:
           # 诊断：Present 入口写入的品红色带是否出现在真实屏幕截图上。
           Add-Type -AssemblyName System.Drawing
           if ($true) {
-            $bmp2 = New-Object System.Drawing.Bitmap 1920, 1080
-            $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
-            $g2.CopyFromScreen(0, 0, 0, 0, $bmp2.Size)
-            $bmp2.Save((Join-Path (Get-Location) 'out/dwm-band-check.png'))
-            foreach ($bandY in @(300, 480)) {
-              $cnt = 0
-              for ($yy = $bandY + 8; $yy -lt $bandY + 88; $yy += 4) {
-                for ($xx = 648; $xx -lt 1272; $xx += 8) {
-                  $c = $bmp2.GetPixel($xx, $yy)
-                  if ($c.R -gt 200 -and $c.G -lt 80 -and $c.B -gt 200) { $cnt++ }
+            # 连拍 10 张（间隔 150ms）：DWM 载荷每帧约 300ms，玻璃/色带在合成目标里约占一半时间，
+            # 单张抓不到可能是相位问题；连拍全都抓不到才能断定「写进合成目标的像素不上屏」。
+            $best = 0
+            for ($shot = 0; $shot -lt 10; $shot++) {
+              $bmp2 = New-Object System.Drawing.Bitmap 1920, 1080
+              $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
+              $g2.CopyFromScreen(0, 0, 0, 0, $bmp2.Size)
+              if ($shot -eq 0) { $bmp2.Save((Join-Path (Get-Location) 'out/dwm-band-check.png')) }
+              foreach ($bandY in @(300, 480)) {
+                $cnt = 0
+                for ($yy = $bandY + 8; $yy -lt $bandY + 88; $yy += 4) {
+                  for ($xx = 648; $xx -lt 1272; $xx += 8) {
+                    $c = $bmp2.GetPixel($xx, $yy)
+                    if ($c.R -gt 200 -and $c.G -lt 80 -and $c.B -gt 200) { $cnt++ }
+                  }
                 }
+                if ($cnt -gt $best) { $best = $cnt }
+                if ($shot -eq 0 -or $cnt -gt 0) { Write-Host ("Present 色带检查 第{0}张 y={1} 品红采样点={2}" -f $shot, $bandY, $cnt) }
               }
-              Write-Host ("Present 色带检查 y={0} 品红采样点={1}" -f $bandY, $cnt)
+              $g2.Dispose(); $bmp2.Dispose()
+              Start-Sleep -Milliseconds 150
             }
-            $g2.Dispose(); $bmp2.Dispose()
+            Write-Host ("Present 色带检查 十张最大品红采样点={0}" -f $best)
           }
           if ($text -notmatch '\[DWM\] 载荷亮度回传')
           {

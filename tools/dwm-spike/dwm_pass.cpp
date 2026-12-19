@@ -113,6 +113,11 @@ void* g_dxgiPresentTramp = nullptr;   // 交换链 Present 实现（D2D 冲刷�
 static void* g_dxgiSwapchain = nullptr;   // 已挂钩的 DXGI 交换链对象（IDXGISwapChain*）
 void* g_innerPresentTramp = nullptr;   // Present 包装内部转调的真正实现跳板（动态定位）
 void* g_innerPresentRet = nullptr;     // 内部 Present 实现原本的返回地址（返回跳板用）
+extern "C" {
+unsigned long long g_innerPresentHr = 0;   // 内层 Present 实现本次返回的 HRESULT（诊断）
+unsigned long long g_outerPresentHr = 0;   // 外层 Present 包装本次返回的 HRESULT（诊断）
+void* g_outerPresentRet = nullptr;         // 外层 Present 包装原本的返回地址（返回跳板用）
+}
 void DwmDxgiPresentThunk(void);
 extern "C" void DwmDxgiPresentTick(void* swapchain);
 static void try_hook_dxgi_present(void* comboThis);
@@ -4368,6 +4373,9 @@ extern "C" void DwmDxgiPresentTick(void* swapchain)
     static volatile LONG hits = 0;
     const LONG n = InterlockedIncrement(&hits);
     glass_trace_push(121);
+    if (n <= 12 || (n % 100) == 0)
+        logf("Present HRESULT 回看 #%ld：上次外层=0x%08lX 上次内层=0x%08lX", (long)n,
+             (unsigned long)(g_outerPresentHr & 0xFFFFFFFFu), (unsigned long)(g_innerPresentHr & 0xFFFFFFFFu));
     {
         // 换壁纸后 DWM 可能重建交换链：跟随当前真正调用 Present 的对象，而不是第一次抓到的旧对象。
         static void* lastLoggedSc = nullptr;
@@ -4507,9 +4515,10 @@ extern "C" void DwmInnerPresentPostTick(void)
     const LONG c = InterlockedIncrement(&n);
     glass_trace_push(123);
     const int stBefore = glass_probe_state();
-    if (c <= 6)
-        logf("dxgi 内部 Present 返回 #%ld 探针=%d inPayload=%ld", (long)c, stBefore,
-             (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+    if (c <= 6 || (c % 100) == 0)
+        logf("dxgi 内部 Present 返回 #%ld 探针=%d inPayload=%ld hr=0x%08lX", (long)c, stBefore,
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0),
+             (unsigned long)(g_innerPresentHr & 0xFFFFFFFFu));
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
     if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
@@ -4570,6 +4579,31 @@ static void try_hook_dxgi_present(void* comboThis)
             const char* m = which_module(fn, &rva);
             logf("DXGI Present 候选：sc=%p vt=%p slot80=%p (%s+0x%lX)", sc, vt, fn, m ? m : "?", rva);
             g_dxgiSwapchain = sc;
+            {
+                // 交换链描述：确认是 flip 模型还是 blt 模型、有几个缓冲、绑在哪个输出窗口上。
+                DXGI_SWAP_CHAIN_DESC sd = {};
+                HRESULT hd = ((IDXGISwapChain*)sc)->GetDesc(&sd);
+                logf("交换链描述 hr=0x%08lX 缓冲数=%u %ux%u 刷新=%u/%u 格式=%u 用法=0x%X 效果=%d 标志=0x%X 窗口=%p",
+                     (unsigned long)hd, sd.BufferCount, sd.BufferDesc.Width, sd.BufferDesc.Height,
+                     sd.BufferDesc.RefreshRate.Numerator, sd.BufferDesc.RefreshRate.Denominator,
+                     (unsigned)sd.BufferDesc.Format, sd.BufferUsage, (int)sd.SwapEffect, sd.Flags,
+                     sd.OutputWindow);
+                for (UINT bi = 0; bi < sd.BufferCount && bi < 8; bi++)
+                {
+                    ID3D11Texture2D* bb = nullptr;
+                    if (SUCCEEDED(((IDXGISwapChain*)sc)->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+                    {
+                        D3D11_TEXTURE2D_DESC bd = {};
+                        bb->GetDesc(&bd);
+                        ID3D11Device* bdev = nullptr;
+                        bb->GetDevice(&bdev);
+                        logf("  交换链缓冲[%u]=%p %ux%u 绑定=0x%X 杂项=0x%X 设备=%p 同自建设备=%d", bi, bb, bd.Width, bd.Height,
+                             (unsigned)bd.BindFlags, (unsigned)bd.MiscFlags, (void*)bdev, bdev == g_dev ? 1 : 0);
+                        if (bdev) bdev->Release();
+                        bb->Release();
+                    }
+                }
+            }
             MH_STATUS hs = MH_CreateHook(fn, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
             if (hs == MH_OK)
             {
