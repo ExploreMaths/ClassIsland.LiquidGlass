@@ -1032,6 +1032,7 @@ DwmDxgiPresentThunk PROC
     movdqu  xmmword ptr [rsp+50h], xmm3
     movdqu  xmmword ptr [rsp+60h], xmm4
     movdqu  xmmword ptr [rsp+70h], xmm5
+    mov     rcx, qword ptr [rsp+0B8h]
     call    DwmDxgiPresentTick
     movdqu  xmm0, xmmword ptr [rsp+20h]
     movdqu  xmm1, xmmword ptr [rsp+30h]
