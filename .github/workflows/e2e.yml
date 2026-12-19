@@ -1776,6 +1776,8 @@ jobs:
           # ---- 遮挡窗口：盖在玻璃上方的其他窗口必须按原样保留，不能被玻璃画到下面 ----
           $markerX = $bx + [int]($bw / 2) - 70
           $markerY = $by + 12
+          $markerReady = 'C:\Windows\Temp\lg-occluder-ready.txt'
+          Remove-Item -LiteralPath $markerReady -Force -ErrorAction SilentlyContinue
           $markerLines = @(
             'Add-Type -AssemblyName System.Windows.Forms'
             'Add-Type -AssemblyName System.Drawing'
@@ -1787,14 +1789,25 @@ jobs:
             '$f.BackColor = [System.Drawing.Color]::FromArgb(255, 0, 255)'
             '$f.TopMost = $true'
             '$f.ShowInTaskbar = $false'
+            # 窗体真正显示后再写就绪标志，避免测试侧按固定 2 秒盲等（runner 负载高时进程启动会超过 2 秒）。
+            '$f.Add_Shown({ [System.IO.File]::WriteAllText($env:LG_MARK_READY, "ready") })'
             '[System.Windows.Forms.Application]::Run($f)'
           )
           $markerPs = 'C:\Windows\Temp\lg-occluder-marker.ps1'
           Set-Content -LiteralPath $markerPs -Value ($markerLines -join "`n") -Encoding UTF8
           $env:LG_MARK_X = [string]$markerX
           $env:LG_MARK_Y = [string]$markerY
+          $env:LG_MARK_READY = $markerReady
           # 用隐藏的 STA 进程承载置顶窗体，避免控制台窗口出现在桌面上干扰取样。
           $markerProc = Start-Process powershell.exe -WindowStyle Hidden -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', $markerPs) -PassThru
+          $readyDeadline = (Get-Date).AddSeconds(40)
+          while ((Get-Date) -lt $readyDeadline -and -not (Test-Path -LiteralPath $markerReady) -and -not $markerProc.HasExited)
+          {
+            Start-Sleep -Milliseconds 500
+          }
+          $markerReadyOk = Test-Path -LiteralPath $markerReady
+          Write-Host ("遮挡窗口就绪={0} 进程已退出={1} 退出码={2}" -f $markerReadyOk, $markerProc.HasExited, $(if ($markerProc.HasExited) { $markerProc.ExitCode } else { 'running' }))
+          if (-not $markerReadyOk) { throw '遮挡窗口进程没有把置顶窗体显示出来（未写出就绪标志）' }
           Start-Sleep -Seconds 2
           Save-ScreenPng 'out/dwm-occluder-on.png'
           Save-DdScreen 'out/dwm-dd-occluder-on.bmp'
