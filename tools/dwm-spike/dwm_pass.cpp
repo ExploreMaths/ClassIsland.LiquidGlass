@@ -4390,14 +4390,16 @@ static void try_hook_dxgi_present(void* comboThis)
                 ok = (es == MH_OK);
                 {
                     // 继续定位包装内部转调的真正 Present 实现：sc+0x40 -> p；p+0x78 -> obj；[obj]+0x80 -> fn2
-                    void* p40 = nullptr; void* obj = nullptr; void* vt2 = nullptr; void* fn2 = nullptr;
+                    // 反汇编：rcx=[sc+0x40]; rcx+=0x78; rax=[rcx]; rax=[rax+0x80]; call rax
+                    // 即内部虚表指针 = *(p40+0x78)，目标函数 = *( vtInner + 0x80 )。
+                    void* p40 = nullptr; void* vtInner = nullptr; void* fn2 = nullptr;
                     if (safe_read_ptr((const char*)sc + 0x40, &p40) && p40 &&
-                        safe_read_ptr((const char*)p40 + 0x78, &obj) && obj &&
-                        safe_read_ptr(obj, &vt2) && vt2 && safe_read_ptr((const char*)vt2 + 0x80, &fn2) && fn2)
+                        safe_read_ptr((const char*)p40 + 0x78, &vtInner) && vtInner &&
+                        safe_read_ptr((const char*)vtInner + 0x80, &fn2) && fn2)
                     {
                         unsigned long r2 = 0;
                         const char* m2 = which_module(fn2, &r2);
-                        logf("DXGI 内部 Present 候选：p40=%p obj=%p vt=%p fn=%p (%s+0x%lX)", p40, obj, vt2, fn2, m2 ? m2 : "?", r2);
+                        logf("DXGI 内部 Present 候选：p40=%p vtInner=%p fn=%p (%s+0x%lX)", p40, vtInner, fn2, m2 ? m2 : "?", r2);
                         MH_STATUS h2 = MH_CreateHook(fn2, (LPVOID)&DwmInnerPresentThunk, &g_innerPresentTramp);
                         if (h2 == MH_OK)
                         {
