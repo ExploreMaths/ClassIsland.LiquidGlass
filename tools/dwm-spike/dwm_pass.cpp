@@ -109,6 +109,9 @@ void* g_discTramp7 = nullptr;
 void* g_discTramp8 = nullptr;
 void* g_d2dTramp = nullptr;
 void DwmD2dHk(void);
+void* g_dxgiPresentTramp = nullptr;   // 交换链 Present 实现（D2D 冲刷之后的真正翻转移交）跳板
+void DwmDxgiPresentThunk(void);
+extern "C" void DwmDxgiPresentTick(void);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
@@ -4254,6 +4257,74 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     }
 }
 
+/// 诊断：D2D 冲刷（真正的画面绘制）之后、翻转移交之前——dxgi 交换链 Present 实现的入口。
+/// 前几轮实测：PostRender 里画的玻璃会被 CVisual::RenderContent/D2D 冲刷覆盖；6 入口（冲刷前）画的也会被
+/// 同一次冲刷覆盖；只有这里写入的玻璃才在「最终画面」里，随后该调用把后备缓冲翻转上屏。
+extern "C" void DwmDxgiPresentTick(void)
+{
+    static volatile LONG hits = 0;
+    const LONG n = InterlockedIncrement(&hits);
+    glass_trace_push(121);
+    if (n <= 4 || (n % 200) == 0)
+        logf("dxgi Present 入口 #%ld tid=%lu ctxTid=%ld inPayload=%ld", (long)n, (unsigned long)GetCurrentThreadId(),
+             (long)InterlockedCompareExchange(&g_ctxTid, 0, 0), (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_dev) return;
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        glass_follow_bound_target();
+        glass_apply_pending_target();
+        const int before = glass_probe_state();
+        g_lastDrawMs = 0; // 绕过 8ms 节流，确保这一帧一定画
+        const bool drawn = glass_pipe_frame();
+        const int after = glass_probe_state();
+        static volatile LONG logs = 0;
+        const LONG l = InterlockedIncrement(&logs);
+        if (l <= 12)
+            logf("dxgi Present 入口 绘制=%d 画前探针=%d 画后探针=%d", drawn ? 1 : 0, before, after);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("dxgi Present 入口 绘制玻璃发生异常");
+    }
+    InterlockedExchange(&g_inPayload, 0);
+}
+
+/// 定位并挂钩交换链的 Present 实现：[self+0x108] 指向的 DXGI 交换链对象，虚表槽 0x80（dxgi 的 Present 包装，
+/// 内部转调 dxgi 的 Present 实现）。只在第一次 CLegacySwapChain::Present 入口尝试一次。
+static void try_hook_dxgi_present(void* comboThis)
+{
+    static volatile LONG state = 0;
+    if (!comboThis || InterlockedCompareExchange(&state, 1, 0) != 0) return;
+    bool ok = false;
+    __try
+    {
+        void* sc = nullptr; void* vt = nullptr; void* fn = nullptr;
+        if (safe_read_ptr((const char*)comboThis + 0x108, &sc) && sc &&
+            safe_read_ptr(sc, &vt) && vt && safe_read_ptr((const char*)vt + 0x80, &fn) && fn)
+        {
+            unsigned long rva = 0;
+            const char* m = which_module(fn, &rva);
+            logf("DXGI Present 候选：sc=%p vt=%p slot80=%p (%s+0x%lX)", sc, vt, fn, m ? m : "?", rva);
+            MH_STATUS hs = MH_CreateHook(fn, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
+            if (hs == MH_OK)
+            {
+                MH_STATUS es = MH_EnableHook(fn);
+                logf("DXGI Present 挂钩 %s+0x%lX 创建=0 tramp=%p 启用=%d", m ? m : "?", rva, g_dxgiPresentTramp, (int)es);
+                ok = (es == MH_OK);
+            }
+            else logf("DXGI Present 创建钩子失败 st=%d", (int)hs);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("DXGI Present 候选定位异常");
+    }
+    if (!ok) InterlockedExchange(&state, 0);
+}
+
 extern "C" void DwmAfterRenderAndPresentTick(void* self)
 {
     static volatile LONG afterCalls = 0;
@@ -4593,6 +4664,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
             void* chNow = nullptr;
             if (safe_read_ptr((const char*)self + 0x108, &chNow) && chNow)
                 g_legacySwapchain = chNow;
+        try_hook_dxgi_present(self);
         }
         const bool onCtx = GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0);
         const LONG pid2 = InterlockedIncrement(&g_presentId2);
