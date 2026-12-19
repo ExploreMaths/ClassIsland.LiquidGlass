@@ -4374,8 +4374,9 @@ extern "C" void DwmDxgiPresentTick(void* swapchain)
     const LONG n = InterlockedIncrement(&hits);
     glass_trace_push(121);
     if (n <= 12 || (n % 100) == 0)
-        logf("Present HRESULT 回看 #%ld：上次外层=0x%08lX 上次内层=0x%08lX", (long)n,
-             (unsigned long)(g_outerPresentHr & 0xFFFFFFFFu), (unsigned long)(g_innerPresentHr & 0xFFFFFFFFu));
+        logf("Present HRESULT 回看 #%ld：上次外层=0x%08lX 上次内层=0x%08lX 当前探针=%d", (long)n,
+             (unsigned long)(g_outerPresentHr & 0xFFFFFFFFu), (unsigned long)(g_innerPresentHr & 0xFFFFFFFFu),
+             glass_probe_state());
     {
         // 换壁纸后 DWM 可能重建交换链：跟随当前真正调用 Present 的对象，而不是第一次抓到的旧对象。
         static void* lastLoggedSc = nullptr;
@@ -4571,16 +4572,24 @@ static void try_hook_dxgi_present(void* comboThis)
     bool ok = false;
     __try
     {
-        void* sc = nullptr; void* vt = nullptr; void* fn = nullptr;
+        void* sc = nullptr; void* vt = nullptr; void* fnStats = nullptr; void* fnPresent = nullptr;
+        // 上一轮教训：vtable 槽位 +0x80（序号 16）其实是 IDXGISwapChain::GetFrameStatistics，
+        // DWM 每帧都会调它来读帧统计，所以以前挂在那里「每帧都命中」骗过了我们——那不是翻转。
+        // 真正的翻转是序号 8（+0x40）的 IDXGISwapChain::Present：dxgi+0x9ff20 → 内部对象 vt+0x40
+        // （this 调整 thunk sub rcx,0x78 → jmp dxgi+0x2CA0）。
         if (safe_read_ptr((const char*)comboThis + 0x108, &sc) && sc &&
-            safe_read_ptr(sc, &vt) && vt && safe_read_ptr((const char*)vt + 0x80, &fn) && fn)
+            safe_read_ptr(sc, &vt) && vt &&
+            safe_read_ptr((const char*)vt + 0x80, &fnStats) && fnStats &&
+            safe_read_ptr((const char*)vt + 0x40, &fnPresent) && fnPresent)
         {
-            unsigned long rva = 0;
-            const char* m = which_module(fn, &rva);
-            logf("DXGI Present 候选：sc=%p vt=%p slot80=%p (%s+0x%lX)", sc, vt, fn, m ? m : "?", rva);
+            unsigned long rS = 0, rP = 0;
+            const char* mS = which_module(fnStats, &rS);
+            const char* mP = which_module(fnPresent, &rP);
+            logf("DXGI 交换链虚表：sc=%p vt=%p 槽8(Present)=%p(%s+0x%lX) 槽16(GetFrameStatistics)=%p(%s+0x%lX)",
+                 sc, vt, fnPresent, mP ? mP : "?", rP, fnStats, mS ? mS : "?", rS);
             g_dxgiSwapchain = sc;
             {
-                // 交换链描述：确认是 flip 模型还是 blt 模型、有几个缓冲、绑在哪个输出窗口上。
+                // 交换链描述：确认缓冲数与模型（真 Present 挂上后再打印一次参数）。
                 DXGI_SWAP_CHAIN_DESC sd = {};
                 HRESULT hd = ((IDXGISwapChain*)sc)->GetDesc(&sd);
                 logf("交换链描述 hr=0x%08lX 缓冲数=%u %ux%u 刷新=%u/%u 格式=%u 用法=0x%X 效果=%d 标志=0x%X 窗口=%p",
@@ -4604,37 +4613,15 @@ static void try_hook_dxgi_present(void* comboThis)
                     }
                 }
             }
-            MH_STATUS hs = MH_CreateHook(fn, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
+            // 只挂钩真正的 Present（槽 8）。GetFrameStatistics（槽 16）不再挂钩，内层 GetFrameStatistics 实现也不挂。
+            MH_STATUS hs = MH_CreateHook(fnPresent, (LPVOID)&DwmDxgiPresentThunk, &g_dxgiPresentTramp);
             if (hs == MH_OK)
             {
-                MH_STATUS es = MH_EnableHook(fn);
-                logf("DXGI Present 挂钩 %s+0x%lX 创建=0 tramp=%p 启用=%d", m ? m : "?", rva, g_dxgiPresentTramp, (int)es);
+                MH_STATUS es = MH_EnableHook(fnPresent);
+                logf("DXGI 真 Present 挂钩 %s+0x%lX 创建=0 tramp=%p 启用=%d", mP ? mP : "?", rP, g_dxgiPresentTramp, (int)es);
                 ok = (es == MH_OK);
-                {
-                    // 继续定位包装内部转调的真正 Present 实现：sc+0x40 -> p；p+0x78 -> vtInner；[vtInner]+0x80 -> fn2
-                    // 反汇编（dxgi+0x41C60）：
-                    //   mov rcx,[rcx+0x40]; add rcx,0x78; mov rax,[rcx]; mov rax,[rax+0x80]; call guard_dispatch
-                    // 即内部虚表指针 = *(p40+0x78)，目标函数 = *(vtInner+0x80)。
-                    void* p40 = nullptr; void* vtInner = nullptr; void* fn2 = nullptr;
-                    if (safe_read_ptr((const char*)sc + 0x40, &p40) && p40 &&
-                        safe_read_ptr((const char*)p40 + 0x78, &vtInner) && vtInner &&
-                        safe_read_ptr((const char*)vtInner + 0x80, &fn2) && fn2)
-                    {
-                        unsigned long r2 = 0;
-                        const char* m2 = which_module(fn2, &r2);
-                        logf("DXGI 内部 Present 候选：p40=%p vtInner=%p fn=%p (%s+0x%lX)", p40, vtInner, fn2, m2 ? m2 : "?", r2);
-                        MH_STATUS h2 = MH_CreateHook(fn2, (LPVOID)&DwmInnerPresentThunk, &g_innerPresentTramp);
-                        if (h2 == MH_OK)
-                        {
-                            MH_STATUS e2 = MH_EnableHook(fn2);
-                            logf("DXGI 内部 Present 挂钩 创建=0 tramp=%p 启用=%d", g_innerPresentTramp, (int)e2);
-                        }
-                        else logf("DXGI 内部 Present 创建钩子失败 st=%d", (int)h2);
-                    }
-                    else logf("DXGI 内部 Present 候选定位失败");
-                }
             }
-            else logf("DXGI Present 创建钩子失败 st=%d", (int)hs);
+            else logf("DXGI 真 Present 创建钩子失败 st=%d", (int)hs);
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
