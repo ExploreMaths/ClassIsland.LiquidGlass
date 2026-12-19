@@ -98,11 +98,7 @@ on:
         description: '时钟要跳到哪个星期（1=周一 … 7=周日）'
         type: string
         default: '1'
-      winmode:
-        description: '课表位移基准：start=把最近一节课的「上课时间」挪到 N 秒；end=把「下课时间」挪到 N 秒'
-        type: choice
-        options: ['start', 'end']
-        default: 'start'
+      
       recwait:
         description: '开始录屏前等待秒数（对齐全课表时间点，从 0 计时=启动后）'
         type: string
