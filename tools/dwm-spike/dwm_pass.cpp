@@ -727,6 +727,7 @@ static HRESULT WINAPI D3D11CreateDeviceThunk(IDXGIAdapter* adapter, D3D_DRIVER_T
 /// 从工作线程访问会与 dwm 自身的绘制并发，可能直接崩掉桌面。
 // 诊断：钩住设备 CreateTexture2D，登记所有 1920 宽、带渲染目标/着色器资源用途的大纹理，
 // 以便心跳时回读像素，找出换壁纸后真正上屏的那张纹理（它可能从不参与我们已挂钩的复制/绑定路径）。
+static bool safe_read_ptr(const void* p, void* out);
 typedef HRESULT (STDMETHODCALLTYPE *CreateTex2DFn)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
 static CreateTex2DFn g_createTex2DOrig = nullptr;
 static HRESULT STDMETHODCALLTYPE DwmCreateTex2DThunk(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* init, ID3D11Texture2D** ppTex)
