@@ -118,7 +118,12 @@ extern "C" void DwmDxgiPresentTick(void* swapchain);
 static void try_hook_dxgi_present(void* comboThis);
 extern "C" void DwmInnerPresentPreTick(void);
 extern "C" void DwmInnerPresentPostTick(void);
+extern "C" void DwmBeforeRealPresTick(void* self);
+extern "C" void DwmAfterRealPresTick(void* self);
 void DwmInnerPresentThunk(void);
+void DwmRealPresThunk(void);
+void* g_realPresTramp = nullptr;
+void* g_realPresSelf = nullptr;
 void DwmInnerPresentReturnThunk(void);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
@@ -4553,6 +4558,61 @@ extern "C" void DwmInnerPresentPostTick(void)
     InterlockedExchange(&g_inPayload, 0);
 }
 
+/// CLegacySwapChain::Present（dwmcore RVA 0x1ACE90）真正派发的呈递入口：
+///   rsi=[this+0x28]；rcx=[rsi+0xe0]；rdx=[this+0x108]；rax=[rcx]；rax=[rax+0x68]；call guard_dispatch。
+/// 在该调用入口与返回后各检查/补画一次玻璃，验证它是不是真正把画面交给显示器的翻转点。
+extern "C" void DwmBeforeRealPresTick(void* self)
+{
+    static volatile LONG calls = 0;
+    const LONG c = InterlockedIncrement(&calls);
+    glass_trace_push(124);
+    const int st = glass_probe_state();
+    if (c <= 4 || (c % 240) == 0)
+        logf("真 Present 入口 #%ld self=%p tid=%lu ctxTid=%ld inPayload=%ld 探针=%d", (long)c, self,
+             (unsigned long)GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_ctxTid, 0, 0),
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0), st);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    if (st != 0) return;
+    InterlockedExchange(&g_inPayload, 1);
+    g_lastDrawMs = 0;
+    const bool drawn = glass_pipe_frame();
+    const int stA = glass_probe_state();
+    static volatile LONG logs = 0;
+    const LONG l = InterlockedIncrement(&logs);
+    if (l <= 8 || (l % 200) == 0)
+        logf("真 Present 入口补画 绘制=%d 探针 前=%d 后=%d", drawn ? 1 : 0, st, stA);
+    InterlockedExchange(&g_inPayload, 0);
+}
+
+extern "C" void DwmAfterRealPresTick(void* self)
+{
+    static volatile LONG calls = 0;
+    const LONG c = InterlockedIncrement(&calls);
+    glass_trace_push(125);
+    const int st = glass_probe_state();
+    if (c <= 4 || (c % 240) == 0)
+        logf("真 Present 返回 #%ld self=%p tid=%lu inPayload=%ld 探针=%d", (long)c, self,
+             (unsigned long)GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_inPayload, 0, 0), st);
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    if (st == 0 && g_pipe.lastUsed > 0)
+    {
+        InterlockedExchange(&g_inPayload, 1);
+        g_lastDrawMs = 0;
+        const bool drawn = glass_pipe_frame();
+        const int stA = glass_probe_state();
+        static volatile LONG logs2 = 0;
+        const LONG l = InterlockedIncrement(&logs2);
+        if (l <= 8 || (l % 200) == 0)
+            logf("真 Present 返回处补画 绘制=%d 探针 前=%d 后=%d", drawn ? 1 : 0, st, stA);
+        InterlockedExchange(&g_inPayload, 0);
+    }
+    glass_copy_bands_to_swapchain("真Present返回");
+}
+
 /// 定位并挂钩交换链的 Present 实现：[self+0x108] 指向的 DXGI 交换链对象，虚表槽 0x80（dxgi 的 Present 包装，
 /// 内部转调 dxgi 的 Present 实现）。只在第一次 CLegacySwapChain::Present 入口尝试一次。
 static void try_hook_dxgi_present(void* comboThis)
@@ -4598,6 +4658,27 @@ static void try_hook_dxgi_present(void* comboThis)
                         else logf("DXGI 内部 Present 创建钩子失败 st=%d", (int)h2);
                     }
                     else logf("DXGI 内部 Present 候选定位失败");
+                }
+                {
+                    void* aa = nullptr; void* b = nullptr; void* bvt = nullptr; void* fn68 = nullptr;
+                    if (safe_read_ptr((const char*)comboThis + 0x28, &aa) && aa &&
+                        safe_read_ptr((const char*)aa + 0xe0, &b) && b &&
+                        safe_read_ptr(b, &bvt) && bvt &&
+                        safe_read_ptr((const char*)bvt + 0x68, &fn68) && fn68)
+                    {
+                        unsigned long r68 = 0;
+                        const char* m68 = which_module(fn68, &r68);
+                        logf("真 Present 候选：this+0x28=%p +0xe0=%p vt=%p slot68=%p (%s+0x%lX)", aa, b, bvt, fn68,
+                             m68 ? m68 : "?", r68);
+                        MH_STATUS h3 = MH_CreateHook(fn68, (LPVOID)&DwmRealPresThunk, &g_realPresTramp);
+                        if (h3 == MH_OK)
+                        {
+                            MH_STATUS e3 = MH_EnableHook(fn68);
+                            logf("真 Present 挂钩 创建=0 tramp=%p 启用=%d", g_realPresTramp, (int)e3);
+                        }
+                        else logf("真 Present 创建钩子失败 st=%d", (int)h3);
+                    }
+                    else logf("真 Present 候选定位失败");
                 }
             }
             else logf("DXGI Present 创建钩子失败 st=%d", (int)hs);
@@ -5315,7 +5396,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
         }
     }
     // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
-    if (0 && (id == 5 || id == 6) && n > 2 && g_ctx && g_rtTex && g_band &&
+    if (1 && id == 6 && n > 2 && g_ctx && g_rtTex && g_band &&
         GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
     {
         D3D11_BOX mb = {};

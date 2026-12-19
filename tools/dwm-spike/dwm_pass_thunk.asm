@@ -1129,4 +1129,91 @@ DwmInnerPresentReturnThunk PROC
     jmp     qword ptr [g_innerPresentRet]
 DwmInnerPresentReturnThunk ENDP
 
+EXTERN DwmBeforeRealPresTick:PROC
+EXTERN DwmAfterRealPresTick:PROC
+EXTERN g_realPresSelf:QWORD
+EXTERN g_realPresTramp:QWORD
+; [this+0x28]+0xe0 虚表槽 0x68：CLegacySwapChain::Present 真正派发的呈递实现。
+; 进入前先让 DwmBeforeRealPresTick 补画玻璃，再原样调用原函数（参数一律不动），
+; 返回后让 DwmAfterRealPresTick 检查探测点是否被重写并补画。
+DwmRealPresThunk PROC
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    mov     rax, qword ptr [rsp+0B8h]
+    mov     qword ptr [g_realPresSelf], rax
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    sub     rsp, 28h
+    mov     rcx, qword ptr [g_realPresSelf]
+    call    DwmBeforeRealPresTick
+    add     rsp, 28h
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    sub     rsp, 28h
+    call    qword ptr [g_realPresTramp]
+    add     rsp, 28h
+    push    r11
+    push    r10
+    push    r9
+    push    r8
+    push    rdx
+    push    rcx
+    push    rax
+    sub     rsp, 0B0h
+    movdqu  xmmword ptr [rsp+20h], xmm0
+    movdqu  xmmword ptr [rsp+30h], xmm1
+    movdqu  xmmword ptr [rsp+40h], xmm2
+    movdqu  xmmword ptr [rsp+50h], xmm3
+    movdqu  xmmword ptr [rsp+60h], xmm4
+    movdqu  xmmword ptr [rsp+70h], xmm5
+    mov     rcx, qword ptr [g_realPresSelf]
+    call    DwmAfterRealPresTick
+    movdqu  xmm0, xmmword ptr [rsp+20h]
+    movdqu  xmm1, xmmword ptr [rsp+30h]
+    movdqu  xmm2, xmmword ptr [rsp+40h]
+    movdqu  xmm3, xmmword ptr [rsp+50h]
+    movdqu  xmm4, xmmword ptr [rsp+60h]
+    movdqu  xmm5, xmmword ptr [rsp+70h]
+    add     rsp, 0B0h
+    pop     rax
+    pop     rcx
+    pop     rdx
+    pop     r8
+    pop     r9
+    pop     r10
+    pop     r11
+    ret
+DwmRealPresThunk ENDP
+
+
 END

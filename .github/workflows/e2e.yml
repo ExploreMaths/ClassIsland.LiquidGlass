@@ -1362,13 +1362,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw ("载荷注入失败，退出码 {0}" -f $LASTEXITCODE) }
 
           # 载荷每帧重试读参数文件，接上需要几帧时间，同样改成轮询。
+          function Read-SharedText([string]$path)
+          {
+            for ($try = 0; $try -lt 5; $try++)
+            {
+              try
+              {
+                $fs = [System.IO.File]::Open($path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                $sr = New-Object System.IO.StreamReader($fs, [System.Text.Encoding]::UTF8)
+                $t = $sr.ReadToEnd()
+                $sr.Dispose(); $fs.Dispose()
+                return $t
+              }
+              catch { Start-Sleep -Milliseconds 200 }
+            }
+            return ''
+          }
           $pass = 'C:\Windows\Temp\dwm-pass.log'
           $deadline = (Get-Date).AddSeconds(90)
           while ((Get-Date) -lt $deadline)
           {
             Start-Sleep -Seconds 5
             if (-not (Test-Path $pass)) { continue }
-            $ptext = Get-Content $pass -Raw -Encoding UTF8
+            $ptext = Read-SharedText $pass
             # dwm 的 PreRender 在静置时触发很稀，首帧之后可能要等几秒才有"第 N 帧"，
             # 三个判据一起等到才算这条通路真的活着。
             if (($ptext -match '已接上宿主的参数文件') -and ($ptext -match '首帧写入完成') -and
@@ -1376,7 +1392,7 @@ jobs:
           }
           if (-not (Test-Path $pass)) { throw '没有载荷日志' }
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
-          $ptext = Get-Content $pass -Raw -Encoding UTF8
+          $ptext = Read-SharedText $pass
           if ($ptext -notmatch '首帧写入完成') { throw '载荷没有完成首帧绘制' }
           if ($ptext -notmatch '首帧取证区域还原一致') { throw '载荷首帧测试色带没有正确还原' }
           if ($ptext -notmatch '已接上宿主的参数文件') { throw '载荷没有读到宿主的参数' }
@@ -1395,7 +1411,7 @@ jobs:
           # 心跳掉线会触发回退，那说明载荷没真正跑起来，冒烟即失败。
           # 注入前载荷尚未上线，宿主必然先回退一次自绘（玻璃照旧显示，属设计内行为），
           # 因此只看最后一条心跳记录：若最终仍停在「停止」，才是真的掉线。
-          $text = Get-Content $diagPath -Raw -Encoding UTF8
+          $text = Read-SharedText $diagPath
           # 心跳只是辅助信号：载荷是否真的在画，已由"已接上宿主的参数文件"与帧记录证明。
           # 这里只留痕，不据此判失败——静置期载荷可以长时间不刷新心跳。
           $hb = ($text -split "`n" | Where-Object { $_ -match '\[DWM\] 载荷心跳' } | Select-Object -Last 1)
@@ -1547,8 +1563,8 @@ jobs:
           while ((Get-Date) -lt $deadline)
           {
             Start-Sleep -Seconds 2
-            $ptext2 = Get-Content $pass -Raw -Encoding UTF8
-            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            $ptext2 = Read-SharedText $pass
+            $text = Read-SharedText $diagPath
             if (($ptext2 -match '玻璃管线：亮度回传') -and ($text -match '\[DWM\] 载荷亮度回传')) { break }
           }
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
@@ -1559,7 +1575,7 @@ jobs:
           if ($lumVal -lt 0.30 -or $lumVal -gt 0.45) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.45）" -f $lumVal) }
           # 诊断：Present 入口写入的品红色带是否出现在真实屏幕截图上。
           Add-Type -AssemblyName System.Drawing
-          {
+          if ($true) {
             $bmp2 = New-Object System.Drawing.Bitmap 1920, 1080
             $g2 = [System.Drawing.Graphics]::FromImage($bmp2)
             $g2.CopyFromScreen(0, 0, 0, 0, $bmp2.Size)
@@ -1579,8 +1595,12 @@ jobs:
           if ($text -notmatch '\[DWM\] 载荷亮度回传')
           {
             # 等待循环最后一次读取可能与宿主追加写入撞车而拿到旧内容；直接按字面量重扫一遍文件再判定。
-            $retryHit = Select-String -LiteralPath $diagPath -Pattern '[DWM] 载荷亮度回传' -SimpleMatch -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($retryHit) { $text = Get-Content -LiteralPath $diagPath -Raw -Encoding UTF8 }
+            for ($rt = 0; $rt -lt 10; $rt++)
+            {
+              $text = Read-SharedText $diagPath
+              if ($text -match '\[DWM\] 载荷亮度回传') { break }
+              Start-Sleep -Milliseconds 500
+            }
           }
           if ($text -notmatch '\[DWM\] 载荷亮度回传') { throw '宿主没有收到载荷回传的亮度' }
           # 有效亮度低于 0.42 时切白字档；位于迟滞区间（0.42~0.60）则维持接管时的黑字档。
@@ -1598,7 +1618,7 @@ jobs:
             if ($lastTier -eq $expectTier) { break }
             if ((Get-Date) -ge $fgWait) { break }
             Start-Sleep -Milliseconds 500
-            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            $text = Read-SharedText $diagPath
           }
           if ($lastTier -ne $null -and $lastTier -ne $expectTier) {
             throw ("宿主收到载荷亮度后档位不符合预期：有效亮度 {0:F3} 应为 {1}，实际 {2}" -f $effLum, $expectTier, $lastTier)
@@ -1616,12 +1636,12 @@ jobs:
           while ((Get-Date) -lt $deadline)
           {
             Start-Sleep -Seconds 1
-            $text = Get-Content $diagPath -Raw -Encoding UTF8
+            $text = Read-SharedText $diagPath
             if ($text -match '\[SPRING\] 触发') { $triggered = $true; break }
           }
           if (-not $triggered) { throw '弹簧示例未触发（宿主没等到标志文件或玻璃控件）' }
           Start-Sleep -Seconds 4
-          $ptext3 = Get-Content $pass -Raw -Encoding UTF8
+          $ptext3 = Read-SharedText $pass
           Copy-Item -LiteralPath $pass -Destination out/dwm-pass-host.log -Force
           Copy-Item -LiteralPath $diagPath -Destination out/dwm-host-diag.log -Force
           $springW = @()
@@ -1804,7 +1824,7 @@ jobs:
             if ($hostAlive -eq 0) { $exited = $true; break }
           }
           Write-Host ("宿主正常退出：{0}" -f $exited)
-          $diagEnd = Get-Content $diagPath -Raw -Encoding UTF8
+          $diagEnd = Read-SharedText $diagPath
           if ($diagEnd -notmatch '\[DWM\] 卸载：写入零条带') { throw '宿主退出前没有写入零条带' }
           if (-not $exited) { throw '宿主没有在 20 秒内退出' }
           Start-Sleep -Seconds 4
