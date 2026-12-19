@@ -2617,9 +2617,11 @@ static int screen_metric(int index)
 static UINT screen_metrics_width() { return (UINT)screen_metric(0); }  // SM_CXSCREEN
 static UINT screen_metrics_height() { return (UINT)screen_metric(1); } // SM_CYSCREEN
 
-/// 是否是自己管线/槽位持有的纹理（降采样、模糊、投影、亮度、前景、各槽位的 clean/out 等）。
+/// 是否是自己管线持有的「中间绘制纹理」（降采样、模糊、投影、亮度、前景等）。
 /// 这些纹理被绑成渲染目标只是我们自己作画的中间步骤，绝不能当作桌面呈现目标去跟随：
 /// 曾出现 5x5 亮度纹理被误当目标、管线按 5x5 重建，随后 DWM 以 0x087A0001 崩溃。
+/// 注意：槽位里的 s.tex 是 DWM 自己的桌面目标（只是被我们记了账），不属于这一类——
+/// 它必须允许再次被切回；只有槽位里的 clean/out 才是我们自己新建的纹理。
 static bool glass_is_own_texture(ID3D11Texture2D* tex)
 {
     if (!tex) return false;
@@ -2629,7 +2631,7 @@ static bool glass_is_own_texture(ID3D11Texture2D* tex)
         tex == g_pipe.clean || tex == g_pipe.out || tex == g_pipe.ovTex || tex == g_pipe.lumStage)
         return true;
     for (int i = 0; i < GLASS_SLOT_N; i++)
-        if (g_slots[i].tex == tex || g_slots[i].clean == tex || g_slots[i].out == tex) return true;
+        if (g_slots[i].clean == tex || g_slots[i].out == tex) return true;
     return false;
 }
 
