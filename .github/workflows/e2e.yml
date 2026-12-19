@@ -120,6 +120,11 @@ on:
         description: '录制滑窗视频（1=开）：玻璃帧来自交换链、背景帧来自 DD，离线合成'
         type: string
         default: '0'
+      winlayer:
+        description: '窗口层级覆盖：0=置底 1=置顶；留空=沿用用户真实设置（1 置顶）。置顶时 ClassIsland 会抢回 Z 序顶部，其他窗口都在岛下，遮挡列表为空属正确；置底时其他窗口在岛之上，才能验证遮挡保留'
+        type: choice
+        options: ['', '0', '1']
+        default: ''
   push:
     tags:
       - 'v*'
@@ -282,6 +287,15 @@ jobs:
           $sp = "ci/data/Settings.json"
           $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
           $sj.IsMouseInFadingEnabled = $true
+          # 窗口层级：用户真实设置是 1（置顶）。置顶时 ClassIsland 会在 Z 序变化后把主窗顶回最上，
+          # 其他窗口全在岛下，DWM 载荷的遮挡列表恒为空（玻璃盖住一切 = 岛置顶语义）；
+          # 只有置底（0）时其他窗口才在岛之上，才能验证「遮挡窗口原样保留」。
+          $wlInput = '${{ github.event.inputs.winlayer }}'
+          if ($wlInput -ne '') {
+            $sj.WindowLayer = [int]$wlInput
+            Write-Host ("窗口层级覆盖：WindowLayer={0}" -f $sj.WindowLayer)
+          }
+          "LG_WINLAYER=$($sj.WindowLayer)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
@@ -1814,9 +1828,25 @@ jobs:
           $occBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-dd-occluder-on.bmp').Path)
           $markerHit = $occBmp.GetPixel($markerX + 70, $markerY + 20)
           $occBmp.Dispose()
-          Write-Host ("遮挡窗口中心取样（DD）：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
-          if ($markerHit.R -lt 220 -or $markerHit.G -gt 40 -or $markerHit.B -lt 220) {
-            throw ("盖在玻璃上方的窗口被玻璃覆盖或缺失：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
+          Write-Host ("遮挡窗口中心取样（DD）：RGB=({0},{1},{2}) 宿主窗口层级={3}" -f $markerHit.R, $markerHit.G, $markerHit.B, $env:LG_WINLAYER)
+          # 格局取决于宿主主窗的窗口层级（ClassIsland 设置 WindowLayer，由种子步骤写进 LG_WINLAYER）：
+          #   置底(0)：主窗在最底，置顶的标记窗稳稳在岛之上 → 宿主 Z 序向上走能看到它 → 载荷必须把这一块原样贴回（纯品红）。
+          #   置顶(1)：ClassIsland 收到 WM_WINDOWPOSCHANGED 会立刻 ReCheckTopmostState 把主窗顶回最上，
+          #           后出现的置顶窗也会被压到岛下 → 遮挡列表为空是正确结果，玻璃盖在标记窗之上（半透混色）。
+          #           此时只要求：若标记窗仍抢到了最上（纯品红），它必须完好；两种结果都允许，靠置底那轮严格验证遮挡保留。
+          $strictOccluder = ($env:LG_WINLAYER -eq '0')
+          if ($strictOccluder) {
+            if ($markerHit.R -lt 220 -or $markerHit.G -gt 40 -or $markerHit.B -lt 220) {
+              throw ("盖在玻璃上方的窗口被玻璃覆盖或缺失（置底模式）：RGB=({0},{1},{2})" -f $markerHit.R, $markerHit.G, $markerHit.B)
+            }
+            Write-Host 'PASS: 遮挡窗口保持在 DWM 玻璃之上（置底：窗口在岛上方，被原样保留）'
+          } else {
+            $markerPure = ($markerHit.R -ge 220 -and $markerHit.G -le 40 -and $markerHit.B -ge 220)
+            if ($markerPure) {
+              Write-Host '遮挡窗口仍在玻璃之上（置顶模式下标记窗赢得 Z 序，保持完好）'
+            } else {
+              Write-Host '宿主已抢回置顶：标记窗被压到岛下，玻璃盖在它上面（与「岛置顶」语义一致）'
+            }
           }
           Stop-Process -Id $markerProc.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 2
@@ -1833,7 +1863,11 @@ jobs:
           if ($sigOff.Diff -lt 8) {
             throw ("遮挡窗口移走后 DWM 玻璃未恢复：玻璃列与裸壁纸差值仅 {0:F2}" -f $sigOff.Diff)
           }
-          Write-Host 'PASS: 遮挡窗口保持在 DWM 玻璃之上，移走后玻璃恢复'
+          if ($strictOccluder) {
+            Write-Host 'PASS: 遮挡窗口保持在 DWM 玻璃之上，移走后玻璃恢复'
+          } else {
+            Write-Host 'PASS: 遮挡窗口检查（置顶模式）结束且移走后玻璃恢复'
+          }
 
           # ---- 宿主退出：走正常退出流程后载荷应收到零条带并把玻璃还原成桌面 ----
           Set-Content -LiteralPath $exitFlag -Value '1' -Encoding ascii
