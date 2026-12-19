@@ -509,14 +509,14 @@ static void remember_known_tex(void* p)
     InterlockedIncrement(&g_knownTexN);
 }
 // 候选整屏纹理：换壁纸后 DWM 可能新建 1920x1080 的上屏/中转纹理，登记并持有一个引用以便心跳回读采样。
-static void* g_candTex[12] = {};
+static void* g_candTex[32] = {};
 static volatile LONG g_candN = 0;
 static void remember_cand_tex(void* p)
 {
     if (!p) return;
     const LONG n = InterlockedCompareExchange(&g_candN, 0, 0);
-    for (LONG i = 0; i < n; i++) if (g_candTex[i] == p) return;
-    if (n >= 12) return;
+    for (LONG i = 0; i < n && i < 32; i++) if (g_candTex[i] == p) return;
+    if (n >= 32) return;
     ID3D11Texture2D* t = nullptr;
     if (FAILED(((IUnknown*)p)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t) return;
     D3D11_TEXTURE2D_DESC d = {};
@@ -725,6 +725,40 @@ static HRESULT WINAPI D3D11CreateDeviceThunk(IDXGIAdapter* adapter, D3D_DRIVER_T
 
 /// 只能在 dwm 的合成线程上调用：立即上下文不是线程安全的，
 /// 从工作线程访问会与 dwm 自身的绘制并发，可能直接崩掉桌面。
+// 诊断：钩住设备 CreateTexture2D，登记所有 1920 宽、带渲染目标/着色器资源用途的大纹理，
+// 以便心跳时回读像素，找出换壁纸后真正上屏的那张纹理（它可能从不参与我们已挂钩的复制/绑定路径）。
+typedef HRESULT (STDMETHODCALLTYPE *CreateTex2DFn)(ID3D11Device*, const D3D11_TEXTURE2D_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Texture2D**);
+static CreateTex2DFn g_createTex2DOrig = nullptr;
+static HRESULT STDMETHODCALLTYPE DwmCreateTex2DThunk(ID3D11Device* self, const D3D11_TEXTURE2D_DESC* desc, const D3D11_SUBRESOURCE_DATA* init, ID3D11Texture2D** ppTex)
+{
+    const HRESULT hr = g_createTex2DOrig(self, desc, init, ppTex);
+    if (SUCCEEDED(hr) && ppTex && *ppTex && desc && desc->Width >= 1900 && desc->Height >= 1000)
+    {
+        static volatile LONG texLogs = 0;
+        if (InterlockedIncrement(&texLogs) <= 60)
+            logf("创建大纹理 %ux%u fmt=%u 绑定=0x%X 用途=0x%X 池=%u 采样=%u 质量=%u -> %p",
+                 desc->Width, desc->Height, (unsigned)desc->Format, (unsigned)desc->BindFlags, (unsigned)desc->Usage,
+                 (unsigned)desc->MiscFlags, desc->SampleDesc.Count, desc->SampleDesc.Quality, (void*)*ppTex);
+        remember_cand_tex(*ppTex);
+    }
+    return hr;
+}
+static void hook_create_texture2d()
+{
+    static volatile LONG state = 0;
+    if (!g_dev || !g_texVt) return;
+    if (InterlockedCompareExchange(&state, 1, 0) != 0) return;
+    void* fn = nullptr;
+    if (!safe_read_ptr((const char*)*(void**)g_dev + 0x28, &fn) || !fn)
+    {
+        logf("CreateTexture2D 挂钩：取设备虚表槽5失败");
+        return;
+    }
+    MH_STATUS cs = MH_CreateHook(fn, (LPVOID)&DwmCreateTex2DThunk, (LPVOID*)&g_createTex2DOrig);
+    MH_STATUS es = cs == MH_OK ? MH_EnableHook(fn) : cs;
+    logf("CreateTexture2D 挂钩 目标=%p 创建=%d 启用=%d orig=%p", fn, (int)cs, (int)es, (void*)g_createTex2DOrig);
+}
+
 static bool prepare(ID3D11RenderTargetView* bound)
 {
     if (!g_ctx) return false;
@@ -774,6 +808,7 @@ static bool prepare(ID3D11RenderTargetView* bound)
         {
             deferredHooked = true;
             ID3D11DeviceContext* def = nullptr;
+            hook_create_texture2d();
             if (SUCCEEDED(g_dev->CreateDeferredContext(0, &def)) && def)
             {
                 hook_context_slots(def);
@@ -3516,13 +3551,13 @@ extern "C" void DwmPassTick(void* self)
             {
                 const UINT cx = (UINT)g_pipe.lastX[0] + (UINT)g_pipe.lastW[0] - 24;
                 const UINT cy = (UINT)g_pipe.lastY[0] + (UINT)g_pipe.lastH[0] / 2;
-                char dl[1024];
+                char dl[3072];
                 int doff = snprintf(dl, sizeof(dl), "候选纹理像素 @%u,%u:", cx, cy);
                 unsigned char cpx[4] = {};
                 if (read_pixel_at(g_rtTex, cx, cy, cpx))
                     doff += snprintf(dl + doff, sizeof(dl) - doff, " rt=%p:%02X%02X%02X", (void*)g_rtTex, cpx[2], cpx[1], cpx[0]);
                 const LONG cn = InterlockedCompareExchange(&g_candN, 0, 0);
-                for (LONG ci = 0; ci < cn && ci < 12 && doff < (int)sizeof(dl) - 48; ci++)
+                for (LONG ci = 0; ci < cn && ci < 32 && doff < (int)sizeof(dl) - 48; ci++)
                 {
                     void* tp = g_candTex[ci];
                     if (!tp || tp == (void*)g_rtTex) continue;
@@ -3776,7 +3811,7 @@ extern "C" void DwmScTick(void* sc, int id)
 {
     const LONG n = InterlockedIncrement(id == 8 ? &g_scHits8 : &g_scHits22);
     glass_trace_push(id == 8 ? 120 : 122);
-    if (n <= 6)
+    if (n <= 12 || (n % 200) == 0)
     {
         char lb[256];
         int lo = snprintf(lb, sizeof(lb), "交换链 Present 入口钩子 id=%d 命中 #%ld sc=%p tid=%lu ctxTid=%ld ready=%d used=%u",
@@ -3801,6 +3836,8 @@ extern "C" void DwmScTick(void* sc, int id)
     // 把玻璃条带从输出纹理写进当前后备缓冲，让这一帧的呈递直接带上玻璃。
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    // 只能在与捕获时相同的渲染线程上使用 g_ctx，否则跳过写入（只保留命中日志）。
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
     IDXGISwapChain* chain = (IDXGISwapChain*)sc;
     ID3D11Texture2D* bb = nullptr;
     if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return;
@@ -3987,11 +4024,11 @@ extern "C" void DwmPresentTick(void* self)
                         else break;
                     }
                     // 在真实交换链实例的虚表上挂钩 Present/Present1，验证呈递瞬间写入能否上屏。
-                    // 注意槽位下标：IDXGISwapChain 继承 IDXGIObject（IUnknown 3 个 + IDXGIObject 4 个 + Present 1 个），
-                    // 因此 Present = 7、GetBuffer = 8；IDXGISwapChain1 的 Present1 = 19（22 是 SetBackgroundColor）。
-                    // 上一轮按 8/22 挂钩实际挂到了 GetBuffer 与 SetBackgroundColor 上，从未命中。
+                    // 槽位下标（由 dxgi.dll 反汇编核对）：IUnknown(0-2) + IDXGIObject(3-6) + IDXGIDeviceSubObject::GetDevice(7)
+                    // 之后才是 IDXGISwapChain::Present(8, dxgi+0x2CA0, 形参 edx/r8d 两个 UINT)、GetBuffer(9, dxgi+0x3DC0)、
+                    // Present1(18, dxgi+0x52E70)。Payload 自己从不在该接口上调用 Present，因此挂钩后若命中即为 DWM 真实呈递。
                     void** vt = *(void***)sc;
-                    void* pPres = vt[7]; void* pPres1 = vt[19];
+                    void* pPres = vt[8]; void* pPres1 = vt[18];
                     {
                         char vmap[1024];
                         int vo = snprintf(vmap, sizeof(vmap), "交换链虚表=%p 槽位:", (void*)vt);
@@ -4010,7 +4047,7 @@ extern "C" void DwmPresentTick(void* self)
                         char m8copy[64]; lstrcpynA(m8copy, m8 ? m8 : "?", 64);
                         const char* m19 = which_module(pPres1, &r19);
                         char m19copy[64]; lstrcpynA(m19copy, m19 ? m19 : "?", 64);
-                        logf("交换链 Present 目标：Present(槽7)=%p(%s+0x%lX) Present1(槽19)=%p(%s+0x%lX)",
+                        logf("交换链 Present 目标：Present(槽8)=%p(%s+0x%lX) Present1(槽18)=%p(%s+0x%lX)",
                              pPres, m8copy, r8, pPres1, m19copy, r19);
                     }
                     static bool scHooked = false;
@@ -4492,7 +4529,7 @@ extern "C" void DwmInnerPresentPostTick(void)
         }
         // 无论是否补画，都把已完成的一帧玻璃条带同步进交换链后备缓冲（自持目标≠后备缓冲时生效）。
         glass_copy_bands_to_swapchain("内部Present返回");
-        if ((c % 100) == 0 && g_dxgiSwapchain)
+        if ((c % 50) == 0 && g_dxgiSwapchain)
         {
             IDXGISwapChain* scd = (IDXGISwapChain*)g_dxgiSwapchain;
             ID3D11Texture2D* b0 = nullptr; ID3D11Texture2D* b1 = nullptr;
