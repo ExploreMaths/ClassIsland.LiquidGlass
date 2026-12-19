@@ -1580,7 +1580,7 @@ jobs:
           {
             # 等待循环最后一次读取可能与宿主追加写入撞车而拿到旧内容；直接按字面量重扫一遍文件再判定。
             $retryHit = Select-String -LiteralPath $diagPath -Pattern '[DWM] 载荷亮度回传' -SimpleMatch -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($retryHit) { $text = $retryHit.Line }
+            if ($retryHit) { $text = Get-Content -LiteralPath $diagPath -Raw -Encoding UTF8 }
           }
           if ($text -notmatch '\[DWM\] 载荷亮度回传') { throw '宿主没有收到载荷回传的亮度' }
           # 有效亮度低于 0.42 时切白字档；位于迟滞区间（0.42~0.60）则维持接管时的黑字档。
