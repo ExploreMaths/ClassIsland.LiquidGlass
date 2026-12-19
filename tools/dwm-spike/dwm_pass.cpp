@@ -4563,27 +4563,15 @@ extern "C" void DwmInnerPresentPostTick(void)
 /// 在该调用入口与返回后各检查/补画一次玻璃，验证它是不是真正把画面交给显示器的翻转点。
 extern "C" void DwmBeforeRealPresTick(void* self)
 {
+    // 只观察不绘制：这个虚方法是 d2d1 内部对象的方法（d2d1.dll+0x1F2710 调整 thunk → 0x1775F0），
+    // 在它里面直接操作 D3D11 上下文会把 D2D 的批次状态搅乱导致 dxgi 崩溃（run 50513047673）。
     static volatile LONG calls = 0;
     const LONG c = InterlockedIncrement(&calls);
     glass_trace_push(124);
-    const int st = glass_probe_state();
-    if (c <= 4 || (c % 240) == 0)
+    if (c <= 6 || (c % 240) == 0)
         logf("真 Present 入口 #%ld self=%p tid=%lu ctxTid=%ld inPayload=%ld 探针=%d", (long)c, self,
              (unsigned long)GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_ctxTid, 0, 0),
-             (long)InterlockedCompareExchange(&g_inPayload, 0, 0), st);
-    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
-    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
-    if (st != 0) return;
-    InterlockedExchange(&g_inPayload, 1);
-    g_lastDrawMs = 0;
-    const bool drawn = glass_pipe_frame();
-    const int stA = glass_probe_state();
-    static volatile LONG logs = 0;
-    const LONG l = InterlockedIncrement(&logs);
-    if (l <= 8 || (l % 200) == 0)
-        logf("真 Present 入口补画 绘制=%d 探针 前=%d 后=%d", drawn ? 1 : 0, st, stA);
-    InterlockedExchange(&g_inPayload, 0);
+             (long)InterlockedCompareExchange(&g_inPayload, 0, 0), glass_probe_state());
 }
 
 extern "C" void DwmAfterRealPresTick(void* self)
@@ -4591,26 +4579,10 @@ extern "C" void DwmAfterRealPresTick(void* self)
     static volatile LONG calls = 0;
     const LONG c = InterlockedIncrement(&calls);
     glass_trace_push(125);
-    const int st = glass_probe_state();
-    if (c <= 4 || (c % 240) == 0)
+    if (c <= 6 || (c % 240) == 0)
         logf("真 Present 返回 #%ld self=%p tid=%lu inPayload=%ld 探针=%d", (long)c, self,
-             (unsigned long)GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_inPayload, 0, 0), st);
-    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
-    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
-    if (st == 0 && g_pipe.lastUsed > 0)
-    {
-        InterlockedExchange(&g_inPayload, 1);
-        g_lastDrawMs = 0;
-        const bool drawn = glass_pipe_frame();
-        const int stA = glass_probe_state();
-        static volatile LONG logs2 = 0;
-        const LONG l = InterlockedIncrement(&logs2);
-        if (l <= 8 || (l % 200) == 0)
-            logf("真 Present 返回处补画 绘制=%d 探针 前=%d 后=%d", drawn ? 1 : 0, st, stA);
-        InterlockedExchange(&g_inPayload, 0);
-    }
-    glass_copy_bands_to_swapchain("真Present返回");
+             (unsigned long)GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_inPayload, 0, 0),
+             glass_probe_state());
 }
 
 /// 定位并挂钩交换链的 Present 实现：[self+0x108] 指向的 DXGI 交换链对象，虚表槽 0x80（dxgi 的 Present 包装，
