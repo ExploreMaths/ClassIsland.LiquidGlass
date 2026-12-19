@@ -35,6 +35,8 @@ internal sealed class DwmParamsWriter : IDisposable
     private IntPtr _mapping;
     private IntPtr _view;
     private bool _logged;
+    private uint _diagOcc;
+    private IntPtr _diagHwnd;
     private FileStream? _paramsFile;
     private byte[]? _paramsBytes;
     private GCHandle _paramsPin;
@@ -220,14 +222,18 @@ internal sealed class DwmParamsWriter : IDisposable
         // 遮挡：从玻璃窗口沿 Z 序向上走，凡可见窗口的屏幕矩形都要在原样保留。
         var hwnd = glassHwnd?.Invoke() ?? IntPtr.Zero;
         var occ = 0u;
+        var walkSeen = 0;
+        var walkVisible = 0;
         if (hwnd != IntPtr.Zero)
         {
             var walk = GetWindow(hwnd, GwHwndPrev);
             while (walk != IntPtr.Zero && occ < OccluderCapacity)
             {
+                walkSeen++;
                 if (IsWindowVisible(walk) && GetWindowRect(walk, out var rc) && rc.Right > rc.Left &&
                     rc.Bottom > rc.Top)
                 {
+                    walkVisible++;
                     block.Occluders[occ * 4] = rc.Left;
                     block.Occluders[occ * 4 + 1] = rc.Top;
                     block.Occluders[occ * 4 + 2] = rc.Right;
@@ -240,6 +246,14 @@ internal sealed class DwmParamsWriter : IDisposable
         }
 
         block.OccluderCount = occ;
+        // 诊断：遮挡数量/玻璃句柄变化时记一条，排查「盖在玻璃上的窗口没有被保留」。
+        if (occ != _diagOcc || hwnd != _diagHwnd)
+        {
+            _diagOcc = occ;
+            _diagHwnd = hwnd;
+            Diagnostics.Log($"[DWM] 遮挡变化：count={occ} 玻璃窗=0x{hwnd.ToInt64():X} Z序走过={walkSeen} 可见={walkVisible}" +
+                            (occ > 0 ? $" 首个=({block.Occluders[0]},{block.Occluders[1]})-({block.Occluders[2]},{block.Occluders[3]})" : string.Empty));
+        }
         _lastBlock = block;
 
         if (_view != IntPtr.Zero)
