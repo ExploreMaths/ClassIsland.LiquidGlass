@@ -3643,11 +3643,13 @@ static void scan_gpu_objects(const char* tag, const void* base, size_t limit, in
 extern "C" void DwmScTick(void* sc, int id)
 {
     const LONG n = InterlockedIncrement(id == 8 ? &g_scHits8 : &g_scHits22);
+    glass_trace_push(id == 8 ? 120 : 122);
     if (n <= 6)
     {
         char lb[256];
-        int lo = snprintf(lb, sizeof(lb), "交换链 Present 钩子 id=%d 命中 #%ld sc=%p tid=%lu ctxTid=%ld",
-                          id, (long)n, sc, (unsigned long)GetCurrentThreadId(), (long)g_ctxTid);
+        int lo = snprintf(lb, sizeof(lb), "交换链 Present 入口钩子 id=%d 命中 #%ld sc=%p tid=%lu ctxTid=%ld ready=%d used=%u",
+                          id, (long)n, sc, (unsigned long)GetCurrentThreadId(), (long)g_ctxTid,
+                          g_ready ? 1 : 0, (unsigned)g_pipe.lastUsed);
         IDXGISwapChain* chain = (IDXGISwapChain*)sc;
         for (UINT bi = 0; bi < 2 && lo < (int)sizeof(lb) - 60; bi++)
         {
@@ -3659,20 +3661,59 @@ extern "C" void DwmScTick(void* sc, int id)
             }
         }
         logf("%s", lb);
+        char tag[48];
+        snprintf(tag, sizeof(tag), "交换链 Present 入口 id=%d #%ld", id, (long)n);
+        log_stack(tag, 20);
     }
-    if (g_ctx && g_band && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
+    // 就在真实 IDXGISwapChain::Present 调用之前（D2D 已经把桌面画进后备缓冲、翻转/呈递尚未提交），
+    // 把玻璃条带从输出纹理写进当前后备缓冲，让这一帧的呈递直接带上玻璃。
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    IDXGISwapChain* chain = (IDXGISwapChain*)sc;
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return;
+    D3D11_TEXTURE2D_DESC bd = {};
+    bb->GetDesc(&bd);
+    UINT copied = 0;
+    if (bb == g_rtTex)
     {
-        IDXGISwapChain* chain = (IDXGISwapChain*)sc;
-        ID3D11Texture2D* bb = nullptr;
-        if (SUCCEEDED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+        InterlockedExchange(&g_inPayload, 1);
+        ImState saved;
+        save_state(g_ctx, &saved);
+        ID3D11RenderTargetView* noneRtv[1] = { nullptr };
+        g_ctx->OMSetRenderTargets(1, noneRtv, nullptr);
+        for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
         {
-            D3D11_BOX mb = {};
-            mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
-            g_ctx->CopySubresourceRegion(bb, 0, 640, 480, 0, g_band, 0, &mb);
-            const LONG w = InterlockedIncrement(&g_scBandWrites);
-            if (w <= 3) logf("交换链 Present 钩子：第 %ld 次写入品红色带到 buf0=%p", (long)w, bb);
-            bb->Release();
+            D3D11_BOX b = {};
+            b.left = (UINT)g_pipe.lastX[i];
+            b.top = (UINT)g_pipe.lastY[i];
+            b.front = 0;
+            b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+            b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+            b.back = 1;
+            if (b.right > b.left && b.bottom > b.top && b.right <= bd.Width && b.bottom <= bd.Height)
+            {
+                g_ctx->CopySubresourceRegion(bb, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
+                copied++;
+            }
         }
+        if (copied > 0) g_ctx->Flush();
+        restore_state(g_ctx, &saved);
+        InterlockedExchange(&g_inPayload, 0);
+    }
+    bb->Release();
+    static volatile LONG logged = 0;
+    if (copied > 0)
+    {
+        const LONG lc = InterlockedIncrement(&logged);
+        if (lc <= 8 || (lc % 120) == 0)
+            logf("交换链 Present 入口：已把 %u 个玻璃条带写进当前后备缓冲 #%ld", copied, (long)lc);
+    }
+    else if (bb != g_rtTex)
+    {
+        static volatile LONG notSame = 0;
+        if (InterlockedIncrement(&notSame) <= 6)
+            logf("交换链 Present 入口：当前后备缓冲=%p 与自持目标=%p 不同，未写入", bb, g_rtTex);
     }
 }
 
@@ -3818,12 +3859,15 @@ extern "C" void DwmPresentTick(void* self)
                     void* p8 = vt[8]; void* p22 = vt[22];
                     {
                         unsigned long r8 = 0, r22 = 0;
+                        const char* m8 = which_module(p8, &r8);
+                        char m8copy[64]; lstrcpynA(m8copy, m8 ? m8 : "?", 64);
+                        const char* m22 = which_module(p22, &r22);
+                        char m22copy[64]; lstrcpynA(m22copy, m22 ? m22 : "?", 64);
                         logf("交换链虚表=%p Present(8)=%p(%s+0x%lX) Present1(22)=%p(%s+0x%lX)",
-                             (void*)vt, p8, which_module(p8, &r8) ? which_module(p8, &r8) : "?", r8,
-                             p22, which_module(p22, &r22) ? which_module(p22, &r22) : "?", r22);
+                             (void*)vt, p8, m8copy, r8, p22, m22copy, r22);
                     }
                     static bool scHooked = false;
-                    if (0 && !scHooked && p8 && p22)
+                    if (!scHooked && p8 && p22)
                     {
                         scHooked = true;
                         MH_STATUS s8 = MH_CreateHook(p8, (LPVOID)&DwmScThunk8, &g_scTramp8);
