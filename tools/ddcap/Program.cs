@@ -1,0 +1,198 @@
+// ddcap：用 DXGI Desktop Duplication 抓取当前显示输出上的最后合成画面并写成 32 位 BMP。
+//
+// 用途：E2E 里用 GDI（CopyFromScreen / BitBlt）抓屏来判定「DWM 玻璃是否上屏」。GDI 抓屏本身
+// 会扰动 DWM（截图期间出现整屏重绘、dcomp 表面集中呈现），因此需要一条独立的、不经过 GDI
+// 的抓屏路径作对照：若 DD 画面里有玻璃而 GDI 截图里没有，则说明「玻璃没上屏」的结论是抓屏方式造成的。
+//
+// 用法：ddcap <out.bmp> [waitMs=2500] [sampleX,sampleY ...]
+// 输出：stdout 打印 W/H、帧数、以及每个采样点的 BGR 十六进制值（与载荷日志同格式，方便对照）。
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text;
+using Vortice.Direct3D;
+using Vortice.Direct3D11;
+using Vortice.DXGI;
+
+internal static unsafe class Program
+{
+    private static int Main(string[] args)
+    {
+        if (args.Length < 1)
+        {
+            Console.WriteLine("usage: ddcap <out.bmp> [waitMs] [x,y ...]");
+            return 1;
+        }
+
+        var outPath = args[0];
+        var waitMs = args.Length > 1 ? int.Parse(args[1]) : 2500;
+        var samples = new List<(int X, int Y)>();
+        for (var i = 2; i < args.Length; i++)
+        {
+            var p = args[i].Split(',');
+            if (p.Length == 2) samples.Add((int.Parse(p[0]), int.Parse(p[1])));
+        }
+
+        ID3D11Device device;
+        ID3D11DeviceContext context;
+        var hr = D3D11.D3D11CreateDevice(null, DriverType.Hardware, DeviceCreationFlags.BgraSupport,
+            new[] { FeatureLevel.Level_11_0 }, out device, out context);
+        if (hr.Failure)
+        {
+            hr = D3D11.D3D11CreateDevice(null, DriverType.Warp, DeviceCreationFlags.BgraSupport,
+                new[] { FeatureLevel.Level_11_0 }, out device, out context);
+        }
+
+        if (hr.Failure)
+        {
+            Console.WriteLine($"DDCAP device-failed hr=0x{(uint)hr.Code:X8}");
+            return 2;
+        }
+
+        using (device)
+        using (context)
+        using (var factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false))
+        {
+            IDXGIOutputDuplication? dup = null;
+            var bestArea = -1;
+            var bestW = 0;
+            var bestH = 0;
+            for (uint a = 0; a < 8; a++)
+            {
+                if (factory.EnumAdapters1(a, out var adapter).Failure || adapter == null) break;
+                using (adapter)
+                {
+                    for (uint o = 0; o < 8; o++)
+                    {
+                        if (adapter.EnumOutputs(o, out var output).Failure || output == null) break;
+                        using (output)
+                        {
+                            var r = output.Description.DesktopCoordinates;
+                            var w = (int)(r.Right - r.Left);
+                            var h = (int)(r.Bottom - r.Top);
+                            if (w * h <= bestArea) continue;
+                            try
+                            {
+                                using var output1 = output.QueryInterface<IDXGIOutput1>();
+                                var d = output1.DuplicateOutput(device);
+                                dup?.Dispose();
+                                dup = d;
+                                bestArea = w * h;
+                                bestW = w;
+                                bestH = h;
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.WriteLine($"DDCAP dup-fail adapter={a} output={o}: {ex.GetType().Name} {ex.Message}");
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (dup == null)
+            {
+                Console.WriteLine("DDCAP no-duplication");
+                return 3;
+            }
+
+            using (dup)
+            {
+                var sw = Stopwatch.StartNew();
+                var frames = 0;
+                var saved = false;
+                byte[]? last = null;
+                var lastW = 0;
+                var lastH = 0;
+                var lastPitch = 0;
+                while (sw.ElapsedMilliseconds < waitMs)
+                {
+                    var res = dup.AcquireNextFrame(200, out var info, out var resource);
+                    if (res.Failure || resource == null) continue;
+                    using (resource)
+                    using (var tex = resource.QueryInterface<ID3D11Texture2D>())
+                    {
+                        var desc = tex.Description;
+                        using var staging = device.CreateTexture2D(new Texture2DDescription
+                        {
+                            Width = desc.Width,
+                            Height = desc.Height,
+                            MipLevels = 1,
+                            ArraySize = 1,
+                            Format = desc.Format,
+                            SampleDescription = new SampleDescription(1, 0),
+                            Usage = ResourceUsage.Staging,
+                            BindFlags = BindFlags.None,
+                            CPUAccessFlags = CpuAccessFlags.Read,
+                            MiscFlags = ResourceOptionFlags.None
+                        });
+                        context.CopyResource(staging, tex);
+                        var mapped = context.Map(staging, 0, MapMode.Read);
+                        var w = (int)desc.Width;
+                        var h = (int)desc.Height;
+                        var pitch = (int)mapped.RowPitch;
+                        if (last == null || last.Length != pitch * h)
+                            last = new byte[pitch * h];
+                        Marshal.Copy(mapped.DataPointer, last, 0, pitch * h);
+                        context.Unmap(staging, 0);
+                        lastW = w;
+                        lastH = h;
+                        lastPitch = pitch;
+                        saved = true;
+                    }
+
+                    dup.ReleaseFrame();
+                    frames++;
+                }
+
+                if (!saved || last == null)
+                {
+                    Console.WriteLine($"DDCAP no-frame wait={waitMs} dupW={bestW} dupH={bestH}");
+                    return 4;
+                }
+
+                WriteBmp(outPath, last, lastW, lastH, lastPitch);
+                var sb = new StringBuilder();
+                sb.Append($"DDCAP ok {lastW}x{lastH} frames={frames} file={outPath}");
+                foreach (var (x, y) in samples)
+                {
+                    if (x < 0 || y < 0 || x >= lastW || y >= lastH) continue;
+                    fixed (byte* p = last)
+                    {
+                        var q = p + y * lastPitch + x * 4;
+                        // 与载荷日志一致：打印 RGB 顺序（BMP 内存里是 BGRA）。
+                        sb.Append($" ({x},{y})={q[2]:X2}{q[1]:X2}{q[0]:X2}");
+                    }
+                }
+
+                Console.WriteLine(sb.ToString());
+                return 0;
+            }
+        }
+    }
+
+    // 写 32 位 BI_RGB BMP（自下而上，行宽 4 字节对齐，BGRA 字节序与 D3D 的 B8G8R8A8 一致）。
+    private static void WriteBmp(string path, byte[] data, int w, int h, int pitch)
+    {
+        var stride = w * 4;
+        var size = 54 + stride * h;
+        var header = new byte[54];
+        header[0] = (byte)'B';
+        header[1] = (byte)'M';
+        BitConverter.GetBytes(size).CopyTo(header, 2);
+        BitConverter.GetBytes(54).CopyTo(header, 10);
+        BitConverter.GetBytes(40).CopyTo(header, 14);
+        BitConverter.GetBytes(w).CopyTo(header, 18);
+        BitConverter.GetBytes(h).CopyTo(header, 22);
+        BitConverter.GetBytes((short)1).CopyTo(header, 26);
+        BitConverter.GetBytes((short)32).CopyTo(header, 28);
+        BitConverter.GetBytes(stride * h).CopyTo(header, 34);
+        using var fs = File.Create(path);
+        fs.Write(header, 0, 54);
+        var row = new byte[stride];
+        for (var y = h - 1; y >= 0; y--)
+        {
+            Buffer.BlockCopy(data, y * pitch, row, 0, stride);
+            fs.Write(row, 0, stride);
+        }
+    }
+}

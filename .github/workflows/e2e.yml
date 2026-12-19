@@ -250,6 +250,15 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
 
+      - name: Build ddcap (DXGI Desktop Duplication screen grabber)
+        shell: pwsh
+        run: |
+          # 独立于 GDI 截图的抓屏对照工具：判定「DWM 玻璃是否上屏」时 GDI 抓屏会扰动 DWM，
+          # 用 DD 再抓一份看真实扫描输出里有没有玻璃。
+          dotnet build tools/ddcap/ddcap.csproj -c Release --nologo -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false
+          New-Item -ItemType Directory -Force out/ddcap | Out-Null
+          Copy-Item tools/ddcap/bin/Release/net8.0-windows/* out/ddcap -Recurse -Force
+
       - name: Download ClassIsland (official portable)
         shell: pwsh
         run: |
@@ -1738,6 +1747,10 @@ jobs:
           $sy0 = $by + 16; $sy1 = $by + $bh - 16
           Start-Sleep -Seconds 2
           Save-ScreenPng 'out/dwm-live-before.png'
+          # 对照抓屏：同一时刻再用 DXGI Desktop Duplication 抓一份（GDI 截图会触发 DWM 整屏重绘，
+          # 若 DD 画面里有玻璃而 GDI 没有，就说明「玻璃没上屏」是 GDI 抓屏造成的假象）。
+          & out/ddcap/ddcap.exe out/dwm-dd-before.bmp 2500 "$gx,32"
+          Write-Host ("ddcap 退出码={0} 文件存在={1}" -f $LASTEXITCODE, (Test-Path 'out/dwm-dd-before.bmp'))
 
           $wp2 = New-Object System.Drawing.Bitmap 1920, 1080
           $gfx2 = [System.Drawing.Graphics]::FromImage($wp2)
@@ -1763,6 +1776,19 @@ jobs:
           }
           Start-Sleep -Seconds 3
           Save-ScreenPng 'out/dwm-live-after.png'
+          & out/ddcap/ddcap.exe out/dwm-dd-after.bmp 2500
+          Write-Host ("ddcap(后) 退出码={0} 文件存在={1}" -f $LASTEXITCODE, (Test-Path 'out/dwm-dd-after.bmp'))
+          foreach ($ddp in @('out/dwm-dd-before.bmp', 'out/dwm-dd-after.bmp'))
+          {
+            if (Test-Path $ddp)
+            {
+              $ddSig = Measure-GlassColumn $ddp $gx $rx $sy0 $sy1
+              $ddBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path $ddp).Path)
+              $ddPx = $ddBmp.GetPixel($gx, $sy0 + 16)
+              $ddBmp.Dispose()
+              Write-Host ("DD 对照 {0}：玻璃列与裸壁纸差值 {1:F2} 均值 RGB=({2:F0},{3:F0},{4:F0}) 像素({5},{6})=({7},{8},{9})" -f $ddp, $ddSig.Diff, $ddSig.MeanR, $ddSig.MeanG, $ddSig.MeanB, $gx, ($sy0 + 16), $ddPx.R, $ddPx.G, $ddPx.B)
+            }
+          }
           $ctrlDiff = Measure-BandDiff 'out/dwm-live-before.png' 'out/dwm-live-after.png' 60 500 200 120
           $sigBefore = Measure-GlassColumn 'out/dwm-live-before.png' $gx $rx $sy0 $sy1
           $sigAfter = Measure-GlassColumn 'out/dwm-live-after.png' $gx $rx $sy0 $sy1
