@@ -26,6 +26,7 @@
 #include <algorithm>
 #include <wchar.h>
 #include <cstring>
+#include <intrin.h>
 
 #include "MinHook.h"
 
@@ -158,6 +159,16 @@ void* g_discTramp55 = nullptr;
 void* g_discTramp56 = nullptr;
 void* g_discTramp57 = nullptr;
 void* g_discTramp58 = nullptr;
+void* g_discTramp59 = nullptr;
+void* g_discTramp60 = nullptr;
+void* g_discTramp61 = nullptr;
+void* g_discTramp62 = nullptr;
+void* g_discTramp63 = nullptr;
+void* g_discTramp64 = nullptr;
+void* g_discTramp65 = nullptr;
+void* g_discTramp66 = nullptr;
+void* g_discTramp67 = nullptr;
+void* g_discTramp68 = nullptr;
 void DwmDiscThunk2(void);
 void DwmDiscThunk3(void);
 void DwmDiscThunk4(void);
@@ -215,6 +226,16 @@ void DwmDiscThunk55(void);
 void DwmDiscThunk56(void);
 void DwmDiscThunk57(void);
 void DwmDiscThunk58(void);
+void DwmDiscThunk59(void);
+void DwmDiscThunk60(void);
+void DwmDiscThunk61(void);
+void DwmDiscThunk62(void);
+void DwmDiscThunk63(void);
+void DwmDiscThunk64(void);
+void DwmDiscThunk65(void);
+void DwmDiscThunk66(void);
+void DwmDiscThunk67(void);
+void DwmDiscThunk68(void);
 ULONG_PTR g_presentArg1 = 0;
 ULONG_PTR g_presentArg2 = 0;
 static volatile LONG g_presentHits = 0;
@@ -229,7 +250,7 @@ static volatile LONG g_scBandWrites = 0;
 // 渲染目标切换后的一小段帧里打开「呈现探针」：逐帧比较交换链后备缓冲与自持目标上玻璃条带的同一像素。
 static volatile LONG g_probeBurst = 0;
 static volatile LONG g_presentId2 = 0;
-static volatile LONG g_hookHits[64] = {};
+static volatile LONG g_hookHits[96] = {};
 
 static void* g_rtvVt = nullptr;
 static volatile LONG g_ctxTid = 0;
@@ -3263,6 +3284,7 @@ static void glass_trace_dump(const char* why)
 }
 
 static void log_stack(const char* tag, int maxFrames);   // 定义在文件后部，这里提前声明供各钩子打调用栈
+static void log_raw_stack(const char* tag);   // 原始栈扫描（不依赖 unwind，绕过汇编跳板缺 .pdata 的问题）
 
 extern "C" void DwmPassTick(void* self)
 {
@@ -3275,6 +3297,7 @@ extern "C" void DwmPassTick(void* self)
         if (g_firstHit) SetEvent(g_firstHit);
     }
     if (n <= 2) log_stack("PostRender 栈", 16);
+    if (n <= 2) log_raw_stack("PostRender");
 
     if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
     if (!g_ctx) return;
@@ -3515,6 +3538,37 @@ static void log_stack(const char* tag, int maxFrames)
         off += snprintf(buf + off, sizeof(buf) - off, " %s+0x%lX", m, rva);
     }
     logf("%s", buf);
+}
+
+// 诊断：直接按 8 字节步进扫描当前线程栈上的返回地址，只保留落在图形相关模块里的项。
+// 汇编跳板没有 .pdata，RtlCaptureStackBackTrace 走到跳板就断了（上一轮只剩 dwm_pass.dll 两帧），
+// 原始扫描不受此限，再结合全量符号表把 RVA 反查成函数名。
+static void log_raw_stack(const char* tag)
+{
+    __try
+    {
+        ULONG_PTR* sp = (ULONG_PTR*)_AddressOfReturnAddress();
+        char buf[1800];
+        int off = snprintf(buf, sizeof(buf), "%s 原始栈:", tag);
+        int cnt = 0;
+        for (int i = 0; i < 400 && off < (int)sizeof(buf) - 48; i++)
+        {
+            ULONG_PTR v = sp[i];
+            unsigned long rva = 0;
+            const char* m = which_module((void*)v, &rva);
+            if (!m) continue;
+            if (strcmp(m, "dwmcore.dll") != 0 && strcmp(m, "dcomp.dll") != 0 && strcmp(m, "dxgi.dll") != 0 &&
+                strcmp(m, "d2d1.dll") != 0 && strcmp(m, "d3d11.dll") != 0 && strcmp(m, "win32u.dll") != 0)
+                continue;
+            off += snprintf(buf + off, sizeof(buf) - off, " %s+0x%lX", m, rva);
+            if (++cnt >= 26) break;
+        }
+        logf("%s", buf);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("%s 原始栈读取异常", tag);
+    }
 }
 
 // 崩溃定位：访问违例时把栈上的返回地址落到日志里（g_stage 定义在文件前部）。
@@ -4129,6 +4183,7 @@ extern "C" void DwmD2dTick(void)
     glass_trace_push(111);
     glass_watch_state("d2d1虚方法", 111);
     if (n <= 2) log_stack("d2d1 虚方法 栈", 18);
+    if (n <= 2) log_raw_stack("d2d111");
     if (n <= 12 || (n % 720) == 0)
         logf("d2d1 虚方法 #%ld tid=%lu inPayload=%ld", (long)n, (unsigned long)GetCurrentThreadId(),
              (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
@@ -4144,6 +4199,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     glass_trace_push(110);
     glass_watch_state("LegacyPresent返回后", 110);
     if (c <= 2) log_stack("LegacyPresent 返回后 栈", 18);
+    if (c <= 2) log_raw_stack("110返回");
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
     InterlockedExchange(&g_inPayload, 1);
@@ -4376,8 +4432,8 @@ static void dump_this_fields(void* self, size_t maxOff)
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
-    static volatile LONG hits[64] = {};
-    if (id < 1 || id > 58) return;
+    static volatile LONG hits[96] = {};
+    if (id < 1 || id > 68) return;
     glass_trace_push(id);
     const LONG n = InterlockedIncrement(&hits[id]);
     // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
@@ -4393,7 +4449,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
             if (nowPx[0] != g_pipe.probePx[0] || nowPx[1] != g_pipe.probePx[1] ||
                 nowPx[2] != g_pipe.probePx[2] || nowPx[3] != g_pipe.probePx[3])
             {
-                static volatile LONG ovrHits[64] = {};
+                static volatile LONG ovrHits[96] = {};
                 const int oi = (id >= 0 && id < 64) ? id : 63;
                 const LONG on = InterlockedIncrement(&ovrHits[oi]);
                 if (on <= 3)
@@ -4415,11 +4471,17 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
         snprintf(tag, sizeof(tag), "钩子 id=%d #%ld 栈", id, (long)n);
         log_stack(tag, 18);
     }
+    if (n <= 2 && (id == 6 || id == 20 || id == 57 || id == 58))
+    {
+        char tag[48];
+        snprintf(tag, sizeof(tag), "钩子 id=%d #%ld", id, (long)n);
+        log_raw_stack(tag);
+    }
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
-    if (id == 6 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0) &&
+    if (0 && id == 6 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0) &&
         InterlockedCompareExchange(&g_inPayload, 0, 0) == 0)
     {
         InterlockedExchange(&g_inPayload, 1);
@@ -5053,10 +5115,10 @@ static DWORD WINAPI worker(LPVOID)
              (long)InterlockedCompareExchange(&g_framesDrawn, 0, 0), (long)InterlockedCompareExchange(&g_ready, 0, 0),
              g_ctx ? 1 : 0, g_rtTex ? 1 : 0, g_band ? 1 : 0, (long)InterlockedCompareExchange(&g_presentId2, 0, 0));
         {
-            static long lastPrinted[64] = {};
+            static long lastPrinted[96] = {};
             char line[512];
             int off = 0;
-            for (int k = 1; k < 64; k++)
+            for (int k = 1; k < 96; k++)
             {
                 const long h = (long)InterlockedCompareExchange(&g_hookHits[k], 0, 0);
                 if (h > 0 && h != lastPrinted[k])
@@ -5298,6 +5360,16 @@ static DWORD WINAPI boot(LPVOID)
             { "CComposeTop::RenderWorker", (void*)&DwmDiscThunk56, &g_discTramp56 },
             { "CVisual::RenderContent", (void*)&DwmDiscThunk57, &g_discTramp57 },
             { "CComposition::PreRender", (void*)&DwmDiscThunk58, &g_discTramp58 },
+            // 第四轮：CLegacySwapChain 内部子步骤 / CLegacyRenderTarget 渲染子函数 / D2D 提交。
+            { "CLegacySwapChain::PrePresent", (void*)&DwmDiscThunk59, &g_discTramp59 },
+            { "CLegacySwapChain::PostPresent", (void*)&DwmDiscThunk60, &g_discTramp60 },
+            { "CLegacySwapChain::PresentMPO", (void*)&DwmDiscThunk61, &g_discTramp61 },
+            { "CLegacyRenderTarget::Present", (void*)&DwmDiscThunk62, &g_discTramp62 },
+            { "CLegacyRenderTarget::Render", (void*)&DwmDiscThunk63, &g_discTramp63 },
+            { "CLegacyRenderTarget::RenderComposeTop", (void*)&DwmDiscThunk64, &g_discTramp64 },
+            { "CLegacyRenderTarget::RenderDirtyRegion", (void*)&DwmDiscThunk65, &g_discTramp65 },
+            { "CComposeTop::Render", (void*)&DwmDiscThunk66, &g_discTramp66 },
+            { "CD2DContext::SubmitRenderCommand", (void*)&DwmDiscThunk67, &g_discTramp67 },
         };
         HMODULE dcompMod = GetModuleHandleA("dcomp.dll");
         for (int i = 0; i < (int)(sizeof(specs) / sizeof(specs[0])); i++)

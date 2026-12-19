@@ -1087,6 +1087,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { Write-Host ("全量符号解析失败，退出码 {0}" -f $LASTEXITCODE) }
           else { Write-Host ("全量符号数量：{0}" -f (Get-Content out\dwm-symbols-all.txt | Measure-Object -Line).Lines) }
 
+          # 诊断：把系统 DLL 副本放进产物，便于离线反汇编 CLegacySwapChain::Present 等函数确认真正的上屏/翻转调用点。
+          foreach ($sysdll in @('dwmcore.dll', 'dxgi.dll', 'd2d1.dll')) {
+            $src = Join-Path $env:SystemRoot ('System32\' + $sysdll)
+            if (Test-Path $src) { Copy-Item -LiteralPath $src -Destination (Join-Path out ('sys-' + $sysdll)) -Force }
+          }
+
           $report = Get-Content out\dwm-symbols.txt -Encoding UTF8
           $wanted = @('CComposition::PostRender', 'CLegacySwapChain::Present', 'CLegacySwapChain::PresentDFlip', 'CD3DDevice::PresentMPO', 'CComposition::ProcessComposition', 'COverlayContext::Present', 'CConversionSwapChain::PresentMPO', 'CLegacyRenderTarget::RenderAndPresent', 'CRenderTargetManager::RenderAndPresent', 'CDDisplayRenderTarget::RenderAndPresent', 'CDDisplaySwapChain::ExecutePresent', 'CDDisplaySwapChain::PresentDFlip', 'CDDisplaySwapChain::PrePresent', 'CCompSwapChain::Present')
           $lines = @()
@@ -1102,7 +1108,7 @@ jobs:
           # 第二轮候选：dwmcore 里真正可能接触显示输出的函数（此前只挂在 $wanted 里没挂过钩子）。
           $extraWanted += @('CCompSwapChain::Present', 'CDDisplaySwapChain::ExecutePresent', 'CConversionSwapChain::Present', 'CDDisplaySwapChain::PresentMPO', 'CConversionSwapChain::ConvertDesktopAndAppPlanes', 'CDDisplaySwapChain::EnsureDisplayBuffers', 'CConversionSwapChain::ConvertSingleResource', 'Present_DFlip', 'Present_Legacy')
           # 第三轮候选：桌面场景树/合成主循环（确认整帧桌面绘制与上屏真正发生在哪个函数里）。
-          $extraWanted += @('CComposeTop::FullRender', 'CComposeTop::RenderWorker', 'CVisual::RenderContent', 'CComposition::PreRender')
+          $extraWanted += @('CComposeTop::FullRender', 'CComposeTop::RenderWorker', 'CVisual::RenderContent', 'CComposition::PreRender', 'CLegacySwapChain::PrePresent', 'CLegacySwapChain::PostPresent', 'CLegacySwapChain::PresentMPO', 'CLegacyRenderTarget::Present', 'CLegacyRenderTarget::Render', 'CLegacyRenderTarget::RenderComposeTop', 'CLegacyRenderTarget::RenderDirtyRegion', 'CComposeTop::Render', 'CD2DContext::SubmitRenderCommand')
           foreach ($name in $extraWanted) {
             $pattern = '^\s*' + [regex]::Escape($name) + '\s+RVA=0x([0-9A-Fa-f]+)'
             $hit = $report | Where-Object { $_ -match $pattern } | Select-Object -First 1
