@@ -112,6 +112,7 @@ void DwmD2dHk(void);
 void* g_dxgiPresentTramp = nullptr;   // 交换链 Present 实现（D2D 冲刷之后的真正翻转移交）跳板
 void DwmDxgiPresentThunk(void);
 extern "C" void DwmDxgiPresentTick(void);
+static void try_hook_dxgi_present(void* comboThis);
 void* g_discTramp9 = nullptr;
 void* g_discTramp10 = nullptr;
 void* g_discTramp11 = nullptr;
@@ -4200,6 +4201,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     static volatile LONG calls = 0;
     const LONG c = InterlockedIncrement(&calls);
     glass_trace_push(110);
+    try_hook_dxgi_present(self);
     glass_watch_state("LegacyPresent返回后", 110);
     if (c <= 2) log_stack("LegacyPresent 返回后 栈", 18);
     if (c <= 2) log_raw_stack("110返回");
