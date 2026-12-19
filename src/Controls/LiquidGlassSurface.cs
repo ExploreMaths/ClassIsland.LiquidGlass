@@ -1203,7 +1203,7 @@ public sealed class LiquidGlassSurface : Control
         // 岛屿行始终按背景自适应（含波纹期间），仅跳过遮罩自身文字。
         // 此前此处将颜色还原为宿主原生画刷，深色壁纸下等同于强制黑字，实测中暗底波纹期间整行变黑。
         // 当前开合仅记录日志：档位与已写入的文字颜色均不修改，遮罩收回后仍为自适应档位。
-        // 开合时各强制刷新一次：铺开时压在遮罩上的行需立即切为对比色，收回时立即回到自适应。
+        // 开合时各强制刷新一次，让新出现的覆盖层/遮罩文字立即完成配色。
         _lastTextSync = DateTime.MinValue;
         _lastTextSyncGray = -1;
         Diagnostics.Log(open
@@ -1215,14 +1215,12 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>上一次观察到 SlantedMaskControl.IsOpened 为 true 的时刻，用于覆盖收拢动画窗口。</summary>
     private long _maskLastOpenedAt;
     private bool _maskActive;
-    /// <summary>遮罩矩形（控件坐标）。非空表示有文字压在主题色上，需使用对比色。</summary>
-    private Rect _maskRect;
     private int _maskLogged;
 
     /// <summary>
-    /// 整岛是否确实被刷为主题色（波纹/提醒的斜切遮罩正在铺开）。
-    /// 仅此情形应使用「主题色上的对比色」；准备上课 120 秒倒计时、下课倒计时等
-    /// 仅为普通玻璃行加一根进度条，文字必须照常按背景亮度自适应。
+    /// 整岛是否确实被刷为主题色（波纹/提醒的斜切遮罩正在铺开或收拢）。
+    /// 仅此期间清空窗口级前景色资源覆盖，文字着色本身不再按遮罩切换对比色。
+    /// 准备上课 120 秒倒计时、下课倒计时等仅为普通玻璃行加一根进度条，不在此列。
     /// </summary>
     private bool AccentMaskActive()
     {
@@ -1231,7 +1229,6 @@ public sealed class LiquidGlassSurface : Control
         _lastMaskProbe = now;
 
         var active = false;
-        var maskRect = default(Rect);
         try
         {
             var top = TopLevel.GetTopLevel(this);
@@ -1241,10 +1238,9 @@ public sealed class LiquidGlassSurface : Control
                 {
                     if (v.GetType().Name != "SlantedMaskControl") continue;
                     if (v is not Control c || !c.IsVisible || c.Bounds.Height < 8) continue;
-                    // 判据 = IsOpened，或「刚刚才关掉」：
-                    // 只认 IsOpened 会让收拢动画那几百毫秒回落到按壁纸亮度取色，波纹收尾时文字突然变黑；
-                    // 但也不能只看「可见且高度足够」——模板里的 SlantedMaskControl 是常驻控件，
-                    // 那样会永久判定遮罩铺开，自适应取色整体失效（文字冻在宿主默认色）。
+                    // 判据 = IsOpened，或「刚刚才关掉」：覆盖遮罩收拢动画的过渡窗口。
+                    // 模板里的 SlantedMaskControl 是常驻控件，不能只看「可见且高度足够」，
+                    // 那样会永久判定遮罩铺开，窗口级资源覆盖整体失效。
                     var op = v.GetType().GetProperty("IsOpened")?.GetValue(v);
                     if (op is true)
                     {
@@ -1256,13 +1252,6 @@ public sealed class LiquidGlassSurface : Control
                     }
 
                     active = true;
-                    // 遮罩自身矩形（换算至控件坐标）：位于其中的文字使用主题色上的对比色，
-                    // 露在玻璃上的行仍按背景亮度自适应——波纹收拢时两者同屏，不可整岛统一颜色。
-                    var m = c.TransformToVisual(this);
-                    if (m != null)
-                    {
-                        maskRect = new Rect(0, 0, c.Bounds.Width, c.Bounds.Height).TransformToAABB(m.Value);
-                    }
                     break;
                 }
             }
@@ -1271,8 +1260,6 @@ public sealed class LiquidGlassSurface : Control
         {
             active = false;
         }
-
-        _maskRect = active ? maskRect : default;
 
         if (active != _maskActive && _maskLogged++ < 40)
         {
@@ -1692,10 +1679,10 @@ public sealed class LiquidGlassSurface : Control
         var adaptiveTarget = wantWhite ? Colors.White : Colors.Black;
         var adaptiveLum = wantWhite ? 1.0 : 0.0;
 
-        // 遮罩铺开时，压在主题色上的文字需使用对比色，与遮罩内的「即将上课/上课」一致。
-        var maskRect = _maskRect;
-        var hasMask = maskRect.Width > 1 && maskRect.Height > 1;
-
+        // 玻璃上的文字（岛行、提醒覆盖层）一律按玻璃背后的背景亮度自适应取色。
+        // 遮罩内的文字由宿主按 TextOnAccentFillColorPrimaryBrush 绘制，插件完全跳过；
+        // 遮罩铺开期间岛行已被宿主隐藏（GridContentRoot 不透明度 0），遮罩收拢时露出的
+        // 覆盖层与岛行都画在玻璃上，不存在「压在主题色上」需要切对比色的情形（Issue #5）。
         var repainted = 0;
         _syncingText = true;
         try
@@ -1708,14 +1695,8 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 压在主题色遮罩上的文本（含行内 Run）一律取遮罩对比色，与遮罩内文字一致；
-                // 只有露在玻璃上的部分才按背景亮度自适应。判定必须先于 Run 处理：
-                // 旧实现先用自适应色刷 Run、再用对比色刷 TextBlock，而 Run 的本地前景优先于
-                // TextBlock，结果压在遮罩上的「本节<课间名>长…」等行内文字仍被刷成自适应色
-                // （浅色背景下为黑色，Issue #5 第 2.1 条）。
-                var onMask = TextOnAccentMask(tb, hasMask, maskRect);
-                var target = onMask ? AccentContrastColor() : adaptiveTarget;
-                var targetLum = onMask ? (IsLightColor(target) ? 0.0 : 1.0) : adaptiveLum;
+                var target = adaptiveTarget;
+                var targetLum = adaptiveLum;
 
                 // 提醒覆盖层（下课/课前倒计时）的文字由插件统一接管：
                 // 覆盖层底下没有彩色色块，全部是单色文字，但带说明样式的标签
@@ -1769,7 +1750,7 @@ public sealed class LiquidGlassSurface : Control
                 // 捕获「闪白」：档位要求黑字而该文本为白色，说明其刚被宿主重建、
                 // 已还原为默认画刷，至本帧才补回，中间数帧在视觉上即表现为闪白。
                 // 仅记录来源，不改变行为；该问题无法稳定复现，依赖此日志捕获现场。
-                if (!wantWhite && !onMask && lum > 0.85 && c.A >= 200)
+                if (!wantWhite && lum > 0.85 && c.A >= 200)
                 {
                     LogWhiteFlash(tb);
                 }
@@ -1830,59 +1811,37 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 主题色上应使用的对比色（遮罩内「即将上课」「上课」即为此色）。
-    /// 取宿主的 <c>TextOnAccentFillColorPrimaryBrush</c>，与遮罩内文字完全一致；不可取得时退回白色。
-    /// </summary>
-    private Color AccentContrastColor()
-    {
-        try
-        {
-            if (this.TryFindResource("TextOnAccentFillColorPrimaryBrush", out var res) && res is ISolidColorBrush sb)
-            {
-                return sb.Color;
-            }
-        }
-        catch
-        {
-            // ignored
-        }
-
-        return Colors.White;
-    }
-
-    private static bool IsLightColor(Color c) => (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0 >= 0.5;
-
-    /// <summary>
-    /// 文本是否绘制于主题色遮罩内（波纹的斜切遮罩 / 遮罩根 Border 之内）。
-    /// 这些文字的颜色由宿主按 <c>TextOnAccentFillColorPrimaryBrush</c> 决定，插件不得修改。
-    /// </summary>
-    /// <summary>
     /// 文本是否位于提醒覆盖层（模板里的 <c>Grid#GridOverlay</c>）之内。
     /// 该层承载课前倒计时与下课提醒正文，底下是玻璃本身而非彩色色块，
     /// 因此可以跳过「彩色底」等保护直接按目标色压色。
+    /// 必须沿完整祖先链查找：下课提醒正文在 <c>ClassNotificationProviderControl</c>
+    /// 内还有 ListBox 模板多层包裹，限定深度会漏判。
     /// </summary>
     private static bool IsInsideNotificationOverlay(Visual? node)
     {
-        for (var depth = 0; depth < 12 && node != null; depth++)
+        for (; node != null; node = node.GetVisualParent())
         {
             if (node is StyledElement se && se.Name == "GridOverlay")
             {
                 return true;
             }
-
-            node = node.GetVisualParent();
         }
 
         return false;
     }
 
+    /// <summary>
+    /// 文本是否绘制于主题色遮罩内（波纹的斜切遮罩 / 遮罩根 Border 之内）。
+    /// 这些文字的颜色由宿主按 <c>TextOnAccentFillColorPrimaryBrush</c> 决定，插件不得修改。
+    /// 必须沿完整祖先链查找：下课提醒的大标题（课间名）被 <c>ClassNotificationProviderControl</c>
+    /// 内的 ListBox 模板多层包裹，旧实现限定 14 层会漏判，标题被当普通文字刷成黑色压蓝底（Issue #5）。
+    /// </summary>
     private static bool IsInsideAccentMask(Visual? node)
     {
-        for (var depth = 0; depth < 14 && node != null; depth++)
+        for (; node != null; node = node.GetVisualParent())
         {
             if (node.GetType().Name == "SlantedMaskControl") return true;
             if (node is StyledElement se && se.Name is "OverlayMask" or "OverlayMaskShadowRoot" or "OverlayMaskContent") return true;
-            node = node.GetVisualParent();
         }
 
         return false;
@@ -1956,28 +1915,6 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _patchedText.Add((new WeakReference<TextBlock>(tb), original));
-    }
-
-    /// <summary>
-    /// 文本是否压在主题色遮罩上（取 TextBlock 的包围盒与遮罩矩形相交判定）。
-    /// 采用相交而非中心点：遮罩下沿的半透明斜切扫过第二行时，只要有面积压在主题色上，
-    /// 该行也需切为对比色，否则将出现黑字压蓝。
-    /// </summary>
-    private bool TextOnAccentMask(TextBlock tb, bool hasMask, Rect maskRect)
-    {
-        if (!hasMask)
-        {
-            return false;
-        }
-
-        var tm = tb.TransformToVisual(this);
-        if (tm == null)
-        {
-            return false;
-        }
-
-        var r = new Rect(0, 0, tb.Bounds.Width, tb.Bounds.Height).TransformToAABB(tm.Value);
-        return r.Intersects(maskRect);
     }
 
     /// <summary>将 TextBlock 内带独立前景的行内 Run（说明性标签）按档位反色；彩色 Run 保持不动。</summary>
