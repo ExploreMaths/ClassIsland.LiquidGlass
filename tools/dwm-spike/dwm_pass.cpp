@@ -3854,26 +3854,41 @@ extern "C" void DwmPresentTick(void* self)
                         }
                         else break;
                     }
-                    // 在真实交换链实例的虚表上挂钩 Present(8)/Present1(22)，验证呈递瞬间写入能否上屏。
+                    // 在真实交换链实例的虚表上挂钩 Present/Present1，验证呈递瞬间写入能否上屏。
+                    // 注意槽位下标：IDXGISwapChain 继承 IDXGIObject（IUnknown 3 个 + IDXGIObject 4 个 + Present 1 个），
+                    // 因此 Present = 7、GetBuffer = 8；IDXGISwapChain1 的 Present1 = 19（22 是 SetBackgroundColor）。
+                    // 上一轮按 8/22 挂钩实际挂到了 GetBuffer 与 SetBackgroundColor 上，从未命中。
                     void** vt = *(void***)sc;
-                    void* p8 = vt[8]; void* p22 = vt[22];
+                    void* pPres = vt[7]; void* pPres1 = vt[19];
                     {
-                        unsigned long r8 = 0, r22 = 0;
-                        const char* m8 = which_module(p8, &r8);
+                        char vmap[1024];
+                        int vo = snprintf(vmap, sizeof(vmap), "交换链虚表=%p 槽位:", (void*)vt);
+                        for (int si = 0; si < 26 && vo < (int)sizeof(vmap) - 64; si++)
+                        {
+                            unsigned long sr = 0;
+                            const char* sm = which_module(vt[si], &sr);
+                            char smc[48]; lstrcpynA(smc, sm ? sm : "?", 48);
+                            vo += snprintf(vmap + vo, sizeof(vmap) - vo, " [%d]%s+0x%lX", si, smc, sr);
+                        }
+                        logf("%s", vmap);
+                    }
+                    {
+                        unsigned long r8 = 0, r19 = 0;
+                        const char* m8 = which_module(pPres, &r8);
                         char m8copy[64]; lstrcpynA(m8copy, m8 ? m8 : "?", 64);
-                        const char* m22 = which_module(p22, &r22);
-                        char m22copy[64]; lstrcpynA(m22copy, m22 ? m22 : "?", 64);
-                        logf("交换链虚表=%p Present(8)=%p(%s+0x%lX) Present1(22)=%p(%s+0x%lX)",
-                             (void*)vt, p8, m8copy, r8, p22, m22copy, r22);
+                        const char* m19 = which_module(pPres1, &r19);
+                        char m19copy[64]; lstrcpynA(m19copy, m19 ? m19 : "?", 64);
+                        logf("交换链 Present 目标：Present(槽7)=%p(%s+0x%lX) Present1(槽19)=%p(%s+0x%lX)",
+                             pPres, m8copy, r8, pPres1, m19copy, r19);
                     }
                     static bool scHooked = false;
-                    if (!scHooked && p8 && p22)
+                    if (!scHooked && pPres && pPres1)
                     {
                         scHooked = true;
-                        MH_STATUS s8 = MH_CreateHook(p8, (LPVOID)&DwmScThunk8, &g_scTramp8);
-                        MH_STATUS e8 = s8 == MH_OK ? MH_EnableHook(p8) : s8;
-                        MH_STATUS s22 = MH_CreateHook(p22, (LPVOID)&DwmScThunk22, &g_scTramp22);
-                        MH_STATUS e22 = s22 == MH_OK ? MH_EnableHook(p22) : s22;
+                        MH_STATUS s8 = MH_CreateHook(pPres, (LPVOID)&DwmScThunk8, &g_scTramp8);
+                        MH_STATUS e8 = s8 == MH_OK ? MH_EnableHook(pPres) : s8;
+                        MH_STATUS s22 = MH_CreateHook(pPres1, (LPVOID)&DwmScThunk22, &g_scTramp22);
+                        MH_STATUS e22 = s22 == MH_OK ? MH_EnableHook(pPres1) : s22;
                         logf("交换链 Present 挂钩：Present st=%d/%d tramp=%p；Present1 st=%d/%d tramp=%p",
                              (int)s8, (int)e8, g_scTramp8, (int)s22, (int)e22, g_scTramp22);
                     }
