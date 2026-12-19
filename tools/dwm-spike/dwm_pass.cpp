@@ -123,6 +123,8 @@ void* g_corePresentTrampA = nullptr;   // 内层真 Present 实现（dxgi+0x2CA0
 void* g_corePresentTrampB = nullptr;   // 内层 Present1 实现（dxgi+0x51D80）跳板
 void DwmCorePresentThunkA(void);
 void DwmCorePresentThunkB(void);
+void* g_corePresentTrampC = nullptr;   // CLegacySwapChain::Present 里真正调用的提交函数（obj=[rsi+0xe0] vt+0x68）跳板
+void DwmCorePresentThunkC(void);
 extern "C" void DwmDxgiPresentTick(void* swapchain);
 static void try_hook_dxgi_present(void* comboThis);
 extern "C" void DwmInnerPresentPreTick(void);
@@ -4422,6 +4424,17 @@ extern "C" void DwmCorePresentTickB(void* self)
     core_present_entry("内层Present1");
 }
 
+extern "C" void DwmCorePresentTickC(void* self)
+{
+    static volatile LONG c = 0;
+    const LONG n = InterlockedIncrement(&c);
+    glass_trace_push(126);
+    if (n <= 8 || (n % 200) == 0)
+        logf("Present 提交调用(VT+0x68) 入口 #%ld tid=%lu this=%p inPayload=%ld", (long)n,
+             (unsigned long)GetCurrentThreadId(), self, (long)InterlockedCompareExchange(&g_inPayload, 0, 0));
+    core_present_entry("Present提交调用");
+}
+
 extern "C" void DwmDxgiPresentTick(void* swapchain)
 {
     static volatile LONG hits = 0;
@@ -4619,6 +4632,7 @@ extern "C" void DwmInnerPresentPostTick(void)
 
 /// 定位并挂钩交换链的 Present 实现：[self+0x108] 指向的 DXGI 交换链对象，虚表槽 0x80（dxgi 的 Present 包装，
 /// 内部转调 dxgi 的 Present 实现）。只在第一次 CLegacySwapChain::Present 入口尝试一次。
+static volatile LONG g_presentSubmitTried = 0;
 static void try_hook_dxgi_present(void* comboThis)
 {
     static volatile LONG state = 0;
@@ -4676,47 +4690,8 @@ static void try_hook_dxgi_present(void* comboThis)
                 ok = (es == MH_OK);
             }
             else logf("DXGI 真 Present 创建钩子失败 st=%d", (int)hs);
-            // 外层 Present/Present1 只是转发层（mov rcx,[rcx+0x40]; ... jmp 内部虚表槽）：
-            // 外层 Present（vt+0x40）实测每帧 0 命中 —— d2d1 里那条呈现路径可能直接拿内部对象调用。
-            // 所以继续追内部对象（sc+0x40）的虚表：+0x40=真 Present 实现，+0x90=Present1 实现，都挂上。
-            {
-                void* p40 = nullptr; void* p40vt = nullptr;
-                void* corePres = nullptr; void* corePres1 = nullptr;
-                if (safe_read_ptr((const char*)sc + 0x40, &p40) && p40 &&
-                    safe_read_ptr(p40, &p40vt) && p40vt &&
-                    safe_read_ptr((const char*)p40vt + 0x40, &corePres) && corePres &&
-                    safe_read_ptr((const char*)p40vt + 0x90, &corePres1) && corePres1)
-                {
-                    // corePres 通常是 this 调整 thunk：48 83 E9 78 E9 rel32（sub rcx,0x78; jmp rel32），跟到真正入口。
-                    void* corePresReal = corePres;
-                    const unsigned char* cb = (const unsigned char*)corePres;
-                    __try
-                    {
-                        if (cb[0] == 0x48 && cb[1] == 0x83 && cb[2] == 0xE9 && cb[3] == 0x78 && cb[4] == 0xE9)
-                        {
-                            int rel = 0;
-                            memcpy(&rel, cb + 5, 4);
-                            corePresReal = (void*)(cb + 9 + rel);
-                        }
-                    }
-                    __except (EXCEPTION_EXECUTE_HANDLER) {}
-                    unsigned long rA = 0, rB = 0, rT = 0;
-                    const char* mA = which_module(corePresReal, &rA);
-                    const char* mB = which_module(corePres1, &rB);
-                    const char* mT = which_module(corePres, &rT);
-                    logf("DXGI 内层呈现对象 p40=%p vt=%p 槽0x40=%p(%s+0x%lX) 槽0x90=%p(%s+0x%lX)",
-                         p40, p40vt, corePresReal, mA ? mA : "?", rA, corePres1, mB ? mB : "?", rB);
-                    MH_STATUS hA = MH_CreateHook(corePresReal, (LPVOID)&DwmCorePresentThunkA, &g_corePresentTrampA);
-                    if (hA == MH_OK)
-                        logf("  内层真 Present 挂钩 %s+0x%lX 启用=%d", mA ? mA : "?", rA, (int)MH_EnableHook(corePresReal));
-                    else logf("  内层真 Present 创建钩子失败 st=%d", (int)hA);
-                    MH_STATUS hB2 = MH_CreateHook(corePres1, (LPVOID)&DwmCorePresentThunkB, &g_corePresentTrampB);
-                    if (hB2 == MH_OK)
-                        logf("  内层 Present1 挂钩 %s+0x%lX 启用=%d", mB ? mB : "?", rB, (int)MH_EnableHook(corePres1));
-                    else logf("  内层 Present1 创建钩子失败 st=%d", (int)hB2);
-                }
-                else logf("DXGI 内层呈现对象定位失败");
-            }
+            // 上轮实测：内部对象的 0x2CA0 / 0x52E70 挂上后每帧 0 命中（它们不是这条呈现路径的入口）。
+            // 真正的每帧提交入口改为在 id=59（CLegacySwapChain::PrePresent）里从对象链上定位（见 DwmDiscTick）。
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
@@ -4937,6 +4912,44 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id < 9 && (n <= 3 || n == 9 || n == 100 || n == 1000))
         logf("钩子 id=%d 命中 #%ld self=%p tid=%lu", id, (long)n, self, (unsigned long)GetCurrentThreadId());
+    // 定位 CLegacySwapChain::Present 真正发起提交的调用：
+    // 反汇编 dwmcore+0x1ACE90（CLegacySwapChain::Present）：r13=this（=self+0x18），
+    //   rsi=[r13+0x28]=[self+0x40]；随后 rcx=[rsi+0xe0]，调用 [rcx]->vt+0x68（guard dispatch 0x2FE010）。
+    // 这个 vt+0x68 才是每帧交给 D3D/DXGI 做翻转的入口 —— 在这里挂钩并画玻璃。
+    if (id == 59 && !g_presentSubmitTried)
+    {
+        g_presentSubmitTried = 1;
+        __try
+        {
+            void* p40 = nullptr;
+            if (safe_read_ptr((const char*)self + 0x40, &p40) && p40)
+            {
+                void* wrapObj = nullptr;
+                if (safe_read_ptr((const char*)p40 + 0xe0, &wrapObj) && wrapObj)
+                {
+                    void* wvt = nullptr; void* fn = nullptr;
+                    if (safe_read_ptr(wrapObj, &wvt) && wvt && safe_read_ptr((const char*)wvt + 0x68, &fn) && fn)
+                    {
+                        unsigned long r = 0;
+                        const char* mm = which_module(fn, &r);
+                        logf("Present 提交调用定位：self=%p p40=%p wrapObj=%p vt=%p vt+0x68=%p (%s+0x%lX)",
+                             self, p40, wrapObj, wvt, fn, mm ? mm : "?", r);
+                        if (mm && (strstr(mm, "dwmcore") || strstr(mm, "dxgi") || strstr(mm, "d2d1")))
+                        {
+                            MH_STATUS hp = MH_CreateHook(fn, (LPVOID)&DwmCorePresentThunkC, &g_corePresentTrampC);
+                            if (hp == MH_OK)
+                                logf("  Present 提交调用挂钩 %s+0x%lX 创建=0 启用=%d", mm, r, (int)MH_EnableHook(fn));
+                            else logf("  Present 提交调用创建钩子失败 st=%d", (int)hp);
+                        }
+                    }
+                    else logf("Present 提交调用定位：wrapObj 无效 %p", wrapObj);
+                }
+                else logf("Present 提交调用定位：p40+0xe0 读取失败 p40=%p", p40);
+            }
+            else logf("Present 提交调用定位：self+0x40 读取失败 self=%p", self);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) { logf("Present 提交调用定位异常"); }
+    }
     if (n <= 2 && (id == 5 || id == 6))
     {
         char tag[48];
