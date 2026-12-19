@@ -84,6 +84,7 @@ EXTERN g_ctxOrig33:QWORD
 EXTERN g_ctxOrig34:QWORD
 EXTERN g_ctxOrig46:QWORD
 EXTERN g_ctxOrig47:QWORD
+EXTERN g_ctxSkip:DWORD
 EXTERN g_ctxOrig57:QWORD
 EXTERN g_slotArg0:QWORD
 EXTERN g_slotArg1:QWORD
@@ -242,8 +243,37 @@ DwmCtxThunk46 PROC
 DwmCtxThunk46 ENDP
 
 DwmCtxThunk47 PROC
-    DwmCtxSaveAndCall5 47
+    push    rax
+    push    rcx
+    push    rdx
+    push    r8
+    push    r9
+    push    r10
+    push    r11
+    sub     rsp, 40h
+    mov     qword ptr [g_slotArg0], rdx
+    mov     qword ptr [g_slotArg1], r8
+    mov     qword ptr [g_slotArg2], r9
+    mov     rax, qword ptr [rsp+0A0h]
+    mov     qword ptr [g_slotArg3], rax
+    mov     rax, qword ptr [rsp+0B0h]
+    mov     qword ptr [g_slotArg4], rax
+    mov     edx, 47
+    call    DwmCtxTick
+    mov     dword ptr [g_ctxSkip], eax
+    add     rsp, 40h
+    pop     r11
+    pop     r10
+    pop     r9
+    pop     r8
+    pop     rdx
+    pop     rcx
+    pop     rax
+    cmp     dword ptr [g_ctxSkip], 0
+    jne     DwmCtxThunk47Done
     jmp     qword ptr [g_ctxOrig47]
+DwmCtxThunk47Done:
+    ret
 DwmCtxThunk47 ENDP
 
 DwmCtxThunk57 PROC

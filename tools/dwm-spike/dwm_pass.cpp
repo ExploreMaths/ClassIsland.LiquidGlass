@@ -73,7 +73,7 @@ static uintptr_t g_refDevRva = 0;
 static ID3D11DeviceContext* g_ctx = nullptr;
 
 /// 跳板在进入绘制类方法时备份的原始 rdx/r8：OMSetRenderTargets 系列的视图数量与视图数组指针。
-extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; ULONG_PTR g_slotArg2 = 0; ULONG_PTR g_slotArg3 = 0; ULONG_PTR g_slotArg4 = 0; }
+extern "C" { ULONG_PTR g_slotArg0 = 0; ULONG_PTR g_slotArg1 = 0; ULONG_PTR g_slotArg2 = 0; ULONG_PTR g_slotArg3 = 0; ULONG_PTR g_slotArg4 = 0; DWORD g_ctxSkip = 0; }
 static ID3D11Device* g_dev = nullptr;
 // 载荷在本进程内就能直接以 ID3D11Device 的接口方法调用找到的对象，
 // 因此不需要按槽位跨进程调用：候选设备逐个取立即上下文，谁的渲染目标可用就用谁。
@@ -520,10 +520,10 @@ static bool prepare(ID3D11RenderTargetView* bound);
 static void glass_switch_target(ID3D11RenderTargetView* rtv);
 static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc);
 
-extern "C" void DwmCtxTick(void* self, int slot)
+extern "C" int DwmCtxTick(void* self, int slot)
 {
-    if (!self || slot < 0 || slot >= 64) return;
-    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!self || slot < 0 || slot >= 64) return 0;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return 0;
 
     const LONG n = InterlockedIncrement(&g_ctxHits[slot]);
     if (n == 1)
@@ -551,19 +551,53 @@ extern "C" void DwmCtxTick(void* self, int slot)
         // 参数位置：47 CopyResource(self,dst,src)；46 CopySubresourceRegion(self,dst,dstSub,dstX,dstY,dstZ,src,...) 第 7 个参数是 src；57 ResolveSubresource(self,dst,dstSub,src,...)。
         void* dst = (void*)g_slotArg0;
         void* src = slot == 46 ? (void*)g_slotArg4 : (slot == 47 ? (void*)g_slotArg1 : (void*)g_slotArg2);
-        if ((uintptr_t)dst < 0x10000 || (uintptr_t)src < 0x10000) return;
+        if ((uintptr_t)dst < 0x10000 || (uintptr_t)src < 0x10000) return 0;
+        if (slot == 47 && g_ctx && g_rtTex && g_pipe.out && g_pipe.lastUsed > 0 &&
+            src == (void*)g_rtTex && dst != (void*)g_rtTex)
+        {
+            // 换壁纸后 DWM 的合成流程变为：渲染到自持目标 -> CopyResource 到另一张 1920x1080 纹理上屏。
+            // 这次 CopyResource 时自持目标已被内部 Present 重绘回干净桌面，直接拷过去玻璃就丢了；
+            // 这里把源换成刚合成好的整帧 g_pipe.out（干净桌面+玻璃条带），并跳过原调用。
+            __try
+            {
+                ID3D11Texture2D* dt = nullptr;
+                D3D11_TEXTURE2D_DESC dd = {};
+                D3D11_TEXTURE2D_DESC rd = {};
+                const bool dok = SUCCEEDED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) && dt;
+                if (dok) dt->GetDesc(&dd);
+                if (dt) dt->Release();
+                ((ID3D11Texture2D*)g_rtTex)->GetDesc(&rd);
+                if (dok && dd.Width == rd.Width && dd.Height == rd.Height && dd.Format == rd.Format &&
+                    g_ctxOrig47)
+                {
+                    typedef void (*CopyResFn)(void*, void*, void*);
+                    CopyResFn orig = (CopyResFn)g_ctxOrig47;
+                    orig(self, dst, (void*)g_pipe.out);
+                    g_ctxSkip = 1;
+                    static volatile LONG redirectLogs = 0;
+                    const LONG rl = InterlockedIncrement(&redirectLogs);
+                    if (rl <= 6 || (rl % 200) == 0)
+                        logf("资源复制改道为合成帧 dst=%p（源 自持目标 -> g_pipe.out）#%ld", dst, (long)rl);
+                    return 1;
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER)
+            {
+                logf("资源复制改道异常，回退原复制");
+            }
+        }
         const bool dk = is_known_tex(dst), sk = is_known_tex(src);
-        if (!dk && !sk) return;
+        if (!dk && !sk) return 0;
         static struct { void* a; void* b; int slot; } seen[96] = {};
         static volatile LONG seenN = 0;
         const LONG sn = InterlockedCompareExchange(&seenN, 0, 0);
-        for (LONG i = 0; i < sn && i < 96; i++) if (seen[i].slot == slot && seen[i].a == dst && seen[i].b == src) return;
-        if (sn >= 96) { static volatile LONG over = 0; if (InterlockedIncrement(&over) <= 3) logf("资源复制记录已满，忽略后续 slot=%d", slot); return; }
+        for (LONG i = 0; i < sn && i < 96; i++) if (seen[i].slot == slot && seen[i].a == dst && seen[i].b == src) return 0;
+        if (sn >= 96) { static volatile LONG over = 0; if (InterlockedIncrement(&over) <= 3) logf("资源复制记录已满，忽略后续 slot=%d", slot); return 0; }
         const LONG idx = InterlockedIncrement(&seenN) - 1;
-        if (idx >= 96) return;
+        if (idx >= 96) return 0;
         seen[idx].slot = slot; seen[idx].a = dst; seen[idx].b = src;
         static volatile LONG copyLogs = 0;
-        if (InterlockedIncrement(&copyLogs) > 48) return;
+        if (InterlockedIncrement(&copyLogs) > 48) return 0;
         ID3D11Texture2D* dt = nullptr; ID3D11Texture2D* st = nullptr;
         const bool dok = SUCCEEDED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) && dt;
         const bool sok = SUCCEEDED(((IUnknown*)src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&st)) && st;
@@ -575,11 +609,11 @@ extern "C" void DwmCtxTick(void* self, int slot)
              src, sok ? "" : "非纹理 ", sok ? sd.Width : 0u, sok ? sd.Height : 0u, sok ? (unsigned)sd.Format : 0u, sk ? 1 : 0);
         if (dt) dt->Release();
         if (st) st->Release();
-        return;
+        return 0;
     }
     // 绑定渲染目标的那一刻参数里就有视图数组，直接取用，比事后再问上下文更可靠。
-    if (slot != 33 && slot != 34) return;
-    if (!viewArray || numViews < 1) return;
+    if (slot != 33 && slot != 34) return 0;
+    if (!viewArray || numViews < 1) return 0;
     if (g_ctx && self != (void*)g_ctx)
     {
         // 延迟上下文等非立即上下文：仅探测其绑定的目标，记录去重后的候选纹理。
@@ -612,11 +646,11 @@ extern "C" void DwmCtxTick(void* self, int slot)
         if (oc <= 8)
             logf("其他上下文 %p（当前 %p，槽位 %d，视图数 %llu，类型 %d）", self, g_ctx, slot,
                  (unsigned long long)numViews, (int)ctxType);
-        return;
+        return 0;
     }
 
     ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)viewArray;
-    if (!rtv) return;
+    if (!rtv) return 0;
 
     if (g_rtTex)
     {
@@ -624,7 +658,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
         // 已经不再显示的旧纹理，表现为玻璃突然消失。
         g_switchSrc = "绑定槽位";
         glass_switch_target(rtv);
-        return;
+        return 0;
     }
 
     rtv->AddRef();
@@ -633,6 +667,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
         logf("用绑定参数准备渲染目标失败");
         if (g_dev) { g_dev->Release(); g_dev = nullptr; }
     }
+    return 0;
 }
 
 /// 把设备上下文虚表里的若干槽位改指向捕获跳板：虚表是只读页，先临时放开写权限。
