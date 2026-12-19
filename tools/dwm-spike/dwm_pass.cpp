@@ -2362,6 +2362,9 @@ static bool glass_publish_to_target(ID3D11Texture2D* dst)
     if (si < 0) si = glass_slot_alloc(dst, dd);
     if (si < 0) return false;
     GlassTargetSlot& s = g_slots[si];
+    // 几何必须成套匹配：目标纹理、源输出纹理、槽位自己的 clean/out 都要装得下条带，
+    // 否则 CopySubresourceRegion 越界会触发设备错误甚至拖垮 DWM，这里直接放弃投送。
+    if (dd.Width != s.W || dd.Height != s.H) return false;
     D3D11_TEXTURE2D_DESC sd = {};
     sd.Width = s.W; sd.Height = s.H;
     sd.MipLevels = 1; sd.ArraySize = 1;
@@ -2378,6 +2381,8 @@ static bool glass_publish_to_target(ID3D11Texture2D* dst)
         const LONG w = g_pipe.lastW[i], h = g_pipe.lastH[i];
         if (x < 0 || y < 0 || w <= 0 || h <= 0) continue;
         if (x + w > (LONG)dd.Width || y + h > (LONG)dd.Height) continue;
+        // 源侧（g_pipe.out，按当前管线尺寸 g_pipe.W/H 分配）也必须覆盖这个矩形。
+        if (x + w > (LONG)g_pipe.W || y + h > (LONG)g_pipe.H) continue;
         D3D11_BOX b = {};
         b.left = (UINT)x; b.top = (UINT)y; b.front = 0;
         b.right = (UINT)(x + w); b.bottom = (UINT)(y + h); b.back = 1;
@@ -2612,6 +2617,22 @@ static int screen_metric(int index)
 static UINT screen_metrics_width() { return (UINT)screen_metric(0); }  // SM_CXSCREEN
 static UINT screen_metrics_height() { return (UINT)screen_metric(1); } // SM_CYSCREEN
 
+/// 是否是自己管线/槽位持有的纹理（降采样、模糊、投影、亮度、前景、各槽位的 clean/out 等）。
+/// 这些纹理被绑成渲染目标只是我们自己作画的中间步骤，绝不能当作桌面呈现目标去跟随：
+/// 曾出现 5x5 亮度纹理被误当目标、管线按 5x5 重建，随后 DWM 以 0x087A0001 崩溃。
+static bool glass_is_own_texture(ID3D11Texture2D* tex)
+{
+    if (!tex) return false;
+    if (tex == g_pipe.source.tex || tex == g_pipe.down.tex || tex == g_pipe.mid.tex ||
+        tex == g_pipe.bg.tex || tex == g_pipe.zero.tex || tex == g_pipe.lumTex.tex ||
+        tex == g_pipe.shA.tex || tex == g_pipe.shB.tex || tex == g_pipe.inA.tex || tex == g_pipe.inB.tex ||
+        tex == g_pipe.clean || tex == g_pipe.out || tex == g_pipe.ovTex || tex == g_pipe.lumStage)
+        return true;
+    for (int i = 0; i < GLASS_SLOT_N; i++)
+        if (g_slots[i].tex == tex || g_slots[i].clean == tex || g_slots[i].out == tex) return true;
+    return false;
+}
+
 /// DWM 绑定了与当前不同的桌面渲染目标：只接受与当前屏幕同尺寸、非多采样的 8 位目标。
 /// 其余候选多为合成中间表面，忽略之，避免把玻璃画到不可见的临时纹理上。
 static void glass_switch_target(ID3D11RenderTargetView* rtv)
@@ -2627,7 +2648,7 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
         return;
     }
     res->Release();
-    if (tex == g_rtTex)
+    if (tex == g_rtTex || glass_is_own_texture(tex))
     {
         tex->Release();
         return;
@@ -2652,8 +2673,12 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
         if (r <= 12)
             logf("渲染目标候选忽略 %ux%u fmt=%u 采样=%u（屏幕 %ux%u）", desc.Width, desc.Height,
                  (unsigned)desc.Format, desc.SampleDesc.Count, screenW, screenH);
-        // 诊断：被拒的候选里，如果某一张被反复绑定（每帧都绑），它就是合成器真正在用的目标，
-        // 只是尺寸不是「和屏幕完全一致」；只被绑一两次的是换壁纸瞬间的临时表面。
+        // 仅为诊断而统计：被拒的候选里若同一张被逐帧反复绑定，记录下来便于排查，
+        // 但绝不据此「改为跟随」——此前按常驻候选跟随会把 5x5 之类的小中间表面当成桌面目标，
+        // 管线按其尺寸重建后 DWM 直接崩溃（0x087A0001）。桌面目标只认与屏幕同宽、
+        // 等高或高出不超过 32 行的那一档（见上）。
+        // 也只统计与屏幕同宽的候选：尺寸明显偏小的必是合成中间表面（含我们自己的纹理），不占表项。
+        if (desc.Width == screenW)
         {
             struct rej_stat { ID3D11Texture2D* tex; LONG n; };
             static rej_stat rej[8] = {};
@@ -2667,19 +2692,9 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
             {
                 if (rej[slot].tex != tex) { rej[slot].tex = tex; rej[slot].n = 0; }
                 const LONG rn = InterlockedIncrement(&rej[slot].n);
-                // 换壁纸瞬间 DWM 会临时绑一块比屏幕高 8 行的中间表面，它只出现一两次；
-                // 若同一张表面被逐帧反复绑定，说明它就是换壁纸之后合成器真正在用的目标，
-                // 此时必须跟过去，否则玻璃会继续画进已经不上屏的旧纹理。
-                if (rn == 8 && fmtOk && desc.SampleDesc.Count == 1)
-                {
-                    ID3D11Device* candDev = nullptr;
-                    tex->GetDevice(&candDev);
-                    const bool sameDev = candDev && candDev == g_dev;
-                    if (candDev) candDev->Release();
-                    logf("候选持续绑定 %p %ux%u fmt=%u（已绑定 %ld 次，屏幕 %ux%u）→ 按常驻合成目标跟随", tex,
+                if (rn == 120)
+                    logf("候选持续绑定 %p %ux%u fmt=%u（已绑定 %ld 次，屏幕 %ux%u，仅记录不跟随）", tex,
                          desc.Width, desc.Height, (unsigned)desc.Format, (long)rn, screenW, screenH);
-                    if (sameDev) glass_register_target(tex, desc);
-                }
             }
         }
         tex->Release();
@@ -2770,6 +2785,25 @@ static void glass_apply_pending_target(void)
     desc = g_pendingDesc;
     g_pendingTarget = nullptr;
     if (!tex) return;
+    // 兜底：只允许与屏幕同宽、且高度等于屏幕或仅多出若干对齐行（<=32）的 8 位单采样目标。
+    // 任何其它尺寸（例如 5x5 的亮度/中间表面）一旦被当成桌面目标，管线会按错误尺寸重建并
+    // 往更小的纹理上做越界拷贝，最终导致 DWM 崩溃；这里直接丢弃这次切换登记。
+    {
+        const UINT sw = screen_metrics_width();
+        const UINT sh = screen_metrics_height();
+        const bool fmtOk = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
+        const bool geoOk = sw > 0 && sh > 0 && desc.Width == sw &&
+                           desc.Height >= sh && desc.Height <= sh + 32 && desc.SampleDesc.Count == 1;
+        if (!geoOk || !fmtOk)
+        {
+            static volatile LONG badLogs = 0;
+            if (InterlockedIncrement(&badLogs) <= 8)
+                logf("丢弃不合规的目标切换登记 %ux%u fmt=%u 采样=%u（屏幕 %ux%u）", desc.Width, desc.Height,
+                     (unsigned)desc.Format, desc.SampleDesc.Count, sw, sh);
+            tex->Release();
+            return;
+        }
+    }
     ID3D11Texture2D* old = g_rtTex;
     // 1) 当前目标的玻璃状态存回它自己的槽位。
     if (g_slotCur >= 0 && g_slotCur < GLASS_SLOT_N && g_slots[g_slotCur].tex == old)
@@ -4466,7 +4500,8 @@ static UINT glass_restore_bands_to_rt()
         b.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
         b.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
         b.back = 1;
-        if (b.right > b.left && b.bottom > b.top && b.right <= W && b.bottom <= H)
+        if (b.right > b.left && b.bottom > b.top && b.right <= W && b.bottom <= H &&
+            b.right <= g_pipe.W && b.bottom <= g_pipe.H && g_pipe.out)
         {
             g_ctx->CopySubresourceRegion(g_rtTex, 0, b.left, b.top, 0, g_pipe.out, 0, &b);
             n++;
