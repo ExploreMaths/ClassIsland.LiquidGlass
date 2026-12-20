@@ -5731,16 +5731,6 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
             }
         }
     }
-    // 诊断：在 ProcessComposition 入口把测试色带写入自持目标，验证该目标是否在后续合成中被上屏。
-    if (1 && id == 6 && n > 2 && g_ctx && g_rtTex && g_band &&
-        GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0))
-    {
-        D3D11_BOX mb = {};
-        mb.left = 0; mb.top = 0; mb.front = 0; mb.right = 640; mb.bottom = 96; mb.back = 1;
-        // id=5（ProcessComposition 入口）与 id=6（COverlayContext::Present 入口，就在呈递前）各写一条，
-        // 用屏幕截图区分「画早了被 DWM 覆盖」还是「这块目标根本没上屏」。
-        g_ctx->CopySubresourceRegion(g_rtTex, 0, 640, id == 5 ? 300 : 480, 0, g_band, 0, &mb);
-    }
     if (id == 2 && n <= 3)
     {
         // CLegacySwapChain::Present 实际调用的是 [[this+0x28]+0xe0] 的第 +0x68 个虚方法，
