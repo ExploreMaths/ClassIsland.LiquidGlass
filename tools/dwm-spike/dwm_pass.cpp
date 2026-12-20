@@ -4719,6 +4719,52 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     }
 }
 
+/// 把自持渲染目标同步到本帧即将上屏的那张交换链后备缓冲。
+/// 以本次真正调用 Present 的交换链后备缓冲为准，把自持目标同步到即将上屏的那张纹理并立即应用。
+/// 全屏翻转窗等场景下 DWM 会在两条交换链之间来回呈递（桌面链与翻转窗链各自的后备缓冲），
+/// 上下文上残留的绑定、以及延后应用的「绑定槽位」登记都可能慢一拍，导致自持目标停在另一条链的
+/// 缓冲上（玻璃画到了本帧不上屏的纹理）。这里在 Present 入口直接取该交换链的 GetBuffer(0)，
+/// 目标不同就切换并立刻应用，保证这一帧画进的正是马上要上屏的缓冲。
+/// 返回 true 表示自持目标已与本次呈现的后备缓冲一致（含已成功切换并应用）。
+static bool glass_sync_presented_buffer(IDXGISwapChain* sc)
+{
+    if (!sc || !g_dev || !g_ctx || !g_rtTex) return false;
+    ID3D11Texture2D* bb = nullptr;
+    if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return false;
+    bool ok = false;
+    if (bb == g_rtTex)
+    {
+        // 自持目标已经是本帧要呈现的缓冲：丢弃之前排队的过期切换登记，避免随后被应用到别的纹理上。
+        InterlockedExchange(&g_hasPendingTarget, 0);
+        ID3D11Texture2D* stale = g_pendingTarget;
+        g_pendingTarget = nullptr;
+        if (stale) stale->Release();
+        ok = true;
+    }
+    else
+    {
+        ID3D11RenderTargetView* rtv = nullptr;
+        if (SUCCEEDED(g_dev->CreateRenderTargetView(bb, nullptr, &rtv)) && rtv)
+        {
+            g_switchSrc = "呈现缓冲";
+            ok = glass_switch_target(rtv);   // 成功时已把 bb 登记为待切换目标（覆盖旧登记）
+            rtv->Release();
+        }
+        if (ok)
+        {
+            static volatile LONG syncLogs = 0;
+            const LONG sl = InterlockedIncrement(&syncLogs);
+            if (sl <= 16 || (sl % 200) == 0)
+                logf("按呈现缓冲同步自持目标 #%ld：%p（旧 %p，%s）", (long)sl, (void*)bb, (void*)g_rtTex, sc == (IDXGISwapChain*)g_dxgiSwapchain ? "当前" : "切换中");
+        }
+    }
+    bb->Release();
+    if (!ok) return false;
+    InterlockedExchange(&g_lastRealBindTick, (LONG)GetTickCount());
+    glass_apply_pending_target();
+    return true;
+}
+
 /// 诊断：D2D 冲刷（真正的画面绘制）之后、翻转移交之前——dxgi 交换链 Present 实现的入口。
 /// 前几轮实测：PostRender 里画的玻璃会被 CVisual::RenderContent/D2D 冲刷覆盖；6 入口（冲刷前）画的也会被
 /// 同一次冲刷覆盖；只有这里写入的玻璃才在「最终画面」里，随后该调用把后备缓冲翻转上屏。
@@ -4746,8 +4792,15 @@ extern "C" void DwmDxgiPresentTick(void* swapchain)
     InterlockedExchange(&g_inPayload, 1);
     __try
     {
-        glass_follow_bound_target();
-        glass_apply_pending_target();
+        // 以本次 Present 的交换链后备缓冲为准同步自持目标：全屏翻转窗期间 DWM 会在两条交换链之间
+        // 交替呈递，只靠延后应用的绑定登记会慢一拍（玻璃画进另一条链的缓冲、采样点看不到玻璃）。
+        // 同步成功时切换已立即应用，不再用上下文绑定兜底，避免残留绑定把目标拽走。
+        const bool synced = glass_sync_presented_buffer((IDXGISwapChain*)swapchain);
+        if (!synced)
+        {
+            glass_follow_bound_target();
+            glass_apply_pending_target();
+        }
         const int before = glass_probe_state();
         g_lastDrawMs = 0; // 绕过 8ms 节流，确保这一帧一定画
         const bool drawn = glass_pipe_frame();
