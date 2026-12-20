@@ -2416,6 +2416,15 @@ public sealed class LiquidGlassSurface : Control
     private long _ovWriteCount;    // 诊断：掩膜写文件次数
     private long _ovLastWriteAt;   // 诊断：上次写文件的 TickCount64
     private long _ovLayoutCalls;   // 诊断：LayoutUpdated 回调次数
+    private static Type? s_mcType;         // 诊断：Avalonia.Media.MediaContext 类型
+    private static object? s_mcInst;       // 诊断：MediaContext.Instance
+    private static System.Reflection.FieldInfo? s_fPendingBatches;
+    private static System.Reflection.FieldInfo? s_fRequestedCommits;
+    private static System.Reflection.FieldInfo? s_fAnimWaiting;
+    private static System.Reflection.FieldInfo? s_fIsRendering;
+    private static System.Reflection.FieldInfo? s_fInvokeCb;
+    private static bool s_mcInitTried;
+    private long _ovDiagTick0;             // 诊断：最近一次布局回调的基准时刻（ms 偏移）
     private bool _ovInPush;        // 防重入：推送掩膜期间再次收到布局回调直接忽略
     private Avalonia.Layout.Layoutable? _ovLayoutOwner; // 已订阅 LayoutUpdated 的窗口
     private EventHandler? _ovLayoutHandler;            // LayoutUpdated 委托（退订时要用同一实例）
@@ -2522,7 +2531,7 @@ public sealed class LiquidGlassSurface : Control
         var call = ++_ovSceneCalls;
         if (call <= 600)
         {
-            Diagnostics.Log($"[DWM] 场景失效回调 第{call}次 线程=UI");
+            Diagnostics.Log($"[DWM] 场景失效回调 第{call}次 线程=UI 距布局={Environment.TickCount64 - _ovDiagTick0}ms {DiagMediaState()}");
         }
 
         try
@@ -2537,6 +2546,101 @@ public sealed class LiquidGlassSurface : Control
             {
                 Diagnostics.Log("[DWM] 场景失效回调异常 " + ex.GetType().Name + " " + ex.Message);
             }
+        }
+    }
+
+    /// <summary>诊断：读取 Avalonia 媒体上下文（提交节流状态）与本窗口合成器当前批的状态，拼成一行文本。</summary>
+    private string DiagMediaState()
+    {
+        try
+        {
+            if (!s_mcInitTried)
+            {
+                s_mcInitTried = true;
+                s_mcType = Type.GetType("Avalonia.Media.MediaContext, Avalonia.Base");
+                if (s_mcType != null)
+                {
+                    var inst = s_mcType.GetProperty("Instance", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                    s_mcInst = inst?.GetValue(null);
+                    const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+                    s_fPendingBatches = s_mcType.GetField("_pendingCompositionBatches", F);
+                    s_fRequestedCommits = s_mcType.GetField("_requestedCommits", F);
+                    s_fAnimWaiting = s_mcType.GetField("_animationsAreWaitingForComposition", F);
+                    s_fIsRendering = s_mcType.GetField("_isRendering", F);
+                    s_fInvokeCb = s_mcType.GetField("_invokeOnRenderCallbacks", F);
+                }
+            }
+
+            if (s_mcInst == null)
+            {
+                return "媒体上下文不可用";
+            }
+
+            var pend = (System.Collections.ICollection?)s_fPendingBatches?.GetValue(s_mcInst);
+            var req = (System.Collections.ICollection?)s_fRequestedCommits?.GetValue(s_mcInst);
+            var anim = s_fAnimWaiting?.GetValue(s_mcInst);
+            var rend = s_fIsRendering?.GetValue(s_mcInst);
+            var cb = (System.Collections.ICollection?)s_fInvokeCb?.GetValue(s_mcInst);
+            var sb = new StringBuilder();
+            sb.Append("待批=").Append(pend?.Count ?? -1)
+              .Append(" 待提=").Append(req?.Count ?? -1)
+              .Append(" 动画等=").Append(anim)
+              .Append(" 渲染中=").Append(rend)
+              .Append(" 布局回调=").Append(cb?.Count ?? 0);
+
+            if (_ovRenderer != null)
+            {
+                const BindingFlags F = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+                var compProp = _ovRenderer.GetType().GetProperty("Compositor", F);
+                var comp = compProp?.GetValue(_ovRenderer);
+                if (comp != null)
+                {
+                    var pb = comp.GetType().GetField("_pendingBatch", F)?.GetValue(comp);
+                    var nc = comp.GetType().GetField("_nextCommit", F)?.GetValue(comp);
+                    sb.Append(" 批=");
+                    sb.Append(TaskState(pb));
+                    sb.Append(" 下一批=");
+                    sb.Append(TaskState(nc));
+                }
+            }
+
+            return sb.ToString();
+        }
+        catch (Exception ex)
+        {
+            return "诊断异常 " + ex.GetType().Name;
+        }
+    }
+
+    private static string TaskState(object? batch)
+    {
+        if (batch == null)
+        {
+            return "无";
+        }
+
+        try
+        {
+            var sb = new StringBuilder();
+            foreach (var name in new[] { "Processed", "Rendered" })
+            {
+                var p = batch.GetType().GetProperty(name, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                var t = p?.GetValue(batch);
+                if (t is Task task)
+                {
+                    sb.Append(name).Append('=').Append(task.IsCompleted ? "完" : "等").Append(' ');
+                }
+                else if (t is bool b)
+                {
+                    sb.Append(name).Append('=').Append(b ? "完" : "等").Append(' ');
+                }
+            }
+
+            return "[" + sb.ToString().Trim() + "]";
+        }
+        catch
+        {
+            return "[?]";
         }
     }
 
@@ -2617,10 +2721,30 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        _ovDiagTick0 = Environment.TickCount64;
+        if (call <= 600)
+        {
+            Diagnostics.Log($"[DWM] 诊断 布局进入 {DiagMediaState()}");
+        }
+
         try
         {
             _ovInPush = true;
             PushDwmOverlay(_windowPixelScale > 0.05f ? _windowPixelScale : 1.0, force: true, fromLayout: true);
+            if (call <= 600)
+            {
+                Diagnostics.Log($"[DWM] 诊断 写出之后 {DiagMediaState()}");
+                Dispatcher.UIThread.Post(() =>
+                {
+                    try
+                    {
+                        Diagnostics.Log($"[DWM] 诊断 提交步之后 距布局={Environment.TickCount64 - _ovDiagTick0}ms {DiagMediaState()}");
+                    }
+                    catch
+                    {
+                    }
+                }, DispatcherPriority.Send);
+            }
         }
         catch (Exception ex)
         {
