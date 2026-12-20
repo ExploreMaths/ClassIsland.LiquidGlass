@@ -51,6 +51,8 @@ internal static unsafe class Program
         int waitMs;
         var samples = new List<(int X, int Y)>();
         int flickGx = 0, flickRx = 0, flickY0 = 0, flickY1 = 0;
+        string? flickFrameDir = null;
+        int flickFx0 = 0, flickFy0 = 0, flickFx1 = 0, flickFy1 = 0;
         if (flickMode)
         {
             outPath = args[1];
@@ -59,6 +61,15 @@ internal static unsafe class Program
             flickRx = int.Parse(args[4]);
             flickY0 = int.Parse(args[5]);
             flickY1 = int.Parse(args[6]);
+            // 可选：flick 同时把每一帧的裁切区域落盘成 BMP（fNNNN.bmp + timeline.csv），用来合成录屏视频。
+            if (args.Length >= 8) flickFrameDir = args[7];
+            if (args.Length >= 12)
+            {
+                flickFx0 = int.Parse(args[8]);
+                flickFy0 = int.Parse(args[9]);
+                flickFx1 = int.Parse(args[10]);
+                flickFy1 = int.Parse(args[11]);
+            }
         }
         else if (traceMode)
         {
@@ -157,7 +168,8 @@ internal static unsafe class Program
                 }
                 if (flickMode)
                 {
-                    return RunFlick(device, context, dup, outPath, waitMs, flickGx, flickRx, flickY0, flickY1);
+                    return RunFlick(device, context, dup, outPath, waitMs, flickGx, flickRx, flickY0, flickY1,
+                        flickFrameDir, flickFx0, flickFy0, flickFx1, flickFy1);
                 }
 
                 var sw = Stopwatch.StartNew();
@@ -325,7 +337,8 @@ internal static unsafe class Program
     // 竖条（y0..y1）CopySubresourceRegion 到一张 2×(y1-y0) 的 staging 纹理里，逐行求两列的平均色差。
     // 玻璃在时两列有固定色差（红底约 4.7、蓝底约 9.7）；玻璃没画上屏或被覆盖时两列同色，diff≈0。
     private static unsafe int RunFlick(ID3D11Device device, ID3D11DeviceContext context, IDXGIOutputDuplication dup,
-        string csvPath, int durationMs, int gx, int rx, int y0, int y1)
+        string csvPath, int durationMs, int gx, int rx, int y0, int y1,
+        string? frameDir, int fx0, int fy0, int fx1, int fy1)
     {
         var h = y1 - y0;
         if (gx < 0 || rx < 0 || h <= 0)
@@ -338,6 +351,18 @@ internal static unsafe class Program
         var frames = 0;
         using var writer = new StreamWriter(csvPath, false, new UTF8Encoding(false));
         writer.WriteLine("t_ms,diff,meanR,meanG,meanB");
+        ID3D11Texture2D? cropStaging = null;
+        byte[]? cropBuf = null;
+        var cropW = 0;
+        var cropH = 0;
+        StreamWriter? timeline = null;
+        if (frameDir != null)
+        {
+            Directory.CreateDirectory(frameDir);
+            timeline = new StreamWriter(Path.Combine(frameDir, "timeline.csv"), false, new UTF8Encoding(false));
+            timeline.WriteLine("idx,t_ms,diff,meanR,meanG,meanB");
+        }
+
         while (sw.ElapsedMilliseconds < durationMs)
         {
             var res = dup.AcquireNextFrame(100, out _, out var resource);
@@ -384,9 +409,45 @@ internal static unsafe class Program
 
                 context.Unmap(staging, 0);
                 var diff = cnt > 0 ? sum / (cnt * 3.0) : 0;
+                var tMs = sw.Elapsed.TotalMilliseconds;
                 writer.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
                     "{0:F1},{1:F2},{2:F1},{3:F1},{4:F1}",
-                    sw.Elapsed.TotalMilliseconds, diff, cnt > 0 ? sr / cnt : 0, cnt > 0 ? sg / cnt : 0, cnt > 0 ? sb / cnt : 0));
+                    tMs, diff, cnt > 0 ? sr / cnt : 0, cnt > 0 ? sg / cnt : 0, cnt > 0 ? sb / cnt : 0));
+                if (frameDir != null)
+                {
+                    if (cropStaging == null)
+                    {
+                        cropW = fx1 > fx0 ? Math.Min(fx1, (int)desc.Width) - fx0 : (int)desc.Width;
+                        cropH = fy1 > fy0 ? Math.Min(fy1, (int)desc.Height) - fy0 : (int)desc.Height;
+                        cropStaging = device.CreateTexture2D(new Texture2DDescription
+                        {
+                            Width = (uint)cropW,
+                            Height = (uint)cropH,
+                            MipLevels = 1,
+                            ArraySize = 1,
+                            Format = desc.Format,
+                            SampleDescription = new SampleDescription(1, 0),
+                            Usage = ResourceUsage.Staging,
+                            BindFlags = BindFlags.None,
+                            CPUAccessFlags = CpuAccessFlags.Read,
+                            MiscFlags = ResourceOptionFlags.None
+                        });
+                        cropBuf = new byte[cropW * 4 * cropH];
+                    }
+
+                    context.CopySubresourceRegion(cropStaging, 0, 0, 0, 0, tex, 0,
+                        new Vortice.Mathematics.Box(fx0, fy0, 0, fx0 + cropW, fy0 + cropH, 1));
+                    var cm = context.Map(cropStaging, 0, MapMode.Read);
+                    for (var yy = 0; yy < cropH; yy++)
+                        Marshal.Copy((IntPtr)((byte*)cm.DataPointer + yy * cm.RowPitch), cropBuf!, yy * cropW * 4, cropW * 4);
+                    context.Unmap(cropStaging, 0);
+                    WriteBmp(Path.Combine(frameDir, $"f{frames:D4}.bmp"), cropBuf!, cropW, cropH, cropW * 4);
+                    timeline!.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                        "{0},{1:F1},{2:F2},{3:F1},{4:F1},{5:F1}",
+                        frames, tMs, diff, cnt > 0 ? sr / cnt : 0, cnt > 0 ? sg / cnt : 0, cnt > 0 ? sb / cnt : 0));
+                    timeline.Flush();
+                }
+
                 frames++;
             }
             finally
@@ -396,6 +457,9 @@ internal static unsafe class Program
         }
 
         staging?.Dispose();
+        cropStaging?.Dispose();
+        timeline?.Flush();
+        timeline?.Dispose();
         writer.Flush();
         Console.WriteLine($"DDCAP flick ok frames={frames} file={csvPath} durationMs={durationMs}");
         return frames > 0 ? 0 : 4;

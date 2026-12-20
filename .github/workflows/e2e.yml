@@ -1808,7 +1808,13 @@ jobs:
             if (-not $flkOk) { throw '稳态录屏翻转背景窗未就绪（已重试 3 次）' }
             Start-Sleep -Milliseconds 500
             $flkCsv = 'out/dwm-flick-trace.csv'
-            & out/ddcap/ddcap.exe flick $flkCsv 20000 $gx $rx $sy0 $sy1
+            # 同时把每一帧 DD 画面按岛屿区域裁切落盘（out/flick-frames/fNNNN.bmp + timeline.csv），
+            # 上传成产物后可合成录屏视频给人工看；判定仍以 CSV 为准。
+            $flickFrames = 'out/flick-frames'
+            if (Test-Path -LiteralPath $flickFrames) { Remove-Item -LiteralPath $flickFrames -Recurse -Force -ErrorAction SilentlyContinue }
+            $fx0 = [Math]::Max(0, $bx - 80); $fx1 = [Math]::Min(1920, $bx + $bw + 80)
+            $fy0 = 0; $fy1 = 200
+            & out/ddcap/ddcap.exe flick $flkCsv 20000 $gx $rx $sy0 $sy1 $flickFrames $fx0 $fy0 $fx1 $fy1
             $flkCode = $LASTEXITCODE
             if (-not $flkProc.HasExited) { Stop-Process -Id $flkProc.Id -Force -ErrorAction SilentlyContinue }
             if ($flkCode -ne 0 -or -not (Test-Path -LiteralPath $flkCsv)) { throw ("稳态录屏逐帧抓取失败：退出码 {0}" -f $flkCode) }
