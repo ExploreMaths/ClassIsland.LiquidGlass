@@ -891,7 +891,9 @@ internal sealed class BackdropWindow : IDisposable
                 // 逐帧复核：玻璃自身、宿主或本进程任一窗口一旦丢了排除，立刻当场补上并丢弃本帧，
                 // 不等 EnsureCaptureExclusion 的周期扫描（丢失到补上之间抓到的那一帧就是「玻璃截到自己」）。
                 // GetWindowDisplayAffinity 只是一次 API 调用，逐帧做代价可忽略。
-                if (!_hold)
+                // 调试档（LG_DCOMP_NO_EXCLUDE=1）本就不应排除自身，逐帧复核也必须跳过，
+                // 否则截屏验证模式会在首帧后立刻把排除重新加上，玻璃永远不进截图。
+                if (!_hold && Environment.GetEnvironmentVariable("LG_DCOMP_NO_EXCLUDE") != "1")
                 {
                     var lost = false;
                     if (_hwnd != IntPtr.Zero && !IsExcluded(_hwnd))
