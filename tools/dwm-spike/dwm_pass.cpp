@@ -2210,6 +2210,9 @@ struct GlassPipe
     bool probeValid = false;
     UINT probeX = 0, probeY = 0;
     unsigned char probePx[4] = {};
+    // 状态被作废（回贴校验失败等）后置位：目标条带里可能还留着我们上次画的旧玻璃。
+    // 下一次绘制重新采样前先核对探测点，仍含旧玻璃就先还原成背景，避免把旧玻璃烘进 clean 备份。
+    bool rebasePending = false;
 };
 
 static GlassPipe g_pipe;
@@ -2262,6 +2265,7 @@ struct GlassTargetSlot
     bool probeValid = false;
     UINT probeX = 0, probeY = 0;
     unsigned char probePx[4] = {};
+    bool rebasePending = false;       // 见 GlassPipe::rebasePending，随槽位一起存取
     LONG stamp = 0;                   // 最近一次使用序号（LRU 淘汰用）
 };
 
@@ -2282,6 +2286,7 @@ static void glass_slot_reset(GlassTargetSlot& s)
     s.probeValid = false;
     s.probeX = s.probeY = 0;
     memset(s.probePx, 0, sizeof(s.probePx));
+    s.rebasePending = false;
     for (int i = 0; i < 8; i++) { s.lastX[i] = s.lastY[i] = s.lastW[i] = s.lastH[i] = 0; }
     s.stamp = 0;
 }
@@ -2332,6 +2337,7 @@ static void glass_slot_stash_active()
     s.probeValid = g_pipe.probeValid; g_pipe.probeValid = false;
     s.probeX = g_pipe.probeX; s.probeY = g_pipe.probeY;
     memcpy(s.probePx, g_pipe.probePx, sizeof(s.probePx));
+    s.rebasePending = g_pipe.rebasePending; g_pipe.rebasePending = false;
     s.stamp = ++g_slotClock;
 }
 
@@ -2355,6 +2361,7 @@ static void glass_slot_take_active(int idx)
     s.probeX = s.probeY = 0;
     memcpy(g_pipe.probePx, s.probePx, sizeof(s.probePx));
     memset(s.probePx, 0, sizeof(s.probePx));
+    g_pipe.rebasePending = s.rebasePending; s.rebasePending = false;
 }
 
 /// 把当前这一帧的玻璃（g_pipe.out）与画前背景（g_pipe.clean）一起投送到另一张渲染目标 dst
@@ -2364,6 +2371,7 @@ static void glass_slot_take_active(int idx)
 static bool glass_publish_to_target(ID3D11Texture2D* dst)
 {
     if (!dst || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return false;
+    if (!g_pipe.probeValid) return false;   // 当前状态已作废（如刚回贴校验失败），不把过期玻璃投给别的缓冲
     if (dst == g_rtTex) return true;   // 当前目标就是玻璃的产地，状态本来就一致
     D3D11_TEXTURE2D_DESC dd = {};
     dst->GetDesc(&dd);
@@ -2412,6 +2420,7 @@ static bool glass_publish_to_target(ID3D11Texture2D* dst)
     s.probeValid = g_pipe.probeValid;
     s.probeX = g_pipe.probeX; s.probeY = g_pipe.probeY;
     memcpy(s.probePx, g_pipe.probePx, sizeof(s.probePx));
+    s.rebasePending = false;   // 条带区域刚被整块覆盖成 out，不再残留未知旧玻璃
     s.stamp = ++g_slotClock;
     g_ctx->Flush();
     return true;
@@ -2604,7 +2613,7 @@ static bool glass_pipe_ensure()
     g_pipe.W = W;
     g_pipe.H = H;
     g_pipe.ready = true;
-    logf("玻璃管线：就绪 %ux%u", W, H);
+    logf("玻璃管线：就绪 %ux%u（目标 %p 槽=%d）", W, H, g_rtTex, g_slotCur);
     return true;
 }
 
@@ -2827,6 +2836,7 @@ static void glass_apply_pending_target(void)
         g_pipe.cleanValid = false;
         g_pipe.lastUsed = 0;
         g_pipe.probeValid = false;
+        g_pipe.rebasePending = false;
     }
     g_slotCur = -1;
     // 2) 新目标：以前画过的槽位原样取回（它里面残留的玻璃就认得出来、能正确还原）；
@@ -2982,6 +2992,50 @@ static bool glass_pipe_frame()
     }
 
     const LONG cw = maxX - minX, ch = maxY - minY;
+
+    // 失效重基：上一轮状态被作废（回贴校验失败）时，目标条带里可能还留着上次画的旧玻璃。
+    // 此时若直接快照当背景，旧玻璃会被烘进 clean 备份，之后每帧都在旧玻璃上再叠一层，
+    // 表现为采样源漂成玻璃色、探测像素与登记值对不上、反复作废且颜色越叠越偏。
+    // 探测点仍是登记的旧玻璃像素：先用旧背景备份（内容可能略旧，但一定是背景而非玻璃）把条带还原；
+    // 探测点已变成别的像素：说明合成器已重写该处，直接重采样即可。
+    if (g_pipe.rebasePending)
+    {
+        g_pipe.rebasePending = false;
+        unsigned char nowPx[4] = {};
+        const bool have = read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx);
+        const bool oldGlass = have && g_pipe.lastUsed > 0 && g_pipe.lastUsed <= 8 &&
+                              nowPx[0] == g_pipe.probePx[0] && nowPx[1] == g_pipe.probePx[1] &&
+                              nowPx[2] == g_pipe.probePx[2] && nowPx[3] == g_pipe.probePx[3];
+        static volatile LONG rebaseLogs = 0;
+        const LONG rl = InterlockedIncrement(&rebaseLogs);
+        if (oldGlass && g_pipe.clean)
+        {
+            for (UINT i = 0; i < g_pipe.lastUsed; i++)
+            {
+                D3D11_BOX cb = {};
+                cb.left = (UINT)g_pipe.lastX[i];
+                cb.top = (UINT)g_pipe.lastY[i];
+                cb.front = 0;
+                cb.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+                cb.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+                cb.back = 1;
+                if (cb.right > cb.left && cb.bottom > cb.top && cb.right <= W && cb.bottom <= H)
+                {
+                    g_ctx->CopySubresourceRegion(g_rtTex, 0, cb.left, cb.top, 0, g_pipe.clean, 0, &cb);
+                }
+            }
+            g_ctx->Flush();
+            if (rl <= 12)
+                logf("重基：目标仍含旧玻璃（目标 %p 槽=%d 探测点 %02X%02X%02X），先用旧背景备份还原 %u 条带再重采样",
+                     g_rtTex, g_slotCur, nowPx[0], nowPx[1], nowPx[2], (unsigned)g_pipe.lastUsed);
+        }
+        else if (rl <= 12)
+        {
+            logf("重基：目标已由合成器重写（目标 %p 槽=%d 探测点 %02X%02X%02X -> %02X%02X%02X），直接重采样",
+                 g_rtTex, g_slotCur, g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2],
+                 nowPx[0], nowPx[1], nowPx[2]);
+        }
+    }
 
     // 还原上一帧画过玻璃的矩形：这些位置现在装的是我们自己的玻璃，不能当背景采样。
     // 必须用「上一帧」的几何（g_pipe.last*）还原，再覆盖成这一帧的几何；
@@ -4520,11 +4574,13 @@ static UINT glass_restore_bands_to_rt()
             static volatile LONG drops = 0;
             const LONG d = InterlockedIncrement(&drops);
             if (d <= 12)
-                logf("回贴作废：目标背景已变（探测点 %02X%02X%02X，玻璃 %02X%02X%02X），不贴旧玻璃",
-                     nowPx[0], nowPx[1], nowPx[2], g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2]);
+                logf("回贴作废：目标背景已变（目标 %p 槽=%d 探测点 %02X%02X%02X，玻璃 %02X%02X%02X），不贴旧玻璃",
+                     g_rtTex, g_slotCur, nowPx[0], nowPx[1], nowPx[2], g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2]);
             g_pipe.probeValid = false;
             g_pipe.cleanValid = false;
-            g_pipe.lastUsed = 0;
+            // 保留 lastUsed/last* 几何与探测点：目标条带里可能还是旧玻璃，下一次绘制前要靠它们
+            // 先还原成背景再重采样（见 glass_pipe_frame 的「重基」段），否则旧玻璃会被烘进 clean 备份。
+            g_pipe.rebasePending = true;
             return 0;
         }
     }
@@ -5110,8 +5166,8 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
                 const LONG on = InterlockedIncrement(&ovrHits[oi]);
                 if (on <= 3)
                 {
-                    logf("重绘定位：画完后首次发现探测像素已变的钩子 id=%d self=%p（%02X%02X%02X -> %02X%02X%02X，该 id 第 %ld 次）",
-                         id, self, g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2],
+                    logf("重绘定位：画完后首次发现探测像素已变的钩子 id=%d self=%p（自持 %p 槽=%d，%02X%02X%02X -> %02X%02X%02X，该 id 第 %ld 次）",
+                         id, self, g_rtTex, g_slotCur, g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2],
                          nowPx[0], nowPx[1], nowPx[2], (long)on);
                     glass_trace_dump("重绘定位");
                 }
@@ -5119,6 +5175,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
                 // 目标已被合成器重写：clean 备份同时过期，必须一并作废，
                 // 否则后续帧会拿旧背景去还原新画面，采样到过期颜色造成玻璃串色。
                 g_pipe.cleanValid = false;
+                g_pipe.rebasePending = false;   // 目标已被重写成新内容，不残留我们的旧玻璃，直接重采样
             }
         }
     }
