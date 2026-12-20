@@ -3649,7 +3649,8 @@ static bool glass_pipe_frame()
                                 g_pipe.ovPY = syOn;
                                 static LONG ovStatLogs = 0;
                                 const LONG sl = InterlockedIncrement(&ovStatLogs);
-                                if (sl <= 4 || sl % 300 == 0)
+                                // 诊断期：每次换版都记一行（带时间戳），用来核对宿主写入时刻与 DWM 组合时刻的先后。
+                                if (sl <= 800)
                                 {
                                     logf("前景图层数据：%dx%d 版本=%u 最大alpha=%u 非零=%u 高alpha=%u 峰值掩膜点=%d,%d 屏幕点=%d,%d 屏内峰值=%u@%d,%d",
                                          ow, oh, ver, maxA, nz, hi, mx, my, mx + oox, my + ooy, maxAOn, sxOn, syOn);

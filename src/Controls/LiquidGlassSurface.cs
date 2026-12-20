@@ -2411,6 +2411,10 @@ public sealed class LiquidGlassSurface : Control
     private object? _ovRenderer;   // 窗口渲染器实例（CompositingRenderer）
     private EventInfo? _ovSceneEvent;
     private Delegate? _ovSceneHandler;
+    private long _ovSceneCalls;    // 诊断：SceneInvalidated 回调次数
+    private long _ovForceCalls;    // 诊断：force 推送次数
+    private long _ovWriteCount;    // 诊断：掩膜写文件次数
+    private long _ovLastWriteAt;   // 诊断：上次写文件的 TickCount64
 
     /// <summary>退订窗口渲染器的场景提交事件并清空相关引用（幂等）。</summary>
     private void UnsubscribeOverlaySceneInvalidated()
@@ -2466,9 +2470,11 @@ public sealed class LiquidGlassSurface : Control
             _ovRenderer = renderer;
             _ovSceneEvent = ev;
             _ovSceneHandler = handler;
+            Diagnostics.Log($"[DWM] 前景事件订阅成功：rend={renderer.GetType().Name} 事件={ev.Name}");
         }
-        catch
+        catch (Exception ex)
         {
+            Diagnostics.Log("[DWM] 前景事件订阅失败：" + ex.GetType().Name + " " + ex.Message);
             _ovRenderer = null;
             _ovSceneEvent = null;
             _ovSceneHandler = null;
@@ -2508,13 +2514,24 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        var call = ++_ovSceneCalls;
+        if (call <= 600)
+        {
+            Diagnostics.Log($"[DWM] 场景失效回调 第{call}次 线程=UI");
+        }
+
         try
         {
+            _ovForceCalls++;
             PushDwmOverlay(_windowPixelScale > 0.05f ? _windowPixelScale : 1.0, force: true);
         }
-        catch
+        catch (Exception ex)
         {
             // 场景失效回调里绝不外抛，避免把宿主或调度器拖崩
+            if (call <= 10)
+            {
+                Diagnostics.Log("[DWM] 场景失效回调异常 " + ex.GetType().Name + " " + ex.Message);
+            }
         }
     }
 
@@ -2553,6 +2570,7 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _ovAt = now;
+        var swPush = System.Diagnostics.Stopwatch.StartNew();
         try
         {
             var top = TopLevel.GetTopLevel(this);
@@ -2678,6 +2696,14 @@ public sealed class LiquidGlassSurface : Control
             _ovStream.Flush();
             _ovVersion++;
             WriteOverlayHeader(_ovStream, _ovVersion, w, h, wrc.Left, wrc.Top);
+
+            var writeNo = ++_ovWriteCount;
+            if (writeNo <= 600)
+            {
+                Diagnostics.Log($"[DWM] 掩膜写出 第{writeNo}次 版本={_ovVersion} 触发={(force ? "场景提交" : "空闲巡检")} 耗时={swPush.ElapsedMilliseconds}ms 距上次={now - _ovLastWriteAt}ms");
+            }
+
+            _ovLastWriteAt = now;
 
             // 掩膜换了新内容后补驱动一帧窗口重绘：DWM 只在窗口有新提交时才组合新帧，
             // 如果刚才那帧已经用旧掩膜画过（文字半清半糊），让合成器立刻再出一帧带上新掩膜，不必等到下一次内容变化。
