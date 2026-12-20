@@ -2415,6 +2415,10 @@ public sealed class LiquidGlassSurface : Control
     private long _ovForceCalls;    // 诊断：force 推送次数
     private long _ovWriteCount;    // 诊断：掩膜写文件次数
     private long _ovLastWriteAt;   // 诊断：上次写文件的 TickCount64
+    private long _ovLayoutCalls;   // 诊断：LayoutUpdated 回调次数
+    private bool _ovInPush;        // 防重入：推送掩膜期间再次收到布局回调直接忽略
+    private Avalonia.Layout.Layoutable? _ovLayoutOwner; // 已订阅 LayoutUpdated 的窗口
+    private EventHandler? _ovLayoutHandler;            // LayoutUpdated 委托（退订时要用同一实例）
 
     /// <summary>退订窗口渲染器的场景提交事件并清空相关引用（幂等）。</summary>
     private void UnsubscribeOverlaySceneInvalidated()
@@ -2484,6 +2488,7 @@ public sealed class LiquidGlassSurface : Control
     private void DisposeDwmOverlay()
     {
         UnsubscribeOverlaySceneInvalidated();
+        UnsubscribeOverlayLayoutUpdated();
         _ovTop = null;
         _ovPrev = null;
         _ovPrevW = _ovPrevH = 0;
@@ -2503,7 +2508,7 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private void OnOverlaySceneInvalidated(object? sender, SceneInvalidatedEventArgs e)
     {
-        if (_dwmWriter == null || _dwmFallback)
+        if (_dwmWriter == null || _dwmFallback || _ovInPush)
         {
             return;
         }
@@ -2535,6 +2540,101 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
+    /// <summary>
+    /// 订阅窗口的 LayoutUpdated（与 SceneInvalidated 同理，ref 程序集屏蔽了 add/remove 访问器，用反射订阅；
+    /// 运行时 Layoutable.LayoutUpdated 是公开事件）。失败时静默，退回巡检 + 场景提交两条路径。
+    /// </summary>
+    private void SubscribeOverlayLayoutUpdated(Avalonia.Layout.Layoutable layoutable)
+    {
+        UnsubscribeOverlayLayoutUpdated();
+        try
+        {
+            var ev = typeof(Avalonia.Layout.Layoutable).GetEvent(
+                "LayoutUpdated",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (ev?.EventHandlerType == null)
+            {
+                return;
+            }
+
+            var handler = new EventHandler(OnOverlayLayoutUpdated);
+            ev.AddEventHandler(layoutable, handler);
+            _ovLayoutOwner = layoutable;
+            _ovLayoutHandler = handler;
+            Diagnostics.Log("[DWM] 布局更新订阅成功");
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[DWM] 布局更新订阅失败：" + ex.GetType().Name + " " + ex.Message);
+            _ovLayoutOwner = null;
+            _ovLayoutHandler = null;
+        }
+    }
+
+    /// <summary>退订 LayoutUpdated（幂等）。</summary>
+    private void UnsubscribeOverlayLayoutUpdated()
+    {
+        if (_ovLayoutOwner != null && _ovLayoutHandler != null)
+        {
+            try
+            {
+                var ev = typeof(Avalonia.Layout.Layoutable).GetEvent(
+                    "LayoutUpdated",
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                ev?.RemoveEventHandler(_ovLayoutOwner, _ovLayoutHandler);
+            }
+            catch
+            {
+                // 窗口可能已释放，退订失败不影响清理
+            }
+        }
+
+        _ovLayoutOwner = null;
+        _ovLayoutHandler = null;
+    }
+
+    /// <summary>
+    /// 窗口布局 pass 完成（LayoutUpdated）：此刻新文字/图标已经排完版，但这一帧的合成提交还没发给 DWM。
+    /// 在 MediaContext 的同一轮 RenderCore 里，布局 pass 先于 CommitCompositors 执行，因此在这里写掩膜，
+    /// DWM 收到新画面时掩膜文件里已经是新版本，首帧就能对齐，不会出现「新字形+旧孔位」的半清半糊帧。
+    /// 无条件推送（不节流）：内容没变时由 PushDwmOverlay 里的逐字节比较直接跳过，不重写文件。
+    /// </summary>
+    private void OnOverlayLayoutUpdated(object? sender, EventArgs e)
+    {
+        if (_dwmWriter == null || _dwmFallback || _ovInPush)
+        {
+            return;
+        }
+
+        var call = ++_ovLayoutCalls;
+        if (call <= 600)
+        {
+            Diagnostics.Log($"[DWM] 布局更新回调 第{call}次 线程={(Dispatcher.UIThread.CheckAccess() ? "UI" : "非UI")}");
+        }
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            return;
+        }
+
+        try
+        {
+            _ovInPush = true;
+            PushDwmOverlay(_windowPixelScale > 0.05f ? _windowPixelScale : 1.0, force: true, fromLayout: true);
+        }
+        catch (Exception ex)
+        {
+            if (call <= 10)
+            {
+                Diagnostics.Log("[DWM] 布局更新回调异常 " + ex.GetType().Name + " " + ex.Message);
+            }
+        }
+        finally
+        {
+            _ovInPush = false;
+        }
+    }
+
     /// <summary>写前景图层文件头（magic、版本号、位图尺寸=窗口物理像素、窗口屏幕原点）并落盘。</summary>
     private static void WriteOverlayHeader(System.IO.FileStream stream, uint version, int w, int h, int left, int top)
     {
@@ -2553,18 +2653,19 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>
     /// 把宿主窗口的可见内容（文字、图标等，透明背景）离屏渲染成预乘 BGRA 位图并写入固定文件，
     /// 供合成器载荷在画完玻璃之后按条带裁剪叠回，保证文字清晰且层级在玻璃之上（与 DComp 路径一致）。
-    /// 空闲巡检按约 70ms 节流；场景提交（<see cref="OnOverlaySceneInvalidated"/>）触发的强制推送按约 12ms 节流。
+    /// 空闲巡检按约 70ms 节流；场景提交（<see cref="OnOverlaySceneInvalidated"/>）触发的强制推送按约 12ms 节流；
+    /// 布局更新（<see cref="OnOverlayLayoutUpdated"/>，合成提交之前）触发的推送不节流，由内容比较兜底。
     /// 仅载荷在线（<c>!_dwmFallback</c>）时调用。
     /// </summary>
-    private void PushDwmOverlay(double scale, bool force = false)
+    private void PushDwmOverlay(double scale, bool force = false, bool fromLayout = false)
     {
         var now = Environment.TickCount64;
-        if (!force && now - _ovAt < 70)
+        if (!force && !fromLayout && now - _ovAt < 70)
         {
             return;
         }
 
-        if (force && now - _ovAt < 12)
+        if (force && !fromLayout && now - _ovAt < 12)
         {
             return;
         }
@@ -2584,6 +2685,11 @@ public sealed class LiquidGlassSurface : Control
             {
                 UnsubscribeOverlaySceneInvalidated();
                 _ovTop = top;
+                if (top is Avalonia.Layout.Layoutable layoutable)
+                {
+                    SubscribeOverlayLayoutUpdated(layoutable);
+                }
+
                 if (top is IRenderRoot renderRoot)
                 {
                     SubscribeOverlaySceneInvalidated(renderRoot);
@@ -2700,14 +2806,16 @@ public sealed class LiquidGlassSurface : Control
             var writeNo = ++_ovWriteCount;
             if (writeNo <= 600)
             {
-                Diagnostics.Log($"[DWM] 掩膜写出 第{writeNo}次 版本={_ovVersion} 触发={(force ? "场景提交" : "空闲巡检")} 耗时={swPush.ElapsedMilliseconds}ms 距上次={now - _ovLastWriteAt}ms");
+                Diagnostics.Log($"[DWM] 掩膜写出 第{writeNo}次 版本={_ovVersion} 触发={(fromLayout ? "布局更新" : (force ? "场景提交" : "空闲巡检"))} 耗时={swPush.ElapsedMilliseconds}ms 距上次={now - _ovLastWriteAt}ms");
             }
 
             _ovLastWriteAt = now;
 
             // 掩膜换了新内容后补驱动一帧窗口重绘：DWM 只在窗口有新提交时才组合新帧，
             // 如果刚才那帧已经用旧掩膜画过（文字半清半糊），让合成器立刻再出一帧带上新掩膜，不必等到下一次内容变化。
-            if (_dwmWriter != null && !_dwmFallback)
+            // 布局更新触发的推送之后马上就是同一轮的合成提交，不需要也不应该再补一帧重绘；
+            // 其它路径（巡检/场景失效）补驱动一帧重绘，让合成器立刻再出一帧带上新掩膜。
+            if (!fromLayout && _dwmWriter != null && !_dwmFallback)
             {
                 _window.InvalidateVisual();
             }
