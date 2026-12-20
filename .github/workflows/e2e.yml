@@ -1856,6 +1856,29 @@ jobs:
             Write-Host ("稳态逐帧录屏（DD）：帧 {0}，时长 {1:F0}ms，玻璃列与裸壁纸差值 min={2:F2} max={3:F2}；缺失帧 {4}，在/不在切换 {5} 次" -f $flkRows.Count, $flkSpan, $minD, $maxD, $absent, $flkTrans)
             if ($absent -gt 0 -or $flkTrans -gt 0) { throw ("DWM 玻璃在稳态逐帧录屏中闪烁：缺失 {0} 帧 / 切换 {1} 次（差值 min={2:F2} max={3:F2}）" -f $absent, $flkTrans, $minD, $maxD) }
             Write-Host 'PASS: 稳态逐帧录屏（DD）玻璃全程在，无闪烁'
+            # ---- 反色取证抓帧：再用翻转背景窗（1200ms 一次换色）制造明暗档位交替，
+            # 期间反复用 DD 抓整屏，事后离线核对各档位下普通文字与预警徽标「低温」的颜色。
+            # 稳态录屏的 flick 帧只在背景切换瞬间落盘（文字尚未换档，恒为白字），无法用来核对反色。
+            $tierDir = 'out/tier-shots'
+            if (Test-Path -LiteralPath $tierDir) { Remove-Item -LiteralPath $tierDir -Recurse -Force -ErrorAction SilentlyContinue }
+            New-Item -ItemType Directory -Path $tierDir | Out-Null
+            $tierReady = 'C:\Windows\Temp\lg-tier-ready.txt'
+            Remove-Item -LiteralPath $tierReady -Force -ErrorAction SilentlyContinue
+            $env:LG_FLIP_READY = $tierReady
+            $tierProc = Start-Process pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '1200') -PassThru
+            $tierDeadline = (Get-Date).AddSeconds(15)
+            while ((Get-Date) -lt $tierDeadline -and -not (Test-Path -LiteralPath $tierReady) -and -not $tierProc.HasExited) { Start-Sleep -Milliseconds 200 }
+            if (Test-Path -LiteralPath $tierReady) {
+              Start-Sleep -Milliseconds 500
+              for ($ti = 0; $ti -lt 18; $ti++) {
+                & out/ddcap/ddcap.exe ("{0}/t{1:d2}.bmp" -f $tierDir, $ti) 2500 | Out-Null
+                Start-Sleep -Milliseconds 60
+              }
+              Write-Host ("反色取证抓帧完成：{0} 张" -f @(Get-ChildItem -LiteralPath $tierDir -Filter '*.bmp').Count)
+            } else {
+              Write-Host ('反色取证：翻转背景窗未就绪，跳过（已退出={0}）' -f $tierProc.HasExited)
+            }
+            if ($tierProc -and -not $tierProc.HasExited) { Stop-Process -Id $tierProc.Id -Force -ErrorAction SilentlyContinue }
           }
 
           # ---- 同帧：整屏背景窗在红/蓝间整块翻转，逐 DD 帧比对「壁纸点」与「玻璃点」是否同一帧切换 ----
