@@ -1605,28 +1605,43 @@ jobs:
             }
           }
           if ($text -notmatch '\[DWM\] 载荷亮度回传') { throw '宿主没有收到载荷回传的亮度' }
-          # 有效亮度低于 0.42 时切白字档；位于迟滞区间（0.42~0.60）则维持接管时的黑字档。
-          # 档位未发生变化时宿主不会再写 [FG]（默认已是黑字档），因此只校验「有记录且档位错」才算失败。
+          # 宿主切档带迟滞：亮度 <0.42 才切白字档（1.00），>0.60 才切黑字档（0.00），落在 0.42~0.60 区间保持原档。
+          # 不能拿载荷第一次回传的 raw 直接套公式推期望档位：宿主用的是叠加表面后的三点中位数，
+          # 采样会围绕阈值上下小幅波动（实测 raw=0.418 → 宿主记录 亮度=0.451 档位=1.00），
+          # 按 raw 推出来的档位会在 0.42 边界随机误报。这里改为读宿主自己记录的 [FG] 亮度来判定：
+          # 低于 0.42 必须是白字档、高于 0.60 必须是黑字档，迟滞区间内两档都合法。
           # 接管瞬间宿主会先写一条初始 [FG]（黑字档），载荷亮度回传后的切换记录稍晚落盘：
           # 这里按「最后一条 [FG]」判定，并最多等 8 秒让切换记录写入。
-          $effLum = $lumVal * 0.98 + 0.02
-          $expectTier = if ($effLum -le 0.42) { '1.00' } else { '0.00' }
           $fgWait = (Get-Date).AddSeconds(8)
           $lastTier = $null
+          $lastFgLum = $null
           while ($true) {
             $tailAfterTakeover = $text.Substring($text.LastIndexOf('[DWM] 宿主侧接管'))
-            $fgm = [regex]::Matches($tailAfterTakeover, '\[FG\] 亮度=[\d.]+ 档位=([\d.]+)')
-            $lastTier = if ($fgm.Count -gt 0) { $fgm[$fgm.Count - 1].Groups[1].Value } else { $null }
-            if ($lastTier -eq $expectTier) { break }
+            $fgm = [regex]::Matches($tailAfterTakeover, '\[FG\] 亮度=([\d.]+) 档位=([\d.]+)')
+            if ($fgm.Count -gt 0) {
+              $lastFgLum = [double]::Parse($fgm[$fgm.Count - 1].Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture)
+              $lastTier = $fgm[$fgm.Count - 1].Groups[2].Value
+            }
+            $done = $false
+            if ($lastTier -ne $null) {
+              if ($lastFgLum -lt 0.42 -and $lastTier -eq '1.00') { $done = $true }
+              elseif ($lastFgLum -gt 0.60 -and $lastTier -eq '0.00') { $done = $true }
+              elseif ($lastFgLum -ge 0.42 -and $lastFgLum -le 0.60) { $done = $true }
+            }
+            if ($done) { break }
             if ((Get-Date) -ge $fgWait) { break }
             Start-Sleep -Milliseconds 500
             $text = Read-SharedText $diagPath
           }
-          if ($lastTier -ne $null -and $lastTier -ne $expectTier) {
-            throw ("宿主收到载荷亮度后档位不符合预期：有效亮度 {0:F3} 应为 {1}，实际 {2}" -f $effLum, $expectTier, $lastTier)
+          if ($lastTier -ne $null -and $lastFgLum -lt 0.42 -and $lastTier -ne '1.00') {
+            throw ("宿主收到载荷亮度后档位不符合预期：宿主记录亮度 {0:F3} 应切白字档 1.00，实际 {1}" -f $lastFgLum, $lastTier)
+          }
+          if ($lastTier -ne $null -and $lastFgLum -gt 0.60 -and $lastTier -ne '0.00') {
+            throw ("宿主收到载荷亮度后档位不符合预期：宿主记录亮度 {0:F3} 应切黑字档 0.00，实际 {1}" -f $lastFgLum, $lastTier)
           }
           if ($lastTier -eq $null) {
-            Write-Host ("提示：接管后未出现 [FG] 记录（档位未变，按 {0} 继续）" -f $expectTier)
+            Write-Host ("提示：接管后未出现 [FG] 记录（档位未变，按有效亮度 {0:F3} 继续）" -f ($lumVal * 0.98 + 0.02))
+          }
           }
           Write-Host 'PASS: 载荷背景亮度回传与宿主反色'
 
