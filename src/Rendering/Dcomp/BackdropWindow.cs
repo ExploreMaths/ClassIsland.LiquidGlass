@@ -1059,6 +1059,18 @@ internal sealed class BackdropWindow : IDisposable
                 // 此前的节流会使玻璃最多滞后一帧（表现为「玻璃比岛屿宽出一截」）。
                 if (dirty && !gotFrame)
                 {
+                    // holdlive 保持合成：上屏必须始终采样冻结背景（_frozenScreen），
+                    // 不能再去 TryAcquire 新帧——排除已解除，新帧里既有宿主文字也有玻璃自己的上一帧，
+                    // 重绑会把它们采样进玻璃（自抓重影），冻结背景白做。
+                    if (_holdLive && _frozenScreen != null)
+                    {
+                        // holdlive：直接采样刚冻结好的背景纹理重画（不走抓帧路径）。
+                        Draw(rect, bands, p);
+                        _statDraw++;
+                        gotFrame = true;
+                    }
+                    else
+                    {
                     // 几何或参数变了但这一轮没抓到新帧。旧实现直接用 _screenSrv 重画，
                     // 而该 SRV 指向上一轮已经 Release 的桌面复制表面：Release 之后表面归还给
                     // DWM，内容随时可能被改写，重画就会读到半旧或全黑的像素。
@@ -1091,6 +1103,7 @@ internal sealed class BackdropWindow : IDisposable
                         _statDraw++;
                         gotFrame = true;
                         _redrawFromOwned++;
+                    }
                     }
                 }
 
