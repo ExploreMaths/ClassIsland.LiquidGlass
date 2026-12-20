@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Presenters;
 using Avalonia.Controls.Primitives;
 using Line = Avalonia.Controls.Shapes.Line;
 using Avalonia.Media;
@@ -113,6 +114,14 @@ public sealed class LiquidGlassSurface : Control
     private int _cpuVersion;
     private int _lastCpuBandCount;
     private DateTime _lastCpuErrorLog = DateTime.MinValue;
+
+    // Issue #7：正在上的那节课。底座行玻璃是第 1 层，选中项上再叠一块内嵌的选中胶囊（第 2 层）。
+    private List<GlassRect> _measuredPills = new();
+    private List<GlassRect> _pillRects = new();
+    // 被胶囊替代的宿主选中项高亮底（PART_ContentPresenter），插件停用/失活时逐个还原。
+    private readonly List<ContentPresenter> _suppressedSelection = new();
+    private readonly List<Canvas> _suppressedProgress = new();
+    private int _lastPillCount = -1;
 
 
     /// <summary>窗口物理比例（GetWindowRect ÷ TopLevel.Bounds）。TopLevel.RenderScaling
@@ -346,6 +355,7 @@ public sealed class LiquidGlassSurface : Control
         _timer = null;
         RestoreForeground();
         RestorePatchedText();
+        RestoreSuppressedSelection();
 
         base.OnDetachedFromVisualTree(e);
     }
@@ -479,6 +489,7 @@ public sealed class LiquidGlassSurface : Control
 
         if (_settings == null || !_settings.Enabled)
         {
+            RestoreSuppressedSelection();
             return;
         }
 
@@ -494,11 +505,13 @@ public sealed class LiquidGlassSurface : Control
             if (_rects.Count > 0)
             {
                 _rects = new List<GlassRect>();
+                _pillRects = new List<GlassRect>();
                 InvalidateVisual();
             }
             // 编辑模式同样收起独立玻璃窗口：原先只清 _rects 不隐藏窗口，玻璃会残留在编辑器后方。
             _backdrop?.Hide();
             ClearCpuFrame();
+            RestoreSuppressedSelection();
             return;
         }
 
@@ -533,6 +546,7 @@ public sealed class LiquidGlassSurface : Control
                 Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
                 _backdrop.Dispose();
                 _backdrop = null;
+                RestoreSuppressedSelection();
                 SetTickInterval(false, idle: true);
                 return;
             }
@@ -563,6 +577,7 @@ public sealed class LiquidGlassSurface : Control
         if (rects.Count == 0)
         {
             // 无任何可见行：收起玻璃，但保留低频巡检，待行重新出现后恢复。
+            _pillRects = new List<GlassRect>();
             if (_rects.Count > 0)
             {
                 _rects = rects;
@@ -812,9 +827,12 @@ public sealed class LiquidGlassSurface : Control
     private List<GlassRect> MeasureRects(Control? onlyContainer = null)
     {
         var list = new List<GlassRect>();
+        _measuredPills = new List<GlassRect>();
+        var pillPresenters = new List<ContentPresenter>();
         var items = _itemsControl;
         if (items == null || !items.IsEffectivelyVisible)
         {
+            SyncSuppressedSelection(pillPresenters);
             return list;
         }
 
@@ -912,6 +930,11 @@ public sealed class LiquidGlassSurface : Control
                 shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, alpha));
             }
 
+            // 正在上的那节课（Issue #7）：在当前行内找课表列表的选中项，换算为浮起的胶囊带。
+            var pillAlpha = Math.Clamp(
+                RowOpacity(container) / Math.Max(ReadRowSettingOpacity(container), 0.000001), 0.0, 1.0);
+            CollectLessonPills(container, pillAlpha, pillPresenters);
+
             if (shapes.Count > 0)
             {
                 list.AddRange(shapes);
@@ -936,13 +959,124 @@ public sealed class LiquidGlassSurface : Control
         _anyIslandRowVisible = visible.Count > 0;
         if (visible.Count == 0)
         {
+            SyncSuppressedSelection(new List<ContentPresenter>());
+            _measuredPills = new List<GlassRect>();
             return new List<GlassRect>();
+        }
+
+        SyncSuppressedSelection(pillPresenters);
+        if (_lastPillCount != _measuredPills.Count)
+        {
+            _lastPillCount = _measuredPills.Count;
+            Diagnostics.Log($"[TAB] 当前课程双层玻璃 胶囊={_measuredPills.Count}" +
+                            (_measuredPills.Count > 0
+                                ? $" 首块=({_measuredPills[0].X:F0},{_measuredPills[0].Y:F0}) {_measuredPills[0].Width:F0}×{_measuredPills[0].Height:F0} R={_measuredPills[0].Radius:F0}"
+                                : string.Empty));
         }
 
         // 每一行独立成块：不再把多行并成一条整岛。
         // 并集几何会横跨不同亮度的背景（例如深色导航条与下方浅色内容），
         // 单块玻璃只能取一个亮度判定文字颜色，必然出现「深底黑字」或「文字随行淡入淡出反复翻色」。
         return visible;
+    }
+
+    /// <summary>
+    /// 收集一行内课表列表当前选中项（正在上的那节课）的胶囊玻璃带，并记录其宿主高亮底。
+    /// 通过类型全名识别宿主 LessonsListBox，插件与宿主程序集版本解耦。
+    /// </summary>
+    private void CollectLessonPills(Visual container, double alpha, List<ContentPresenter> presenters)
+    {
+        foreach (var visual in container.GetVisualDescendants())
+        {
+            if (visual is not ListBox list || !list.IsEffectivelyVisible)
+            {
+                continue;
+            }
+
+            if (list.GetType().FullName != "ClassIsland.Core.Controls.LessonsControls.LessonsListBox")
+            {
+                continue;
+            }
+
+            var index = list.SelectedIndex;
+            if (index < 0 || list.ContainerFromIndex(index) is not Control item || !item.IsEffectivelyVisible)
+            {
+                continue;
+            }
+
+            var matrix = item.TransformToVisual(this);
+            if (matrix == null)
+            {
+                continue;
+            }
+
+            var r = new Rect(0, 0, item.Bounds.Width, item.Bounds.Height).TransformToAABB(matrix.Value);
+            if (r.Width < 8 || r.Height < 8)
+            {
+                continue;
+            }
+
+            // 选中项原本的实心主题高亮底由透明玻璃胶囊替代（仅在本帧胶囊绘制期间隐藏）。
+            var presenter = item.GetVisualDescendants().OfType<ContentPresenter>()
+                .FirstOrDefault(p => p.Name == "PART_ContentPresenter");
+            if (presenter != null)
+            {
+                presenters.Add(presenter);
+            }
+
+            // 比选中项上下各外扩一点并做成全圆角（半径 = 半高）：视觉上像浮在底座上的第二层玻璃。
+            const double liftX = 2.0;
+            const double liftY = 4.0;
+            var w = r.Width + liftX * 2.0;
+            var h = r.Height + liftY * 2.0;
+            _measuredPills.Add(new GlassRect(r.X - liftX, r.Y - liftY, w, h, h * 0.5, alpha, 1));
+        }
+    }
+
+    private void SyncSuppressedSelection(List<ContentPresenter> active)
+    {
+        for (var i = _suppressedSelection.Count - 1; i >= 0; i--)
+        {
+            var presenter = _suppressedSelection[i];
+            if (active.Contains(presenter))
+            {
+                continue;
+            }
+
+            try
+            {
+                presenter.ClearValue(ContentPresenter.BackgroundProperty);
+            }
+            catch
+            {
+                // 控件已脱离可视树时忽略
+            }
+
+            _suppressedSelection.RemoveAt(i);
+        }
+
+        foreach (var presenter in active)
+        {
+            if (_suppressedSelection.Contains(presenter))
+            {
+                continue;
+            }
+
+            try
+            {
+                presenter.SetCurrentValue(ContentPresenter.BackgroundProperty, Brushes.Transparent);
+                _suppressedSelection.Add(presenter);
+            }
+            catch
+            {
+                // ignored
+            }
+        }
+    }
+
+    private void RestoreSuppressedSelection()
+    {
+        SyncSuppressedSelection(new List<ContentPresenter>());
     }
 
     /// <summary>
@@ -1079,6 +1213,7 @@ public sealed class LiquidGlassSurface : Control
         {
             _wobble.Reset(panel.Width, panel.Height);
             _panel = panel;
+            _pillRects = new List<GlassRect>(_measuredPills);
             return rects;
         }
 
@@ -1100,8 +1235,41 @@ public sealed class LiquidGlassSurface : Control
         _panel = panel;
 
         // 示例只作用于玻璃：主界面文字与组件保持原位，不参与拉伸。
-        var scaled = ApplySpringWidth(rects, panel, previewing, out _);
+        var scaled = ApplySpringWidth(rects, panel, previewing, out var springFactor);
+        ScalePills(springFactor, panel);
         return scaled;
+    }
+
+    /// <summary>当前课程的胶囊带随底座一起按同一弹簧系数缩放（以面板中心为锚点）。</summary>
+    private void ScalePills(double factor, PanelRect panel)
+    {
+        if (_measuredPills.Count == 0)
+        {
+            _pillRects = new List<GlassRect>();
+            return;
+        }
+
+        if (Math.Abs(factor - 1.0) < 0.0005 || panel.Width <= 0)
+        {
+            _pillRects = new List<GlassRect>(_measuredPills);
+            return;
+        }
+
+        var centerX = panel.X + panel.Width / 2.0;
+        var result = new List<GlassRect>(_measuredPills.Count);
+        foreach (var r in _measuredPills)
+        {
+            var w = r.Width * factor;
+            var cx = centerX + (r.X + r.Width / 2.0 - centerX) * factor;
+            result.Add(r with
+            {
+                X = cx - w / 2.0,
+                Width = w,
+                Radius = Math.Min(r.Radius, Math.Min(w, r.Height) / 2.0)
+            });
+        }
+
+        _pillRects = result;
     }
 
     private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel, bool forceSpring, out double factorApplied)

@@ -20,8 +20,9 @@ internal enum HighlightStyle
 
 /// <summary>
 /// 一块玻璃面板的几何参数（坐标相对于绘制表面，单位为 DIP）。
+/// Style：0 = 普通行玻璃；1 = 当前课程的第二层玻璃胶囊（Issue #7，更强边光与浮起投影）。
 /// </summary>
-internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0);
+internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0, int Style = 0);
 
 /// <summary>
 /// 一帧玻璃的材质参数。默认值对应 AndroidLiquidGlass 的
