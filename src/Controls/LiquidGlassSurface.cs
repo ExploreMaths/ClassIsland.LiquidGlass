@@ -2,6 +2,7 @@ using ClassIsland.LiquidGlass.Rendering.Dcomp;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Threading.Tasks;
@@ -11,6 +12,7 @@ using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Rendering;
 using Avalonia.Rendering.Composition;
 using Avalonia.Skia;
 using Avalonia.Threading;
@@ -2400,9 +2402,85 @@ public sealed class LiquidGlassSurface : Control
     private uint _ovVersion;
     private long _ovAt;
     private int _ovErrLogged;
+    private byte[]? _ovPrev; // 上一次写出的位图内容：逐字节相同就不再重写文件、不再多驱动一帧
+    private int _ovPrevW;
+    private int _ovPrevH;
+    private int _ovPrevX;
+    private int _ovPrevY;
+    private TopLevel? _ovTop;      // 已订阅 SceneInvalidated 的顶层窗口
+    private object? _ovRenderer;   // 窗口渲染器实例（CompositingRenderer）
+    private EventInfo? _ovSceneEvent;
+    private Delegate? _ovSceneHandler;
+
+    /// <summary>退订窗口渲染器的场景提交事件并清空相关引用（幂等）。</summary>
+    private void UnsubscribeOverlaySceneInvalidated()
+    {
+        if (_ovRenderer != null && _ovSceneEvent != null && _ovSceneHandler != null)
+        {
+            try
+            {
+                _ovSceneEvent.RemoveEventHandler(_ovRenderer, _ovSceneHandler);
+            }
+            catch
+            {
+                // 渲染器可能已随窗口关闭而释放，退订失败不影响清理
+            }
+        }
+
+        _ovRenderer = null;
+        _ovSceneEvent = null;
+        _ovSceneHandler = null;
+    }
+
+    /// <summary>
+    /// 订阅窗口渲染器的「场景已提交」事件（SceneInvalidated）。
+    /// 注意：Avalonia 的 ref 程序集把 IRenderer.SceneInvalidated 剥离成了 internal（[PrivateApi]），
+    /// 编译期不能直接 +=；运行时实现（CompositingRenderer）里它是普通 public 事件，因此用反射订阅。
+    /// 反射失败时静默退回空闲巡检（仍能工作，只是滞后到 70ms 级）。
+    /// </summary>
+    private void SubscribeOverlaySceneInvalidated(IRenderRoot renderRoot)
+    {
+        UnsubscribeOverlaySceneInvalidated();
+        try
+        {
+            if (renderRoot.Renderer is not { } renderer)
+            {
+                return;
+            }
+
+            var ev = renderer.GetType().GetEvent(
+                "SceneInvalidated",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (ev?.EventHandlerType == null)
+            {
+                return;
+            }
+
+            var handler = Delegate.CreateDelegate(ev.EventHandlerType, this, nameof(OnOverlaySceneInvalidated), false);
+            if (handler == null)
+            {
+                return;
+            }
+
+            ev.AddEventHandler(renderer, handler);
+            _ovRenderer = renderer;
+            _ovSceneEvent = ev;
+            _ovSceneHandler = handler;
+        }
+        catch
+        {
+            _ovRenderer = null;
+            _ovSceneEvent = null;
+            _ovSceneHandler = null;
+        }
+    }
 
     private void DisposeDwmOverlay()
     {
+        UnsubscribeOverlaySceneInvalidated();
+        _ovTop = null;
+        _ovPrev = null;
+        _ovPrevW = _ovPrevH = 0;
         _ovRtb?.Dispose();
         _ovRtb = null;
         _ovWb?.Dispose();
@@ -2413,14 +2491,63 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
+    /// 窗口场景（文字、图标）刚被重新提交一帧：立即同步前景遮盖掩膜。
+    /// 掩膜只靠空闲巡检时每 250ms 才写一次，内容一变（例如时间跳秒）就会拿旧掩膜（旧字形）去切新画面，
+    /// 文字一半清一半糊，直到下一拍才恢复；跟着场景提交走，掩膜和画面在同一时刻更新。
+    /// </summary>
+    private void OnOverlaySceneInvalidated(object? sender, SceneInvalidatedEventArgs e)
+    {
+        if (_dwmWriter == null || _dwmFallback)
+        {
+            return;
+        }
+
+        if (!Dispatcher.UIThread.CheckAccess())
+        {
+            Dispatcher.UIThread.Post(() => OnOverlaySceneInvalidated(sender, e));
+            return;
+        }
+
+        try
+        {
+            PushDwmOverlay(_windowPixelScale > 0.05f ? _windowPixelScale : 1.0, force: true);
+        }
+        catch
+        {
+            // 场景失效回调里绝不外抛，避免把宿主或调度器拖崩
+        }
+    }
+
+    /// <summary>写前景图层文件头（magic、版本号、位图尺寸=窗口物理像素、窗口屏幕原点）并落盘。</summary>
+    private static void WriteOverlayHeader(System.IO.FileStream stream, uint version, int w, int h, int left, int top)
+    {
+        var header = new byte[32];
+        BitConverter.GetBytes(0x314F564Cu).CopyTo(header, 0);
+        BitConverter.GetBytes(version).CopyTo(header, 4);
+        BitConverter.GetBytes(w).CopyTo(header, 8);
+        BitConverter.GetBytes(h).CopyTo(header, 12);
+        BitConverter.GetBytes(left).CopyTo(header, 16);
+        BitConverter.GetBytes(top).CopyTo(header, 20);
+        stream.Seek(0, System.IO.SeekOrigin.Begin);
+        stream.Write(header, 0, header.Length);
+        stream.Flush();
+    }
+
+    /// <summary>
     /// 把宿主窗口的可见内容（文字、图标等，透明背景）离屏渲染成预乘 BGRA 位图并写入固定文件，
     /// 供合成器载荷在画完玻璃之后按条带裁剪叠回，保证文字清晰且层级在玻璃之上（与 DComp 路径一致）。
-    /// 渲染按约 70ms 节流，仅在载荷在线（<c>!_dwmFallback</c>）时调用。
+    /// 空闲巡检按约 70ms 节流；场景提交（<see cref="OnOverlaySceneInvalidated"/>）触发的强制推送按约 12ms 节流。
+    /// 仅载荷在线（<c>!_dwmFallback</c>）时调用。
     /// </summary>
-    private void PushDwmOverlay(double scale)
+    private void PushDwmOverlay(double scale, bool force = false)
     {
         var now = Environment.TickCount64;
-        if (now - _ovAt < 70)
+        if (!force && now - _ovAt < 70)
+        {
+            return;
+        }
+
+        if (force && now - _ovAt < 12)
         {
             return;
         }
@@ -2432,6 +2559,17 @@ public sealed class LiquidGlassSurface : Control
             if (top == null || scale <= 0.05)
             {
                 return;
+            }
+
+            // 订阅窗口渲染器的「场景已提交」事件：文字/图标一变就立刻重推掩膜（见 OnOverlaySceneInvalidated）。
+            if (!ReferenceEquals(_ovTop, top))
+            {
+                UnsubscribeOverlaySceneInvalidated();
+                _ovTop = top;
+                if (top is IRenderRoot renderRoot)
+                {
+                    SubscribeOverlaySceneInvalidated(renderRoot);
+                }
             }
 
             // 位图抓的是主窗口的可视内容，坐标是「窗口内物理像素」：原点必须是窗口自身的屏幕原点。
@@ -2499,6 +2637,24 @@ public sealed class LiquidGlassSurface : Control
                 }
             }
 
+            // 掩膜与上一版逐字节相同且几何没变：不重写文件，也不再驱动重绘（否则「重绘→场景失效→重推掩膜」会自锁成死循环）。
+            if (_ovPrev != null && _ovPrevW == w && _ovPrevH == h && _ovPrevX == wrc.Left && _ovPrevY == wrc.Top
+                && _ovPrev.Length == buf.Length && new ReadOnlySpan<byte>(_ovPrev).SequenceEqual(buf))
+            {
+                return;
+            }
+
+            if (_ovPrev == null || _ovPrev.Length != buf.Length)
+            {
+                _ovPrev = new byte[buf.Length];
+            }
+
+            Buffer.BlockCopy(buf, 0, _ovPrev, 0, buf.Length);
+            _ovPrevW = w;
+            _ovPrevH = h;
+            _ovPrevX = wrc.Left;
+            _ovPrevY = wrc.Top;
+
             var path = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows),
                 "Temp", "ClassIsland.LiquidGlass.dwmoverlay.bin");
             var total = 32 + buf.Length;
@@ -2513,19 +2669,22 @@ public sealed class LiquidGlassSurface : Control
                 _ovStream.SetLength(total);
             }
 
+            // 撕裂防护（seqlock）：写数据前先把奇数版本号（=写入中）写进文件头并落盘，数据写完再写偶数版本号。
+            // 载荷只认偶数版本，读完数据还会回读一次文件头确认版本没变，撞上写入中的那一帧直接丢弃重读。
+            _ovVersion++;
+            WriteOverlayHeader(_ovStream, _ovVersion, w, h, wrc.Left, wrc.Top);
             _ovStream.Seek(32, System.IO.SeekOrigin.Begin);
             _ovStream.Write(buf, 0, buf.Length);
-            _ovVersion++;
-            var header = new byte[32];
-            BitConverter.GetBytes(0x314F564Cu).CopyTo(header, 0);
-            BitConverter.GetBytes(_ovVersion).CopyTo(header, 4);
-            BitConverter.GetBytes(w).CopyTo(header, 8);
-            BitConverter.GetBytes(h).CopyTo(header, 12);
-            BitConverter.GetBytes(wrc.Left).CopyTo(header, 16);
-            BitConverter.GetBytes(wrc.Top).CopyTo(header, 20);
-            _ovStream.Seek(0, System.IO.SeekOrigin.Begin);
-            _ovStream.Write(header, 0, header.Length);
             _ovStream.Flush();
+            _ovVersion++;
+            WriteOverlayHeader(_ovStream, _ovVersion, w, h, wrc.Left, wrc.Top);
+
+            // 掩膜换了新内容后补驱动一帧窗口重绘：DWM 只在窗口有新提交时才组合新帧，
+            // 如果刚才那帧已经用旧掩膜画过（文字半清半糊），让合成器立刻再出一帧带上新掩膜，不必等到下一次内容变化。
+            if (_dwmWriter != null && !_dwmFallback)
+            {
+                _window.InvalidateVisual();
+            }
         }
         catch (Exception ex)
         {

@@ -3572,7 +3572,8 @@ static bool glass_pipe_frame()
                 const int oh = *(const int*)(hdr + 12);
                 const int oox = *(const int*)(hdr + 16);
                 const int ooy = *(const int*)(hdr + 20);
-                if (ow > 0 && oh > 0 && ow <= 8192 && oh <= 8192)
+                // 宿主用 seqlock 写这份文件：版本号为奇数表示「正在写数据」，此时内容不完整，本帧跳过（沿用上一版掩膜）。
+                if ((ver & 1u) == 0 && ow > 0 && oh > 0 && ow <= 8192 && oh <= 8192)
                 {
                     if (ver != g_pipe.ovVer || g_pipe.ovW != (UINT)ow || g_pipe.ovH != (UINT)oh)
                     {
@@ -3580,7 +3581,25 @@ static bool glass_pipe_frame()
                         g_pipe.ovBuf.resize(bytes);
                         DWORD rd = 0;
                         SetFilePointer(ovFile, 32, nullptr, FILE_BEGIN);
-                        if (ReadFile(ovFile, g_pipe.ovBuf.data(), bytes, &rd, nullptr) && rd == bytes)
+                        const bool dataOk = ReadFile(ovFile, g_pipe.ovBuf.data(), bytes, &rd, nullptr) && rd == bytes;
+                        // 读完数据回读一次文件头：版本变了说明这帧正好撞上宿主写下一版（位图会一半新一半旧），
+                        // 丢弃本次不上传，等下一帧拿到稳定版本再换（旧纹理继续用，不会出现撕裂的半新字形）。
+                        bool stillSame = false;
+                        if (dataOk)
+                        {
+                            unsigned char hdr2[32];
+                            DWORD got2 = 0;
+                            SetFilePointer(ovFile, 0, nullptr, FILE_BEGIN);
+                            stillSame = ReadFile(ovFile, hdr2, 32, &got2, nullptr) && got2 == 32 &&
+                                        *(const unsigned int*)hdr2 == 0x314F564Cu &&
+                                        *(const unsigned int*)(hdr2 + 4) == ver;
+                        }
+                        static LONG ovTorn = 0;
+                        if (!stillSame && InterlockedIncrement(&ovTorn) <= 6)
+                        {
+                            logf("前景图层读取撞上宿主写入（撕裂风险），丢弃本帧位图等待下一版：版本=%u 读数=%u", ver, (unsigned)rd);
+                        }
+                        if (stillSame)
                         {
                             if (!g_pipe.ovTex || g_pipe.ovW != (UINT)ow || g_pipe.ovH != (UINT)oh)
                             {
