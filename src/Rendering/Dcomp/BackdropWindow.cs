@@ -758,7 +758,6 @@ internal sealed class BackdropWindow : IDisposable
             var holdByFlag = _holdFlagPath.Length > 0 && File.Exists(_holdFlagPath);
             if (!_hold && ((_holdSeconds > 0 && _loopClock.Elapsed.TotalSeconds >= _holdSeconds) || holdByFlag))
             {
-                _hold = true;
                 var frozen = false;
                 if (_holdLiveRequested)
                 {
@@ -787,8 +786,19 @@ internal sealed class BackdropWindow : IDisposable
                         }
                         finally { _capture.Release(); bgTex.Dispose(); }
                     }
+
+                    if (!frozen)
+                    {
+                        // 截图保持（holdlive）依赖先抓到一帧「不含自身」的背景做冻结。
+                        // 标志文件可能在首帧 / 抓屏就绪之前就出现（如启动瞬间即请求保持），
+                        // 此时还没有可冻结的背景：保持排除不变，下一拍重试，不能直接进入
+                        // 无背景的停顿（那会让玻璃停在空帧上，截图里看不到玻璃）。
+                        Thread.Sleep(20);
+                        continue;
+                    }
                 }
 
+                _hold = true;
                 var released = ReleaseCaptureExclusion();
                 Diagnostics.Log($"[CAP] 保持：解除 n={released} 冻结 {_holdSeconds:F0}s");
 
