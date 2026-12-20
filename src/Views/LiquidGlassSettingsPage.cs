@@ -6,9 +6,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Layout;
+using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
 using Avalonia.Threading;
 using ClassIsland.Core.Abstractions.Controls;
+using ClassIsland.Core.Abstractions.Services;
+using ClassIsland.Shared;
 using ClassIsland.Core.Attributes;
 using ClassIsland.Core.Controls;
 using ClassIsland.LiquidGlass.Controls;
@@ -59,6 +62,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var panel = new StackPanel();
         panel.Classes.Add("settings-container");
         panel.Classes.Add("animated-intro");
+
+        // ── 黄色提醒：ClassIsland 开启「阻止截图」会让玻璃背景变黑 ──
+        // 常驻在设置页最上面，右侧按钮直接跳到「设置 → 窗口 → 阻止截图」。
+        panel.Children.Add(CaptureBlockingNotice());
 
         // ── 材质 ────────────────────────────────────────────────
         panel.Children.Add(Group("材质", "\uEA2F"));
@@ -515,6 +522,64 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         Description = description,
         Footer = footer
     };
+
+    /// <summary>设置页顶部的黄色提醒块：开启「阻止截图」时玻璃背景会变黑，右侧按钮跳到该开关。</summary>
+    private static Control CaptureBlockingNotice()
+    {
+        var icon = GlyphIcon("\uE7BA");
+        icon.FontSize = 18;
+        icon.VerticalAlignment = VerticalAlignment.Top;
+        icon.Margin = new Thickness(0, 2, 10, 0);
+
+        var text = new TextBlock
+        {
+            Text = "ClassIsland 开启「阻止截图」后，液态玻璃背景会变黑。想看到正常的玻璃效果，请先关闭「阻止截图」。",
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(text, 1);
+
+        var jump = new Button
+        {
+            Content = "前往关闭",
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+        Grid.SetColumn(jump, 2);
+        jump.Click += (_, _) => OpenCaptureBlockingSetting();
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto")
+        };
+        grid.Children.Add(icon);
+        grid.Children.Add(text);
+        grid.Children.Add(jump);
+
+        var border = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(12, 10, 12, 10),
+            Margin = new Thickness(0, 0, 0, 10),
+            Child = grid
+        };
+        // 与宿主自动化页的「警告」块同款：用主题里的警示底色（浅色淡黄、深色暗琥珀），随主题自动切换。
+        border[!Border.BackgroundProperty] = new DynamicResourceExtension("SystemFillColorCautionBackgroundBrush");
+        return border;
+    }
+
+    /// <summary>跳到 ClassIsland 设置里的「阻止截图」开关（设置 → 窗口）。</summary>
+    private static void OpenCaptureBlockingSetting()
+    {
+        try
+        {
+            IAppHost.GetService<IUriNavigationService>().Navigate(new Uri("classisland://app/settings/window"));
+        }
+        catch
+        {
+            // 导航服务不可用（预览/测试环境）时忽略，不影响设置页其它功能。
+        }
+    }
 
     /// <summary>官方设置页里的分组小标题（图标 + 文字）。</summary>
     private static IconText Group(string text, string glyph) => new()
