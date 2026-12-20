@@ -763,15 +763,23 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
     }
 
-    /// <summary>Segoe Fluent Icons 字形图标（复制 E8C8、对勾 E73E 等）。</summary>
-    private static TextBlock GlyphIcon(string glyph) => new()
+    /// <summary>
+    /// 字形图标（复制 E8C8、对勾 E73E、警告 E7BA）。字体不写死，绑定宿主的 SymbolThemeFontFamily
+    /// 主题资源（Segoe Fluent Icons，缺字体时按资源里的回退链退到 Segoe MDL2 Assets），和 ClassIsland 自身图标同一套。
+    /// 之前手写 "Segoe Fluent Icons" 时，缺该字体的机器上 U+E8C8 会回退成别的字体里的「30 FPS」。
+    /// </summary>
+    private static TextBlock GlyphIcon(string glyph)
     {
-        Text = glyph,
-        FontFamily = new FontFamily("Segoe Fluent Icons"),
-        FontSize = 15,
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center
-    };
+        var icon = new TextBlock
+        {
+            Text = glyph,
+            FontSize = 15,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        icon[!TextBlock.FontFamilyProperty] = new DynamicResourceExtension("SymbolThemeFontFamily");
+        return icon;
+    }
 
     /// <summary>没有对话框可用时的兜底提示。</summary>
     private static void ShowTip(Control anchor, string message)
