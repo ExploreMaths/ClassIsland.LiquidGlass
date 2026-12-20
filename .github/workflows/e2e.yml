@@ -1921,14 +1921,22 @@ jobs:
             }
           }
           Stop-Process -Id $markerProc.Id -Force -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 2
-          Save-ScreenPng 'out/dwm-occluder-off.png'
-          Save-DdScreen 'out/dwm-dd-occluder-off.bmp'
-          $offBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-dd-occluder-off.bmp').Path)
-          $afterHit = $offBmp.GetPixel($markerX + 70, $markerY + 20)
-          $offBmp.Dispose()
-          $sigOff = Measure-GlassColumn 'out/dwm-dd-occluder-off.bmp' $gx $rx $sy0 $sy1
-          Write-Host ("遮挡窗口移走后取样（DD）：RGB=({0},{1},{2})；玻璃列与裸壁纸差值 {3:F2}" -f $afterHit.R, $afterHit.G, $afterHit.B, $sigOff.Diff)
+          # 遮挡窗销毁后要等下一次合成呈现才会把玻璃带重新画出来；合成节奏在 CI 虚拟显示上受负载影响，
+          # 1 秒一次最多轮询 8 次，取到「标记已消失且玻璃列与裸壁纸有明显差值」为止再判定。
+          $afterHit = $null
+          $sigOff = $null
+          foreach ($try in 1..8) {
+            Start-Sleep -Milliseconds 1000
+            Save-ScreenPng 'out/dwm-occluder-off.png'
+            Save-DdScreen 'out/dwm-dd-occluder-off.bmp'
+            $offBmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path 'out/dwm-dd-occluder-off.bmp').Path)
+            $afterHit = $offBmp.GetPixel($markerX + 70, $markerY + 20)
+            $offBmp.Dispose()
+            $sigOff = Measure-GlassColumn 'out/dwm-dd-occluder-off.bmp' $gx $rx $sy0 $sy1
+            Write-Host ("遮挡窗口移走后第 {0} 次取样（DD）：RGB=({1},{2},{3})；玻璃列与裸壁纸差值 {4:F2}" -f $try, $afterHit.R, $afterHit.G, $afterHit.B, $sigOff.Diff)
+            $markerStill = ($afterHit.R -gt 200 -and $afterHit.G -lt 60 -and $afterHit.B -gt 200)
+            if (-not $markerStill -and $sigOff.Diff -ge 8) { break }
+          }
           if ($afterHit.R -gt 200 -and $afterHit.G -lt 60 -and $afterHit.B -gt 200) {
             throw ("遮挡窗口移走后标记仍残留：RGB=({0},{1},{2})" -f $afterHit.R, $afterHit.G, $afterHit.B)
           }
