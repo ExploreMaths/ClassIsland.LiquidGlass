@@ -2219,7 +2219,16 @@ static GlassPipe g_pipe;
 /// 返回 true 时已清掉 cleanValid / probeValid，调用方不得再用旧 clean 还原。
 static bool glass_clean_stale()
 {
-    if (!g_pipe.probeValid || !g_rtTex) return false;
+    if (!g_rtTex) return false;
+    // 没有有效探测点时，无法证明 clean 备份仍与渲染目标当前内容一致
+    // （例如「重绘定位」刚发现合成器把目标重写成了干净画面，或刚切到一块探测状态未知的目标）。
+    // 此时一律按过期处理：绝不能用旧备份去覆盖合成器的新画面，否则会把过期背景（上一层壁纸/翻转色）
+    // 当成桌面采样，画出来的玻璃整帧串色。
+    if (!g_pipe.probeValid)
+    {
+        g_pipe.cleanValid = false;
+        return true;
+    }
     unsigned char nowPx[4] = {};
     if (!read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx)) return false;
     if (nowPx[0] == g_pipe.probePx[0] && nowPx[1] == g_pipe.probePx[1] &&
@@ -3543,10 +3552,12 @@ static bool glass_pipe_frame()
     if (g_pipe.out) g_ctx->CopyResource(g_pipe.out, g_rtTex);
 
     // 记录玻璃输出上的一个探测像素，供下一帧还原前判断渲染目标是否被合成器重绘过。
+    // 只要画了玻璃就必须记下探测点：探测点缺失会被判成「备份过期」而跳过还原，玻璃就会截到自己。
     g_pipe.probeValid = false;
-    if (used > 0 && bw[0] >= 64 && bh[0] >= 16)
+    if (used > 0 && bw[0] >= 8 && bh[0] >= 4)
     {
-        const UINT px = (UINT)bx[0] + (UINT)bw[0] - 24, py = (UINT)by[0] + (UINT)bh[0] / 2;
+        const UINT px = (UINT)bx[0] + (UINT)(bw[0] - (bw[0] >= 64 ? 24 : bw[0] / 2));
+        const UINT py = (UINT)by[0] + (UINT)(bh[0] / 2);
         unsigned char probe[4] = {};
         if (read_pixel_fast(g_rtTex, px, py, probe))
         {
@@ -4493,6 +4504,33 @@ static UINT glass_restore_bands_to_rt()
 {
     const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
     UINT n = 0;
+    if (!g_rtTex || !g_pipe.probeValid) return 0;
+    // 回贴前确认目标内容仍与上次玻璃输出自洽：探测点要么仍是我们的玻璃像素，要么仍是画前备份的那份背景。
+    // 若背景已被合成器换成了别的内容（例如整屏翻转窗/壁纸翻色后重新合成），把旧玻璃输出贴回去只会显示
+    // 上一帧的颜色（同帧测试里的错帧），还会让旧状态看起来「玻璃完好」而掩盖过期。此时作废状态，
+    // 等下一次绘制按新内容重画。
+    {
+        unsigned char nowPx[4] = {}, cleanPx[4] = {};
+        if (!read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx)) return 0;
+        const bool stillGlass = nowPx[0] == g_pipe.probePx[0] && nowPx[1] == g_pipe.probePx[1] &&
+                                nowPx[2] == g_pipe.probePx[2] && nowPx[3] == g_pipe.probePx[3];
+        const bool stillClean = !stillGlass && g_pipe.cleanValid && g_pipe.clean &&
+                                read_pixel_fast(g_pipe.clean, g_pipe.probeX, g_pipe.probeY, cleanPx) &&
+                                nowPx[0] == cleanPx[0] && nowPx[1] == cleanPx[1] &&
+                                nowPx[2] == cleanPx[2] && nowPx[3] == cleanPx[3];
+        if (!stillGlass && !stillClean)
+        {
+            static volatile LONG drops = 0;
+            const LONG d = InterlockedIncrement(&drops);
+            if (d <= 12)
+                logf("回贴作废：目标背景已变（探测点 %02X%02X%02X，玻璃 %02X%02X%02X），不贴旧玻璃",
+                     nowPx[0], nowPx[1], nowPx[2], g_pipe.probePx[0], g_pipe.probePx[1], g_pipe.probePx[2]);
+            g_pipe.probeValid = false;
+            g_pipe.cleanValid = false;
+            g_pipe.lastUsed = 0;
+            return 0;
+        }
+    }
     for (UINT i = 0; i < g_pipe.lastUsed; i++)
     {
         D3D11_BOX b = {};
@@ -5081,6 +5119,9 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
                     glass_trace_dump("重绘定位");
                 }
                 g_pipe.probeValid = false;
+                // 目标已被合成器重写：clean 备份同时过期，必须一并作废，
+                // 否则后续帧会拿旧背景去还原新画面，采样到过期颜色造成玻璃串色。
+                g_pipe.cleanValid = false;
             }
         }
     }
