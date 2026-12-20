@@ -1792,16 +1792,28 @@ jobs:
             Write-Host '置底模式：玻璃被上方窗口遮住，跳过同帧逐帧判定'
           } else {
             $flipReady = 'C:\Windows\Temp\lg-flip-ready.txt'
-            Remove-Item -LiteralPath $flipReady -Force -ErrorAction SilentlyContinue
-            Remove-Item -LiteralPath ($flipReady + '.err') -Force -ErrorAction SilentlyContinue
-            $env:LG_FLIP_READY = $flipReady
-            $flipProc = Start-Process pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '700') -PassThru
-            $flipDeadline = (Get-Date).AddSeconds(40)
-            while ((Get-Date) -lt $flipDeadline -and -not (Test-Path -LiteralPath $flipReady) -and -not $flipProc.HasExited) { Start-Sleep -Milliseconds 300 }
-            if (-not (Test-Path -LiteralPath $flipReady)) {
+            $outDir = (Resolve-Path 'out').Path
+            $flipProc = $null
+            $flipOk = $false
+            $flipErr = '(无出错文件)'
+            # 翻转窗进程偶尔会在就绪前异常退出（退出码 -1、无出错文件）：失败时保留它的 stdout/stderr 并重试，
+            # 避免一次偶发启动失败直接判整轮失败。
+            foreach ($attempt in 1..3) {
+              Remove-Item -LiteralPath $flipReady -Force -ErrorAction SilentlyContinue
+              Remove-Item -LiteralPath ($flipReady + '.err') -Force -ErrorAction SilentlyContinue
+              $env:LG_FLIP_READY = $flipReady
+              $flipProc = Start-Process pwsh -WindowStyle Hidden -RedirectStandardOutput (Join-Path $outDir ("flip-out-{0}.txt" -f $attempt)) -RedirectStandardError (Join-Path $outDir ("flip-stderr-{0}.txt" -f $attempt)) -ArgumentList @('-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '700') -PassThru
+              $flipDeadline = (Get-Date).AddSeconds(25)
+              while ((Get-Date) -lt $flipDeadline -and -not (Test-Path -LiteralPath $flipReady) -and -not $flipProc.HasExited) { Start-Sleep -Milliseconds 300 }
+              if (Test-Path -LiteralPath $flipReady) { $flipOk = $true; break }
               $flipErr = '(无出错文件)'
-              if (Test-Path -LiteralPath ($flipReady + '.err')) { $flipErr = Get-Content -LiteralPath ($flipReady + '.err') -Raw; Copy-Item -LiteralPath ($flipReady + '.err') -Destination out/flip-err.txt -Force -ErrorAction SilentlyContinue }
-              Stop-Process -Id $flipProc.Id -Force -ErrorAction SilentlyContinue
+              if (Test-Path -LiteralPath ($flipReady + '.err')) { $flipErr = Get-Content -LiteralPath ($flipReady + '.err') -Raw; Copy-Item -LiteralPath ($flipReady + '.err') -Destination (Join-Path $outDir ("flip-err-{0}.txt" -f $attempt)) -Force -ErrorAction SilentlyContinue }
+              Write-Host ("同帧翻转背景窗第 {0} 次启动失败：已退出={1} 退出码={2} 错误={3}" -f $attempt, $flipProc.HasExited, $(if ($flipProc.HasExited) { $flipProc.ExitCode } else { 'running' }), $flipErr)
+              if (-not $flipProc.HasExited) { Stop-Process -Id $flipProc.Id -Force -ErrorAction SilentlyContinue }
+              Start-Sleep -Seconds 2
+            }
+            if (-not $flipOk) {
+              if ($flipProc -and -not $flipProc.HasExited) { Stop-Process -Id $flipProc.Id -Force -ErrorAction SilentlyContinue }
               throw ("同帧翻转背景窗未就绪：已退出={0} 退出码={1} 错误={2}" -f $flipProc.HasExited, $(if ($flipProc.HasExited) { $flipProc.ExitCode } else { 'running' }), $flipErr)
             }
             Start-Sleep -Milliseconds 600
