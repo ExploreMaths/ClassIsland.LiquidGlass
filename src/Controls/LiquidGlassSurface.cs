@@ -592,10 +592,7 @@ public sealed class LiquidGlassSurface : Control
             if (!_dwmFallback)
             {
                 // 载荷在整帧合成之后才画玻璃，宿主自身的文字/图标需另行交给载荷叠回玻璃之上。
-                if (TryGetScreenRect(out var ovRect))
-                {
-                    PushDwmOverlay(ovRect, _windowPixelScale > 0.05f ? _windowPixelScale : 1.0);
-                }
+                PushDwmOverlay(_windowPixelScale > 0.05f ? _windowPixelScale : 1.0);
 
                 // 载荷在线时不再创建回退窗口，但文字反色、行内 Run 同步与巡检节拍必须与 DComp 路径一致。
                 ApplyPendingForegroundIfPresented();
@@ -2399,6 +2396,7 @@ public sealed class LiquidGlassSurface : Control
     private byte[]? _ovBuf;
     private int _ovW;
     private int _ovH;
+    private double _ovRs; // 离屏位图建立时的屏幕缩放（RenderScaling），变化时须重建
     private uint _ovVersion;
     private long _ovAt;
     private int _ovErrLogged;
@@ -2419,7 +2417,7 @@ public sealed class LiquidGlassSurface : Control
     /// 供合成器载荷在画完玻璃之后按条带裁剪叠回，保证文字清晰且层级在玻璃之上（与 DComp 路径一致）。
     /// 渲染按约 70ms 节流，仅在载荷在线（<c>!_dwmFallback</c>）时调用。
     /// </summary>
-    private void PushDwmOverlay(Avalonia.Rect pxRect, double scale)
+    private void PushDwmOverlay(double scale)
     {
         var now = Environment.TickCount64;
         if (now - _ovAt < 70)
@@ -2436,38 +2434,39 @@ public sealed class LiquidGlassSurface : Control
                 return;
             }
 
-            // VisualBrush 以 Visual 自己的 Bounds 左上角为源原点。直接喂 TopLevel（主窗口）时，
-            // 窗口的 Bounds 左上角是它在屏幕上的位置（DIP），内容画进位图后会被平移成「屏幕坐标」：
-            // CI 实测窗口在 (-51,-51) 时，位图 (479,11) 处的文字对应屏幕 (479,11)，与 header 里
-            // 写的窗口原点 (-51,-51) 相差整整一个窗口位置，载荷按 header 采样就会错位（文字仍被磨砂）；
-            // 而且窗口不在屏幕原点时，靠右/靠下的内容还会被位图边缘裁掉。
-            // 改喂窗口内容根（Bounds 原点为 0,0）：内容落回窗口内坐标，与 header 的屏幕原点配套。
-            Visual visual = top;
-            if (top is Window window && window.Content is Visual content &&
-                content.Bounds.X == 0 && content.Bounds.Y == 0)
+            // 位图抓的是主窗口的可视内容，坐标是「窗口内物理像素」：原点必须是窗口自身的屏幕原点。
+            // 不能拿玻璃表面（LiquidGlassSurface）的屏幕矩形当原点——表面比窗口大一圈（外扩弹簧余量），
+            // CI 实测窗口=(0,0) 1920×168、表面=(-51,-51) 2022×238，按表面原点写 header 会让载荷
+            // 采样掩膜整体错位 (51,51)，还原落到玻璃之外，玻璃上的文字就一直是被磨砂的糊块。
+            var topHwnd = top.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (topHwnd == IntPtr.Zero || !Win32.GetWindowRect(topHwnd, out var wrc))
             {
-                visual = content;
+                return;
             }
 
-            var w = Math.Max(1, (int)Math.Round(pxRect.Width));
-            var h = Math.Max(1, (int)Math.Round(pxRect.Height));
+            // 直接渲染主窗口（TopLevel）：内容坐标系即窗口内 DIP，从窗口左上角 (0,0) 起铺满整窗。
+            Visual visual = top;
+
+            var w = Math.Max(1, wrc.Right - wrc.Left);
+            var h = Math.Max(1, wrc.Bottom - wrc.Top);
             if (w > 4096 || h > 4096)
             {
                 return;
             }
 
-            // 位图按窗口物理像素尺寸建、使用默认 96 DPI；VisualBrush 绘制窗口时已包含窗口的
-            // 渲染缩放（输出即物理像素），因此必须按 1:1 平铺，不能再拉伸填满矩形，否则会被
-            // 二次放大成 1.6 倍。
-            if (_ovRtb == null || _ovW != w || _ovH != h)
+            // 位图按窗口物理像素尺寸建；DPI 取 96×屏幕缩放，使绘制上下文的 1 DIP 正好落到屏幕缩放个物理像素。
+            // VisualBrush 内容按 DIP 铺进 (0,0,w/rs,h/rs)，不拉伸（Stretch.None），100% 缩放下即 1:1。
+            var rs = top.RenderScaling > 0.05 ? top.RenderScaling : 1.0;
+            if (_ovRtb == null || _ovW != w || _ovH != h || Math.Abs(_ovRs - rs) > 0.001)
             {
                 _ovRtb?.Dispose();
                 _ovWb?.Dispose();
-                _ovRtb = new RenderTargetBitmap(new PixelSize(w, h));
+                _ovRtb = new RenderTargetBitmap(new PixelSize(w, h), new Vector(96.0 * rs, 96.0 * rs));
                 _ovWb = new WriteableBitmap(new PixelSize(w, h), new Vector(96, 96),
                     Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
                 _ovW = w;
                 _ovH = h;
+                _ovRs = rs;
                 _ovBuf = new byte[w * h * 4];
             }
 
@@ -2479,7 +2478,7 @@ public sealed class LiquidGlassSurface : Control
                     AlignmentX = AlignmentX.Left,
                     AlignmentY = AlignmentY.Top,
                 };
-                ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w, h));
+                ctx.DrawRectangle(brush, null, new Avalonia.Rect(0, 0, w / rs, h / rs));
             }
 
             var buf = _ovBuf!;
@@ -2522,8 +2521,8 @@ public sealed class LiquidGlassSurface : Control
             BitConverter.GetBytes(_ovVersion).CopyTo(header, 4);
             BitConverter.GetBytes(w).CopyTo(header, 8);
             BitConverter.GetBytes(h).CopyTo(header, 12);
-            BitConverter.GetBytes((int)Math.Round(pxRect.X)).CopyTo(header, 16);
-            BitConverter.GetBytes((int)Math.Round(pxRect.Y)).CopyTo(header, 20);
+            BitConverter.GetBytes(wrc.Left).CopyTo(header, 16);
+            BitConverter.GetBytes(wrc.Top).CopyTo(header, 20);
             _ovStream.Seek(0, System.IO.SeekOrigin.Begin);
             _ovStream.Write(header, 0, header.Length);
             _ovStream.Flush();
