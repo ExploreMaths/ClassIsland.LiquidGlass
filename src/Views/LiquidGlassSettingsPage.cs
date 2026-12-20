@@ -526,7 +526,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// <summary>设置页顶部的黄色提醒块：开启「阻止截图」时玻璃背景会变黑，右侧按钮跳到该开关。</summary>
     private static Control CaptureBlockingNotice()
     {
-        var icon = VectorIcon(WarningIconData, 18);
+        var icon = GlyphIcon("\uE7BA", 18);
         icon.VerticalAlignment = VerticalAlignment.Top;
         icon.Margin = new Thickness(0, 2, 10, 0);
 
@@ -837,10 +837,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             };
             var copy = new Button
             {
-                // 正方形图标按钮：复制用矢量图标，已复制用对勾矢量（1 秒后恢复），悬停有文字提示。
-                // 不用 Segoe Fluent Icons 字形：部分机器上该字体缺失/被替换，U+E8C8 会回退成别的
-                // 字体里的「30 FPS」字样（用户实拍反馈），矢量 Path 不依赖任何图标字体。
-                Content = VectorIcon(CopyIconData, 16),
+                // 正方形图标按钮：复制 U+E8C8，已复制对勾 U+E73E（1 秒后恢复），悬停有文字提示。
+                // 字形字体统一走 GlyphIcon（SymbolThemeFontFamily 资源），不手写字体名。
+                Content = GlyphIcon("\uE8C8", 16),
                 Width = 34,
                 Height = 34,
                 Padding = new Thickness(0),
@@ -859,12 +858,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 }
 
                 await target.Clipboard.SetTextAsync(result.Url);
-                copy.Content = VectorIcon(CheckIconData, 16);
+                copy.Content = GlyphIcon("\uE73E", 16);
                 ToolTip.SetTip(copy, "已复制");
 
                 // 一秒后恢复复制图标。
                 await Task.Delay(1000);
-                copy.Content = VectorIcon(CopyIconData, 16);
+                copy.Content = GlyphIcon("\uE8C8", 16);
                 ToolTip.SetTip(copy, "复制");
             };
 
@@ -899,30 +898,23 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
     }
 
-    // Fluent UI System Icons（24 网格）矢量路径：不依赖 Segoe Fluent Icons 字体，任何系统都能画对。
-    private const string CopyIconData =
-        "M4 3 h7 a2 2 0 0 1 2 2 v1 h-1.5 v-1 a.5 .5 0 0 0 -.5 -.5 h-7 a.5 .5 0 0 0 -.5 .5 v7 a.5 .5 0 0 0 .5 .5 h1 v1.5 h-1 a2 2 0 0 1 -2 -2 v-7 a2 2 0 0 1 2 -2 z " +
-        "M8 7 h8 a2 2 0 0 1 2 2 v7 a2 2 0 0 1 -2 2 h-8 a2 2 0 0 1 -2 -2 v-7 a2 2 0 0 1 2 -2 z " +
-        "M8 8.5 a.5 .5 0 0 0 -.5 .5 v7 a.5 .5 0 0 0 .5 .5 h8 a.5 .5 0 0 0 .5 -.5 v-7 a.5 .5 0 0 0 -.5 -.5 h-8 z";
-
-    private const string CheckIconData =
-        "M9.5 16.25 a.75 .75 0 0 1 -.53 -.22 l-4.5 -4.5 a.75 .75 0 0 1 1.06 -1.06 L9.5 14.44 l8.47 -8.47 a.75 .75 0 0 1 1.06 1.06 l-9 9 a.75 .75 0 0 1 -.53 .22 Z";
-
-    private const string WarningIconData =
-        "M10.91 2.78 a1.25 1.25 0 0 1 2.18 0 l9.25 16.5 A1.25 1.25 0 0 1 21.25 21 H2.75 a1.25 1.25 0 0 1 -1.09 -1.72 l9.25 -16.5 Z " +
-        "M12 4.27 L3.62 19.25 h16.76 L12 4.27 Z " +
-        "M12 9.5 a.75 .75 0 0 1 .75 .75 v4 a.75 .75 0 0 1 -1.5 0 v-4 A.75 .75 0 0 1 12 9.5 Z " +
-        "M12 18 a1 1 0 1 0 0 -2 a1 1 0 0 0 0 2 Z";
-
-    /// <summary>矢量图标（PathIcon 的前景随按钮/正文前景色继承，和文字同色）。</summary>
-    private static PathIcon VectorIcon(string data, double size) => new()
+    /// <summary>
+    /// 字形图标：字体不写死，绑定宿主的 SymbolThemeFontFamily 主题资源（Segoe Fluent Icons，
+    /// 缺字体时按资源里的回退链退到 Segoe MDL2 Assets），和 ClassIsland 自身图标同一套。
+    /// 之前手写 "Segoe Fluent Icons" 时，缺该字体的机器上 U+E8C8 会回退成「30 FPS」。
+    /// </summary>
+    private static TextBlock GlyphIcon(string glyph, double size)
     {
-        Data = Geometry.Parse(data),
-        Width = size,
-        Height = size,
-        HorizontalAlignment = HorizontalAlignment.Center,
-        VerticalAlignment = VerticalAlignment.Center
-    };
+        var icon = new TextBlock
+        {
+            Text = glyph,
+            FontSize = size,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        icon[!TextBlock.FontFamilyProperty] = new DynamicResourceExtension("SymbolThemeFontFamily");
+        return icon;
+    }
 
     /// <summary>没有对话框可用时的兜底提示。</summary>
     private static void ShowTip(Control anchor, string message)
