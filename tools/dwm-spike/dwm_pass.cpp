@@ -60,6 +60,8 @@ static ID3D11Texture2D* g_pendingTarget = nullptr;
 static D3D11_TEXTURE2D_DESC g_pendingDesc = {};
 static volatile LONG g_hasPendingTarget = 0;
 static volatile LONG g_ready = 0;
+// 图形设备被移除（DXGI_ERROR_DEVICE_REMOVED）后置 1：旧设备上的资源全部作废，等新上下文被重新捕获。
+static volatile LONG g_devLost = 0;
 static volatile LONG g_stop = 0;
 // 崩溃定位：记录当前执行阶段；配合 payload_veh 判断崩溃发生在哪一步。
 static volatile const char* g_stage = "boot";
@@ -568,11 +570,13 @@ extern "C" void DwmCtxTick(void* self, int slot)
 
     if (!g_ctx && ctxType == D3D11_DEVICE_CONTEXT_IMMEDIATE)
     {
+        const LONG relost = InterlockedExchange(&g_devLost, 0);
         g_ctx = (ID3D11DeviceContext*)self;
         g_ctxTid = (LONG)GetCurrentThreadId();
         InterlockedExchange(&g_ready, 1);
-        logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu，视图数 %llu）",
-             self, slot, (unsigned long)GetCurrentThreadId(), (unsigned long long)numViews);
+        logf("捕获到 dwm 的立即上下文 %p（来自槽位 %d，线程 %lu，视图数 %llu）%s",
+             self, slot, (unsigned long)GetCurrentThreadId(), (unsigned long long)numViews,
+             relost ? "（设备移除后重新捕获）" : "");
     }
 
     if (slot == 46 || slot == 47 || slot == 57)
@@ -2297,6 +2301,77 @@ static void glass_slot_reset(GlassTargetSlot& s)
     s.stamp = 0;
 }
 
+/// 图形设备被移除（DXGI_ERROR_DEVICE_REMOVED）之后，旧上下文/旧设备上的调用全部不可信。
+/// E2E run 50585968131 实测：05:37:59.204 设备被移除 → 载荷仍拿旧上下文「dxgi 内部 Present 入口处重画
+/// 绘制=1 探针 前=-1 后=-1」→ 05:37:59.673 DWM 以 0x087A0001 崩溃重启，新 dwm 没有载荷、玻璃整块消失。
+/// 这里一旦确认设备被移除，就把管线/槽位/目标上的旧资源全部松开并清空 g_ctx 与 g_ready：
+/// 等 DWM 建出新设备、新上下文第一次经过挂钩时由 DwmCtxTick 重新捕获（同时清掉 g_devLost），
+/// 再由 prepare()/glass_pipe_ensure() 在新设备上重建整条管线。
+static bool glass_device_gone()
+{
+    if (InterlockedCompareExchange(&g_devLost, 0, 0) != 0) return true;
+    if (!g_dev) return false;
+    // 只在捕获到的合成线程上判定并清理状态：dcomp 线程（109 钩子）也会进来，不能和合成线程并发改状态。
+    if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return false;
+    const HRESULT rr = g_dev->GetDeviceRemovedReason();
+    if (rr == S_OK) return false;
+    if (InterlockedExchange(&g_devLost, 1) != 0) return true;
+    logf("玻璃管线：图形设备已移除 hr=0x%08lX，作废旧管线等待新设备", (unsigned long)rr);
+    STAGE("device-lost");
+    // 管线共享资源与着色器（都建在旧设备上）
+    if (g_pipe.vs) { g_pipe.vs->Release(); g_pipe.vs = nullptr; }
+    if (g_pipe.psDown) { g_pipe.psDown->Release(); g_pipe.psDown = nullptr; }
+    if (g_pipe.psBlur) { g_pipe.psBlur->Release(); g_pipe.psBlur = nullptr; }
+    if (g_pipe.psBlur9) { g_pipe.psBlur9->Release(); g_pipe.psBlur9 = nullptr; }
+    if (g_pipe.psShadow) { g_pipe.psShadow->Release(); g_pipe.psShadow = nullptr; }
+    if (g_pipe.psInner) { g_pipe.psInner->Release(); g_pipe.psInner = nullptr; }
+    if (g_pipe.psComp) { g_pipe.psComp->Release(); g_pipe.psComp = nullptr; }
+    if (g_pipe.psOverlay) { g_pipe.psOverlay->Release(); g_pipe.psOverlay = nullptr; }
+    if (g_pipe.cb) { g_pipe.cb->Release(); g_pipe.cb = nullptr; }
+    if (g_pipe.smp) { g_pipe.smp->Release(); g_pipe.smp = nullptr; }
+    if (g_pipe.rs) { g_pipe.rs->Release(); g_pipe.rs = nullptr; }
+    if (g_pipe.bsPremul) { g_pipe.bsPremul->Release(); g_pipe.bsPremul = nullptr; }
+    if (g_pipe.frameRtv) { g_pipe.frameRtv->Release(); g_pipe.frameRtv = nullptr; }
+    g_pipe.source.release(); g_pipe.down.release(); g_pipe.mid.release(); g_pipe.bg.release(); g_pipe.zero.release();
+    g_pipe.shA.release(); g_pipe.shB.release(); g_pipe.inA.release(); g_pipe.inB.release();
+    g_pipe.shW = g_pipe.shH = 0;
+    g_pipe.lumTex.release();
+    if (g_pipe.lumStage) { g_pipe.lumStage->Release(); g_pipe.lumStage = nullptr; }
+    g_pipe.lumPending = false;
+    if (g_pipe.ovSrv) { g_pipe.ovSrv->Release(); g_pipe.ovSrv = nullptr; }
+    if (g_pipe.ovTex) { g_pipe.ovTex->Release(); g_pipe.ovTex = nullptr; }
+    g_pipe.ovW = g_pipe.ovH = 0;
+    g_pipe.ovVer = 0;
+    g_pipe.ovValid = false;
+    if (g_pipe.clean) { g_pipe.clean->Release(); g_pipe.clean = nullptr; }
+    if (g_pipe.out) { g_pipe.out->Release(); g_pipe.out = nullptr; }
+    g_pipe.ready = false;
+    g_pipe.W = g_pipe.H = 0;
+    g_pipe.cleanValid = false;
+    g_pipe.probeValid = false;
+    g_pipe.lastUsed = 0;
+    g_pipe.rebasePending = false;
+    // 槽位（按目标隔离的 clean/out/探测点）
+    for (int i = 0; i < GLASS_SLOT_N; i++) glass_slot_reset(g_slots[i]);
+    g_slotCur = -1;
+    g_slotClock = 0;
+    // 目标与候选纹理（候选只存了裸指针，不清的话设备移除后会回读已释放的旧纹理）
+    if (g_pendingTarget) { g_pendingTarget->Release(); g_pendingTarget = nullptr; }
+    InterlockedExchange(&g_hasPendingTarget, 0);
+    if (g_rtTex) { g_rtTex->Release(); g_rtTex = nullptr; }
+    if (g_band) { g_band->Release(); g_band = nullptr; }
+    g_rtDesc = {};
+    g_bandX = g_bandY = 0;
+    InterlockedExchange(&g_knownTexN, 0);
+    InterlockedExchange(&g_candN, 0);
+    // 松开旧设备并停止一切绘制，等新上下文被重新捕获
+    if (g_dev) { g_dev->Release(); g_dev = nullptr; }
+    g_ctx = nullptr;
+    InterlockedExchange(&g_ready, 0);
+    InterlockedExchange(&g_lastRealBindTick, 0);
+    return true;
+}
+
 static int glass_slot_find(ID3D11Texture2D* tex)
 {
     if (!tex) return -1;
@@ -3717,6 +3792,7 @@ extern "C" void DwmPassTick(void* self)
 
     if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
     if (!g_ctx) return;
+    if (glass_device_gone()) return;
 
     // 换壁纸时 DWM 会重建呈现资源：新目标可能没有经过挂钩的绑定槽位（或绑定早于挂钩生效），
     // 只靠绑定回调跟不到它，结果载荷继续画进已经不上屏的旧纹理，屏幕上的玻璃就整块消失。
@@ -4681,6 +4757,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     if (c <= 2) log_raw_stack("110返回");
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (glass_device_gone()) return;
     InterlockedExchange(&g_inPayload, 1);
     const UINT n = glass_restore_bands_to_rt();
     LONG copied = 0;
@@ -4789,6 +4866,7 @@ extern "C" void DwmDxgiPresentTick(void* swapchain)
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_dev) return;
     if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    if (glass_device_gone()) return;
     InterlockedExchange(&g_inPayload, 1);
     __try
     {
@@ -4856,6 +4934,7 @@ extern "C" void DwmInnerPresentPreTick(void)
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_dev) return;
     if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    if (glass_device_gone()) return;
     const int st = glass_probe_state();
     if (st == 1) return;
     InterlockedExchange(&g_inPayload, 1);
@@ -4935,6 +5014,7 @@ extern "C" void DwmInnerPresentPostTick(void)
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_dev || !g_pipe.out) return;
     if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+    if (glass_device_gone()) return;
     InterlockedExchange(&g_inPayload, 1);
     __try
     {
@@ -5044,6 +5124,7 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
         logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (glass_device_gone()) return;
     // 这里不做任何状态改动，也不重跑着色器：只把上次画好的玻璃条带从输出纹理拷回渲染目标。
     InterlockedExchange(&g_inPayload, 1);
     const UINT n = glass_restore_bands_to_rt();
@@ -5093,6 +5174,7 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
     }
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (glass_device_gone()) return;
     InterlockedExchange(&g_inPayload, 1);
     const UINT n = glass_restore_bands_to_rt();
     InterlockedExchange(&g_inPayload, 0);
@@ -5225,6 +5307,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     const LONG n = InterlockedIncrement(&hits[id]);
     // 各钩子的命中计数（写到全局，供载荷存活日志汇总，便于发现换壁纸后是否换了一条呈现路径）。
     if (n <= 4000000) InterlockedIncrement(&g_hookHits[id]);
+    if (glass_device_gone()) return;
     // 诊断·重绘定位：上一帧玻璃画完后在探测点留下的像素，如果在某次钩子命中时已经变了，
     // 说明渲染目标是在这次钩子之前（或在它的函数体内）被合成器重写成干净画面的。
     // 每个绘制周期只探测一次：发现变化后清掉 probeValid，等下一次绘制重新记录。
