@@ -10,6 +10,11 @@
 // 逐帧轨迹模式：ddcap trace <out.csv> <durationMs> <x,y> [x,y ...]
 //   持续抓取 durationMs 毫秒内每一帧 DD 画面，逐帧把每个采样点的 RGB 写进 CSV（首列 t_ms 为抓到此帧的时刻）。
 //   用于「同帧」判定：背景整块翻转时，比对壁纸点与玻璃点是否在同一帧切换（玻璃比画面慢 1 帧会出现错帧）。
+//
+// 稳态闪耀模式：ddcap flick <out.csv> <durationMs> <gx> <rx> <y0> <y1>
+//   连续抓取 durationMs 内每一帧 DD 画面，逐帧把「玻璃列 x=gx」与「裸壁纸列 x=rx」在 y0..y1 行上的
+//   平均色差（逐行 |dR|+|dG|+|dB| 求均值）写进 CSV：t_ms,diff,meanR,meanG,meanB。
+//   玻璃在时两列存在固定色差；玻璃没画上屏/被覆盖时两列同色，diff≈0。用来逐帧判「玻璃是否在闪」。
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -29,9 +34,15 @@ internal static unsafe class Program
 
         var outPath = args[0];
         var traceMode = outPath == "trace";
+        var flickMode = outPath == "flick";
         if (traceMode && args.Length < 4)
         {
             Console.WriteLine("usage: ddcap trace <out.csv> <durationMs> <x,y> [x,y ...]");
+            return 1;
+        }
+        if (flickMode && args.Length < 7)
+        {
+            Console.WriteLine("usage: ddcap flick <out.csv> <durationMs> <gx> <rx> <y0> <y1>");
             return 1;
         }
 
@@ -39,7 +50,17 @@ internal static unsafe class Program
         // 所以 waitMs 不能在分支之前直接 int.Parse(args[1])——那会把 CSV 路径当数字解析。
         int waitMs;
         var samples = new List<(int X, int Y)>();
-        if (traceMode)
+        int flickGx = 0, flickRx = 0, flickY0 = 0, flickY1 = 0;
+        if (flickMode)
+        {
+            outPath = args[1];
+            waitMs = int.Parse(args[2]);
+            flickGx = int.Parse(args[3]);
+            flickRx = int.Parse(args[4]);
+            flickY0 = int.Parse(args[5]);
+            flickY1 = int.Parse(args[6]);
+        }
+        else if (traceMode)
         {
             outPath = args[1];
             waitMs = int.Parse(args[2]);
@@ -133,6 +154,10 @@ internal static unsafe class Program
                 if (traceMode)
                 {
                     return RunTrace(device, context, dup, outPath, waitMs, samples);
+                }
+                if (flickMode)
+                {
+                    return RunFlick(device, context, dup, outPath, waitMs, flickGx, flickRx, flickY0, flickY1);
                 }
 
                 var sw = Stopwatch.StartNew();
@@ -293,6 +318,86 @@ internal static unsafe class Program
         staging?.Dispose();
         writer.Flush();
         Console.WriteLine($"DDCAP trace ok frames={frames} file={csvPath} durationMs={durationMs}");
+        return frames > 0 ? 0 : 4;
+    }
+
+    // 稳态闪耀模式：durationMs 内每来一帧 DD 画面，就把「玻璃列 x=gx」与「裸壁纸列 x=rx」各 1 像素宽的
+    // 竖条（y0..y1）CopySubresourceRegion 到一张 2×(y1-y0) 的 staging 纹理里，逐行求两列的平均色差。
+    // 玻璃在时两列有固定色差（红底约 4.7、蓝底约 9.7）；玻璃没画上屏或被覆盖时两列同色，diff≈0。
+    private static unsafe int RunFlick(ID3D11Device device, ID3D11DeviceContext context, IDXGIOutputDuplication dup,
+        string csvPath, int durationMs, int gx, int rx, int y0, int y1)
+    {
+        var h = y1 - y0;
+        if (gx < 0 || rx < 0 || h <= 0)
+        {
+            Console.WriteLine("DDCAP flick bad-args");
+            return 1;
+        }
+        var sw = Stopwatch.StartNew();
+        ID3D11Texture2D? staging = null;
+        var frames = 0;
+        using var writer = new StreamWriter(csvPath, false, new UTF8Encoding(false));
+        writer.WriteLine("t_ms,diff,meanR,meanG,meanB");
+        while (sw.ElapsedMilliseconds < durationMs)
+        {
+            var res = dup.AcquireNextFrame(100, out _, out var resource);
+            if (res.Failure || resource == null) continue;
+            try
+            {
+                using var tex = resource.QueryInterface<ID3D11Texture2D>();
+                var desc = tex.Description;
+                if (gx >= (int)desc.Width || rx >= (int)desc.Width || y1 > (int)desc.Height) continue;
+                if (staging == null)
+                {
+                    staging = device.CreateTexture2D(new Texture2DDescription
+                    {
+                        Width = 2,
+                        Height = (uint)h,
+                        MipLevels = 1,
+                        ArraySize = 1,
+                        Format = desc.Format,
+                        SampleDescription = new SampleDescription(1, 0),
+                        Usage = ResourceUsage.Staging,
+                        BindFlags = BindFlags.None,
+                        CPUAccessFlags = CpuAccessFlags.Read,
+                        MiscFlags = ResourceOptionFlags.None
+                    });
+                }
+
+                context.CopySubresourceRegion(staging, 0, 0, 0, 0, tex, 0, new Vortice.Mathematics.Box(gx, y0, 0, gx + 1, y1, 1));
+                context.CopySubresourceRegion(staging, 0, 1, 0, 0, tex, 0, new Vortice.Mathematics.Box(rx, y0, 0, rx + 1, y1, 1));
+                var mapped = context.Map(staging, 0, MapMode.Read);
+                var pitch = (int)mapped.RowPitch;
+                byte* p = (byte*)mapped.DataPointer;
+                double sum = 0;
+                double sr = 0, sg = 0, sb = 0;
+                var cnt = 0;
+                for (var i = 0; i < h; i += 2)
+                {
+                    var row = p + i * pitch;
+                    int gb = row[0], gg = row[1], gr = row[2];
+                    int rb = row[4], rg = row[5], rr = row[6];
+                    sum += Math.Abs(gr - rr) + Math.Abs(gg - rg) + Math.Abs(gb - rb);
+                    sr += gr; sg += gg; sb += gb;
+                    cnt++;
+                }
+
+                context.Unmap(staging, 0);
+                var diff = cnt > 0 ? sum / (cnt * 3.0) : 0;
+                writer.WriteLine(string.Format(System.Globalization.CultureInfo.InvariantCulture,
+                    "{0:F1},{1:F2},{2:F1},{3:F1},{4:F1}",
+                    sw.Elapsed.TotalMilliseconds, diff, cnt > 0 ? sr / cnt : 0, cnt > 0 ? sg / cnt : 0, cnt > 0 ? sb / cnt : 0));
+                frames++;
+            }
+            finally
+            {
+                dup.ReleaseFrame();
+            }
+        }
+
+        staging?.Dispose();
+        writer.Flush();
+        Console.WriteLine($"DDCAP flick ok frames={frames} file={csvPath} durationMs={durationMs}");
         return frames > 0 ? 0 : 4;
     }
 
