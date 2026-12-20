@@ -38,10 +38,9 @@ public class LineGlassExpander : SettingsExpander
         Description = "该行是否显示玻璃。只有显示与不显示两种状态，与任何透明度设置无关。";
         IconSource = new FluentIconSource("\uEE69");
 
+        // 不设 OnContent/OffContent：沿用宿主 StylesBase.axaml 给所有 ToggleSwitch 的「开 / 关」文本。
         _toggle = new ToggleSwitch
         {
-            OnContent = "",
-            OffContent = "",
             VerticalAlignment = VerticalAlignment.Center
         };
         _toggle.PropertyChanged += OnTogglePropertyChanged;
