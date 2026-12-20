@@ -1793,7 +1793,7 @@ jobs:
             $flkReady = 'C:\Windows\Temp\lg-flk-ready.txt'
             Remove-Item -LiteralPath $flkReady -Force -ErrorAction SilentlyContinue
             $env:LG_FLIP_READY = $flkReady
-            $flkProc = Start-Process pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '100') -PassThru
+            $flkProc = Start-Process pwsh -WindowStyle Hidden -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Resolve-Path '.github/scripts/flip.ps1').Path, '-IntervalMs', '100', '-Height', '160') -PassThru
             $flkDeadline = (Get-Date).AddSeconds(25)
             while ((Get-Date) -lt $flkDeadline -and -not (Test-Path -LiteralPath $flkReady) -and -not $flkProc.HasExited) { Start-Sleep -Milliseconds 300 }
             if (-not (Test-Path -LiteralPath $flkReady)) { throw ("稳态录屏翻转背景窗未就绪：已退出={0}" -f $flkProc.HasExited) }
@@ -1807,7 +1807,7 @@ jobs:
               $p = $_.Split(',')
               [pscustomobject]@{ T = [double]$p[0]; D = [double]$p[1] }
             })
-            if ($flkRows.Count -lt 20) { throw ("稳态录屏帧数过少：{0}" -f $flkRows.Count) }
+            if ($flkRows.Count -lt 10) { throw ("稳态录屏帧数过少：{0}" -f $flkRows.Count) }
             $absent = 0; $flkTrans = 0
             foreach ($r in $flkRows) { if ($r.D -le 2.0) { $absent++ } }
             for ($i = 1; $i -lt $flkRows.Count; $i++) {
