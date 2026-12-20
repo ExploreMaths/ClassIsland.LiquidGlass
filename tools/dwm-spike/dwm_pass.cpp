@@ -1160,6 +1160,17 @@ static bool write_bmp32(const char* path, const unsigned char* px, int w, int h,
     return true;
 }
 
+/// 把前景图层的 alpha 通道导出为 PGM（P5），供离线分析遮盖掩膜是否真的含有文字。
+static bool write_alpha_pgm(const char* path, const unsigned char* bgra, int w, int h)
+{
+    FILE* f = nullptr;
+    if (fopen_s(&f, path, "wb") != 0 || !f) return false;
+    fprintf(f, "P5\n%d %d\n255\n", w, h);
+    for (int i = 0; i < w * h; i++) fputc(bgra[(size_t)i * 4 + 3], f);
+    fclose(f);
+    return true;
+}
+
 /// 在合成帧上就地绘制一块圆角玻璃：半分辨率稠密模糊 + 圆角边缘向内折射。
 static bool apply_glass_demo()
 {
@@ -2202,6 +2213,9 @@ struct GlassPipe
     UINT ovVer = 0;
     bool ovValid = false;
     std::vector<unsigned char> ovBuf;
+    // 诊断：本版前景图层里 alpha 最大的像素（换算到渲染目标/屏幕坐标），叠加后回读该点校验。
+    int ovPX = -1, ovPY = -1;
+    UINT ovMaxA = 0;
 
     // 上一帧「画玻璃之前」的整帧备份。dwm 是按脏矩形增量合成的，我们上一帧画上去的玻璃
     // 会留在这一帧的渲染目标里；若直接拿它当背景采样，就会把玻璃自己截进去，
@@ -3593,6 +3607,35 @@ static bool glass_pipe_frame()
                                 g_pipe.ovValid = true;
                                 static bool ovShown = false;
                                 if (!ovShown) { ovShown = true; logf("玻璃管线：前景图层已接上 %dx%d 原点=%d,%d", ow, oh, oox, ooy); }
+                                // 诊断：前景图层的 alpha 即「宿主内容遮盖掩膜」。若它全为 0（离屏渲染没有
+                                // 画出任何东西），掩膜就不会遮出任何文字，玻璃上只剩被磨砂的字。
+                                const unsigned char* pb = g_pipe.ovBuf.data();
+                                const size_t np = (size_t)ow * (size_t)oh;
+                                unsigned int maxA = 0, nz = 0, hi = 0;
+                                int mx = -1, my = -1;
+                                for (size_t p = 0; p < np; p++)
+                                {
+                                    const unsigned int a = pb[p * 4 + 3];
+                                    if (a > maxA) { maxA = a; mx = (int)(p % (size_t)ow); my = (int)(p / (size_t)ow); }
+                                    if (a > 8) { nz++; if (a > 128) hi++; }
+                                }
+                                g_pipe.ovMaxA = maxA;
+                                g_pipe.ovPX = mx >= 0 ? mx + oox : -1;
+                                g_pipe.ovPY = my >= 0 ? my + ooy : -1;
+                                static LONG ovStatLogs = 0;
+                                const LONG sl = InterlockedIncrement(&ovStatLogs);
+                                if (sl <= 4 || sl % 300 == 0)
+                                {
+                                    logf("前景图层数据：%dx%d 版本=%u 最大alpha=%u 非零=%u 高alpha=%u 峰值掩膜点=%d,%d 屏幕点=%d,%d",
+                                         ow, oh, ver, maxA, nz, hi, mx, my, g_pipe.ovPX, g_pipe.ovPY);
+                                }
+                                static bool ovDumped = false;
+                                if (!ovDumped)
+                                {
+                                    ovDumped = true;
+                                    const bool okDump = write_alpha_pgm("C:\\Windows\\Temp\\dwm-overlay-alpha.pgm", pb, ow, oh);
+                                    logf("前景图层诊断：alpha 掩膜导出 pgm=%d", (int)okDump);
+                                }
                             }
                         }
                     }
@@ -3631,6 +3674,20 @@ static bool glass_pipe_frame()
                         bindCommon();
                     }
                     g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+
+                    // 诊断：取掩膜峰值像素回读渲染目标，确认叠加真的把该点还原成了画前整帧的颜色
+                    // （rt 应与 src 一致）。若 rt 仍是玻璃色，说明叠加着色器没有生效。
+                    static LONG ovChk = 0;
+                    if (g_pipe.ovMaxA > 128 && g_pipe.ovPX >= 0 && g_pipe.ovPY >= 0 &&
+                        g_pipe.ovPX < (int)W && g_pipe.ovPY < (int)H && InterlockedIncrement(&ovChk) <= 4)
+                    {
+                        unsigned char rtPx[4] = {}, srcPx[4] = {};
+                        const bool gotRt = read_pixel_fast(g_rtTex, (UINT)g_pipe.ovPX, (UINT)g_pipe.ovPY, rtPx);
+                        const bool gotSrc = g_pipe.source.tex && read_pixel_at(g_pipe.source.tex, (UINT)g_pipe.ovPX, (UINT)g_pipe.ovPY, srcPx);
+                        logf("前景叠加校验：点=%d,%d rt=%02X%02X%02X%02X src=%02X%02X%02X%02X 回读=%d/%d",
+                             g_pipe.ovPX, g_pipe.ovPY, rtPx[0], rtPx[1], rtPx[2], rtPx[3],
+                             srcPx[0], srcPx[1], srcPx[2], srcPx[3], (int)gotRt, (int)gotSrc);
+                    }
                 }
             }
         }

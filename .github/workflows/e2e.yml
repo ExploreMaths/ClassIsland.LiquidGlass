@@ -2067,7 +2067,7 @@ jobs:
         run: |
           # 载荷跑在 dwm.exe 里（SYSTEM，会话 2），落盘位置固定为 C:\Windows\Temp，
           # 不能按 runner 自己的 $env:TEMP 去找。
-          foreach ($n in 'dwm-glass.bmp', 'dwm-src.bmp') {
+          foreach ($n in 'dwm-glass.bmp', 'dwm-src.bmp', 'dwm-overlay-alpha.pgm', 'ClassIsland.LiquidGlass.dwmoverlay.bin') {
             $p = Join-Path 'C:\Windows\Temp' $n
             if (Test-Path $p) { Copy-Item -LiteralPath $p -Destination out -Force }
           }
