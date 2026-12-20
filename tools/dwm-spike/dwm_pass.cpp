@@ -3611,23 +3611,29 @@ static bool glass_pipe_frame()
                                 // 画出任何东西），掩膜就不会遮出任何文字，玻璃上只剩被磨砂的字。
                                 const unsigned char* pb = g_pipe.ovBuf.data();
                                 const size_t np = (size_t)ow * (size_t)oh;
-                                unsigned int maxA = 0, nz = 0, hi = 0;
-                                int mx = -1, my = -1;
+                                unsigned int maxA = 0, nz = 0, hi = 0, maxAOn = 0;
+                                int mx = -1, my = -1, sxOn = -1, syOn = -1;
                                 for (size_t p = 0; p < np; p++)
                                 {
                                     const unsigned int a = pb[p * 4 + 3];
-                                    if (a > maxA) { maxA = a; mx = (int)(p % (size_t)ow); my = (int)(p / (size_t)ow); }
+                                    const int px = (int)(p % (size_t)ow), py = (int)(p / (size_t)ow);
+                                    if (a > maxA) { maxA = a; mx = px; my = py; }
+                                    if (a > maxAOn && px + oox >= 0 && py + ooy >= 0 && px + oox < (int)W && py + ooy < (int)H)
+                                    {
+                                        maxAOn = a; sxOn = px + oox; syOn = py + ooy;
+                                    }
                                     if (a > 8) { nz++; if (a > 128) hi++; }
                                 }
-                                g_pipe.ovMaxA = maxA;
-                                g_pipe.ovPX = mx >= 0 ? mx + oox : -1;
-                                g_pipe.ovPY = my >= 0 ? my + ooy : -1;
+                                // 回读校验只取落在渲染目标（屏幕）范围内的峰值点。
+                                g_pipe.ovMaxA = maxAOn;
+                                g_pipe.ovPX = sxOn;
+                                g_pipe.ovPY = syOn;
                                 static LONG ovStatLogs = 0;
                                 const LONG sl = InterlockedIncrement(&ovStatLogs);
                                 if (sl <= 4 || sl % 300 == 0)
                                 {
-                                    logf("前景图层数据：%dx%d 版本=%u 最大alpha=%u 非零=%u 高alpha=%u 峰值掩膜点=%d,%d 屏幕点=%d,%d",
-                                         ow, oh, ver, maxA, nz, hi, mx, my, g_pipe.ovPX, g_pipe.ovPY);
+                                    logf("前景图层数据：%dx%d 版本=%u 最大alpha=%u 非零=%u 高alpha=%u 峰值掩膜点=%d,%d 屏幕点=%d,%d 屏内峰值=%u@%d,%d",
+                                         ow, oh, ver, maxA, nz, hi, mx, my, mx + oox, my + ooy, maxAOn, sxOn, syOn);
                                 }
                                 static bool ovDumped = false;
                                 if (!ovDumped)

@@ -2430,10 +2430,23 @@ public sealed class LiquidGlassSurface : Control
         _ovAt = now;
         try
         {
-            var visual = TopLevel.GetTopLevel(this) as Visual;
-            if (visual == null || scale <= 0.05)
+            var top = TopLevel.GetTopLevel(this);
+            if (top == null || scale <= 0.05)
             {
                 return;
+            }
+
+            // VisualBrush 以 Visual 自己的 Bounds 左上角为源原点。直接喂 TopLevel（主窗口）时，
+            // 窗口的 Bounds 左上角是它在屏幕上的位置（DIP），内容画进位图后会被平移成「屏幕坐标」：
+            // CI 实测窗口在 (-51,-51) 时，位图 (479,11) 处的文字对应屏幕 (479,11)，与 header 里
+            // 写的窗口原点 (-51,-51) 相差整整一个窗口位置，载荷按 header 采样就会错位（文字仍被磨砂）；
+            // 而且窗口不在屏幕原点时，靠右/靠下的内容还会被位图边缘裁掉。
+            // 改喂窗口内容根（Bounds 原点为 0,0）：内容落回窗口内坐标，与 header 的屏幕原点配套。
+            Visual visual = top;
+            if (top is Window window && window.Content is Visual content &&
+                content.Bounds.X == 0 && content.Bounds.Y == 0)
+            {
+                visual = content;
             }
 
             var w = Math.Max(1, (int)Math.Round(pxRect.Width));
