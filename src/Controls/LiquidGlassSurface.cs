@@ -122,6 +122,17 @@ public sealed class LiquidGlassSurface : Control
     // 主界面中有少量文本将颜色写为本地值（如「无作业日」与课表汇总），
     // 宿主切换前景色时不会一并更新，此处单独记录并校正。
     private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
+    // 「压在宿主自绘底板上的文字」（天气预警徽标「低温」等）：记录钉在 TextBlock 上的局部画刷实例，
+    // 用引用是否仍相等来判断局部值有没有被宿主换掉，而不是比颜色（比颜色会与上一档的继承值撞色）。
+    private readonly ConditionalWeakTable<TextBlock, OwnBackdropPin> _ownBackdropPinned = new();
+
+    private sealed class OwnBackdropPin
+    {
+        public OwnBackdropPin(SolidColorBrush brush) => Brush = brush;
+
+        public SolidColorBrush Brush { get; }
+    }
+
     // 行内 Run（「距上课还剩」「秒」「本节」「长」等带 l-instructive 说明样式的标签）的前景由样式类
     // 独立设置、覆盖 TextBlock 前景，仅改 TextBlock.Foreground 管不到，需单独记录与反色（Issue #4 第1条）。
     private readonly List<(WeakReference<Run> Target, IBrush? Original)> _patchedRuns = new();
@@ -1632,16 +1643,35 @@ public sealed class LiquidGlassSurface : Control
                 // 一并染成当前档位色（白字压浅色徽标）。
                 if (TryGetSiblingBackdrop(tb, out var backdropColor))
                 {
-                    LogTextSkip(tb, "自有底块");
                     var backdropLum = (0.2126 * backdropColor.R + 0.7152 * backdropColor.G + 0.0722 * backdropColor.B) / 255.0;
                     var ownColor = backdropLum < 0.5 ? Colors.White : Colors.Black;
-                    var hasLocal = tb.IsSet(TextBlock.ForegroundProperty);
-                    var matchesOwn = tb.Foreground is ISolidColorBrush ownBrush && ownBrush.Color == ownColor && ownBrush.Color.A == 255;
-                    if (!hasLocal || !matchesOwn)
+
+                    // 不能用「当前 Foreground 是否已等于 ownColor」来判断是否已钉好：
+                    // SyncTextForeground 在 ApplyWindowForegroundResources 之前跑，刚切到白档的那一拍
+                    // tb.Foreground 读到的仍是上一档（黑档）继承来的黑，与要钉的黑撞色，会被误判为已就绪
+                    // 而跳过；紧接着资源覆盖把继承值改成白，文字就被染白（94cd580 E2E 实测低温徽标仍为白字）。
+                    // 改为记住我们亲手写进去的那只画刷实例：值被宿主换掉或继承值生效后引用不再相等，立即重钉。
+                    var hasPin = _ownBackdropPinned.TryGetValue(tb, out var pin);
+                    if (hasPin && pin!.Brush.Color == ownColor)
                     {
-                        // 原先没有局部值的，还原时清掉局部值即可回到宿主默认的继承取色。
-                        RememberText(tb, hasLocal ? tb.Foreground : null);
-                        tb.Foreground = new SolidColorBrush(ownColor);
+                        if (!ReferenceEquals(tb.Foreground, pin.Brush))
+                        {
+                            tb.Foreground = pin.Brush;
+                        }
+                    }
+                    else
+                    {
+                        var pinBrush = new SolidColorBrush(ownColor);
+                        if (hasPin)
+                        {
+                            _ownBackdropPinned.Remove(tb);
+                        }
+
+                        _ownBackdropPinned.Add(tb, new OwnBackdropPin(pinBrush));
+                        // 低温这类徽标文字本来没有局部 Foreground，还原时清掉局部值即可回到继承链。
+                        RememberText(tb, null);
+                        tb.Foreground = pinBrush;
+                        LogTextSkip(tb, ownColor == Colors.Black ? "自有底块→黑字" : "自有底块→白字");
                     }
 
                     continue;
@@ -1951,6 +1981,7 @@ public sealed class LiquidGlassSurface : Control
         {
             if (target.TryGetTarget(out var tb))
             {
+                _ownBackdropPinned.Remove(tb);
                 if (original != null)
                 {
                     tb.Foreground = original;
