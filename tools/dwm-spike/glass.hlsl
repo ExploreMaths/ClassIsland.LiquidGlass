@@ -438,22 +438,18 @@ float4 PSComposite(VSOut i) : SV_TARGET
     return float4(outColor, saturate(outAlpha));
 }
 
-// —— DWM 载荷专用：把宿主前景图层（文字、图标；直通 alpha 转预乘 BGRA）叠回玻璃之上 ——
+// —— DWM 载荷专用：把宿主前景图层（文字、图标；预乘 BGRA）直接叠在玻璃之上 ——
 // 参数约定：OX/OY=条带屏幕像素原点，BX/BY=条带尺寸，SX/SY=图层尺寸，TX/TY=图层屏幕像素原点。
-// 宿主窗口自己的文字与图标由 DWM 合进帧里，玻璃采样时会把旧文字一并采进背景；
-// 若再把重新渲染的前景盖上去，就会出现两份文字。因此这里只把前景图层当作「宿主内容遮盖掩膜」：
-// 掩膜覆盖处（主机内容 alpha>0）直接还原画玻璃之前该点的整帧颜色，其余位置保持玻璃。
-// 这样文字与玻璃来自同一帧、位置严格一致，既清晰也不会有新旧文字重影。
-Texture2D<float4> SrcBg : register(t3);
+// 前景位图的 alpha 与颜色（白/黑字、反色、图标配色、字影）都来自宿主同一帧的离屏渲染，
+// 直接按预乘 alpha 混合盖到玻璃上即可；不再以 DWM 自己画进整帧里的旧文字为还原来源，
+// 这样即使宿主的位图已经更新、DWM 那一帧里还是旧的窗口内容，画面上的文字也始终来自同一版位图，
+// 不会出现「新字形+旧孔位」的半清半糊帧。
 float4 PSOverlay(VSOut i) : SV_TARGET
 {
     float2 screenPx = float2(OX, OY) + i.uv * float2(BX, BY);
     float2 op = screenPx - float2(TX, TY);
     if (op.x < 0.0 || op.y < 0.0 || op.x >= SX || op.y >= SY) return float4(0, 0, 0, 0);
-    float4 mask = Src.Sample(Samp, op / float2(max(SX, 1.0), max(SY, 1.0)));
-    float a = mask.a;
-    if (a <= 0.001) return float4(0, 0, 0, 0);
-    float2 scr = max(float2(Band0.x, Band0.y), float2(1, 1));
-    float3 bg = SrcBg.Sample(Samp, screenPx / scr).rgb;
-    return float4(bg * a, a);
+    float4 fg = Src.Sample(Samp, op / float2(max(SX, 1.0), max(SY, 1.0)));
+    if (fg.a <= 0.001) return float4(0, 0, 0, 0);
+    return fg;
 }

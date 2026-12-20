@@ -2216,6 +2216,8 @@ struct GlassPipe
     // 诊断：本版前景图层里 alpha 最大的像素（换算到渲染目标/屏幕坐标），叠加后回读该点校验。
     int ovPX = -1, ovPY = -1;
     UINT ovMaxA = 0;
+    // 诊断：该点宿主前景位图的颜色（预乘 BGRA），叠加后回读渲染目标应与它一致。
+    unsigned char ovFgB = 0, ovFgG = 0, ovFgR = 0, ovFgA = 0;
 
     // 上一帧「画玻璃之前」的整帧备份。dwm 是按脏矩形增量合成的，我们上一帧画上去的玻璃
     // 会留在这一帧的渲染目标里；若直接拿它当背景采样，就会把玻璃自己截进去，
@@ -3647,6 +3649,13 @@ static bool glass_pipe_frame()
                                 g_pipe.ovMaxA = maxAOn;
                                 g_pipe.ovPX = sxOn;
                                 g_pipe.ovPY = syOn;
+                                g_pipe.ovFgB = g_pipe.ovFgG = g_pipe.ovFgR = g_pipe.ovFgA = 0;
+                                if (sxOn >= oox && syOn >= ooy && sxOn - oox < ow && syOn - ooy < oh)
+                                {
+                                    const size_t fpi = ((size_t)(syOn - ooy) * (size_t)ow + (size_t)(sxOn - oox)) * 4;
+                                    g_pipe.ovFgB = pb[fpi]; g_pipe.ovFgG = pb[fpi + 1];
+                                    g_pipe.ovFgR = pb[fpi + 2]; g_pipe.ovFgA = pb[fpi + 3];
+                                }
                                 static LONG ovStatLogs = 0;
                                 const LONG sl = InterlockedIncrement(&ovStatLogs);
                                 // 诊断期：每次换版都记一行（带时间戳），用来核对宿主写入时刻与 DWM 组合时刻的先后。
@@ -3701,18 +3710,17 @@ static bool glass_pipe_frame()
                     }
                     g_ctx->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
 
-                    // 诊断：取掩膜峰值像素回读渲染目标，确认叠加真的把该点还原成了画前整帧的颜色
-                    // （rt 应与 src 一致）。若 rt 仍是玻璃色，说明叠加着色器没有生效。
+                    // 诊断：取前景位图 alpha 峰值像素回读渲染目标，确认叠加真的把宿主前景颜色盖上去了
+                    // （alpha=255 处预乘混合结果就是宿主位图颜色本身，rt 应与 fg 一致）。
                     static LONG ovChk = 0;
-                    if (g_pipe.ovMaxA > 128 && g_pipe.ovPX >= 0 && g_pipe.ovPY >= 0 &&
+                    if (g_pipe.ovMaxA >= 255 && g_pipe.ovPX >= 0 && g_pipe.ovPY >= 0 &&
                         g_pipe.ovPX < (int)W && g_pipe.ovPY < (int)H && InterlockedIncrement(&ovChk) <= 4)
                     {
-                        unsigned char rtPx[4] = {}, srcPx[4] = {};
+                        unsigned char rtPx[4] = {};
                         const bool gotRt = read_pixel_fast(g_rtTex, (UINT)g_pipe.ovPX, (UINT)g_pipe.ovPY, rtPx);
-                        const bool gotSrc = g_pipe.source.tex && read_pixel_at(g_pipe.source.tex, (UINT)g_pipe.ovPX, (UINT)g_pipe.ovPY, srcPx);
-                        logf("前景叠加校验：点=%d,%d rt=%02X%02X%02X%02X src=%02X%02X%02X%02X 回读=%d/%d",
+                        logf("前景叠加校验：点=%d,%d rt=%02X%02X%02X%02X fg=%02X%02X%02X%02X 回读=%d/1",
                              g_pipe.ovPX, g_pipe.ovPY, rtPx[0], rtPx[1], rtPx[2], rtPx[3],
-                             srcPx[0], srcPx[1], srcPx[2], srcPx[3], (int)gotRt, (int)gotSrc);
+                             g_pipe.ovFgB, g_pipe.ovFgG, g_pipe.ovFgR, g_pipe.ovFgA, (int)gotRt);
                     }
                 }
             }

@@ -1677,9 +1677,9 @@ jobs:
           # 前景图层（文字、图标）必须真的还原回玻璃之上：掩膜没接上、或 header 原点与位图坐标系不一致
           # 都会让还原落到玻璃之外，玻璃上的文字变成被磨砂的糊块（同址比对的单元格跳过含文字格，查不出这个）。
           if ($ptext3 -notmatch '前景图层已接上') { throw '载荷没有接上宿主前景图层：玻璃上的文字会被磨砂' }
-          $ovOk = @([regex]::Matches($ptext3, '前景叠加校验：点=\d+,\d+ rt=([0-9A-F]{8}) src=([0-9A-F]{8}) 回读=1/1') | Where-Object { $_.Groups[1].Value -eq $_.Groups[2].Value })
-          if ($ovOk.Count -lt 1) { throw '前景叠加校验未通过：掩膜峰值点的渲染结果与画前整帧不一致，文字被玻璃盖糊' }
-          Write-Host ("PASS: 前景图层已还原文字（校验 {0} 次一致）" -f $ovOk.Count)
+          $ovOk = @([regex]::Matches($ptext3, '前景叠加校验：点=\d+,\d+ rt=([0-9A-F]{8}) fg=([0-9A-F]{8}) 回读=1/1') | Where-Object { $_.Groups[1].Value -eq $_.Groups[2].Value })
+          if ($ovOk.Count -lt 1) { throw '前景叠加校验未通过：前景位图峰值点的渲染结果与宿主前景颜色不一致，文字没有叠上去' }
+          Write-Host ("PASS: 前景图层已叠上文字（校验 {0} 次一致）" -f $ovOk.Count)
 
           # ---- 实时背景更新：判定走 DXGI Desktop Duplication（真实扫描输出） ----
           # 新壁纸用高对比红蓝横条，玻璃在时带内会被模糊并带上新壁纸的主色；
