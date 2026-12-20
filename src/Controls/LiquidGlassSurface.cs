@@ -1614,12 +1614,13 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 彩色胶囊上的白字不可跟随背景亮度：「明天」「生信语体化道英数」等绘制于
-                // 自身色块之上，色块颜色与玻璃外部明暗无关。强制改为黑字将形成
-                // 「黑字压蓝绿胶囊」（实测截图），因此祖先链存在饱和背景色时直接跳过。
-                if (HasChromaticSurface(tb))
+                // 自带底色的表面上的文字不可跟随背景亮度：「明天」等彩色胶囊的颜色与玻璃外部明暗无关，
+                // 强制改为黑字会形成「黑字压蓝绿胶囊」（实测截图）；天气预警徽标「低温」这类浅色底板同理，
+                // 宿主默认就是黑字，被反成白字就变成白字压浅色徽标（看不清）。
+                // 祖先链上的饱和底色、或同一容器里排在文字之前且盖住文字的底板，都算自带底色，直接跳过。
+                if (HasSelfDrawnBackdrop(tb))
                 {
-                    LogTextSkip(tb, "彩色底");
+                    LogTextSkip(tb, "自有底块");
                     continue;
                 }
 
@@ -1731,6 +1732,94 @@ public sealed class LiquidGlassSurface : Control
             }
 
             node = node.GetVisualParent();
+        }
+
+        return false;
+    }
+
+    /// <summary>节点自身绘制的纯色底板画刷（Border/Panel/TemplatedControl/ContentPresenter 的 Background，Shape 的 Fill）。</summary>
+    private static ISolidColorBrush? GetOwnSurfaceBrush(Visual node)
+    {
+        IBrush? background = node switch
+        {
+            Border border => border.Background,
+            Panel panel => panel.Background,
+            TemplatedControl templated => templated.Background,
+            Avalonia.Controls.Presenters.ContentPresenter presenter => presenter.Background,
+            Avalonia.Controls.Shapes.Shape shape => shape.Fill,
+            _ => null
+        };
+        return background as ISolidColorBrush;
+    }
+
+    /// <summary>
+    /// 文本是否压在「宿主自绘的底板」上：祖先链上的饱和底色（「明天」等彩色胶囊），
+    /// 或同一容器内排在文字之前、覆盖文字中心的自绘底板。
+    /// 后者用于天气预警徽标（「低温」）：BorderFull 里的 Grid 底层是一块铺满两列的 Border
+    /// （Background=ControlFillColorDefaultBrush，浅色主题下约 80% 不透明的白），文字是它的
+    /// 兄弟节点而不是子节点，祖先链查不到；这块底色不随壁纸明暗变化，上面的文字（宿主默认黑字）
+    /// 也不能跟着玻璃背景反成白色，否则就是白字压浅色徽标。
+    /// 只向上看 3 层容器内的兄弟，避免一路爬到主窗口模板把整条岛屿的底板当成文字底块。
+    /// </summary>
+    private static bool HasSelfDrawnBackdrop(TextBlock tb)
+    {
+        if (HasChromaticSurface(tb))
+        {
+            return true;
+        }
+
+        Visual? node = tb;
+        for (var depth = 0; depth < 3 && node != null; depth++)
+        {
+            var parent = node.GetVisualParent();
+            if (parent is Panel panel)
+            {
+                foreach (var child in panel.GetVisualChildren())
+                {
+                    if (ReferenceEquals(child, node))
+                    {
+                        break; // 只看 z 序在文字之前（先画）的兄弟
+                    }
+
+                    if (!child.IsVisible || child.Bounds.Width < 1 || child.Bounds.Height < 1)
+                    {
+                        continue;
+                    }
+
+                    var brush = GetOwnSurfaceBrush(child);
+                    if (brush == null || brush.Color.A == 0)
+                    {
+                        continue;
+                    }
+
+                    // 底板自身（及其容器）的有效不透明度：淡到看不出底色的（如降水预警 15% 着色）不算底板，
+                    // 文字仍压在玻璃上，照常自适应。
+                    var opacity = 1.0;
+                    var v = (Visual?)child;
+                    for (var i = 0; i < 8 && v != null && !ReferenceEquals(v, node); i++, v = v.GetVisualParent())
+                    {
+                        opacity *= v.Opacity;
+                    }
+
+                    if (opacity * (brush.Color.A / 255.0) < 0.5)
+                    {
+                        continue;
+                    }
+
+                    var center = tb.TranslatePoint(new Point(tb.Bounds.Width / 2, tb.Bounds.Height / 2), child);
+                    if (center == null)
+                    {
+                        continue;
+                    }
+
+                    if (new Rect(0, 0, child.Bounds.Width, child.Bounds.Height).Contains(center.Value))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            node = parent;
         }
 
         return false;
