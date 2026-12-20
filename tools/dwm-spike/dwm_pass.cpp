@@ -2666,10 +2666,7 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     }
     D3D11_TEXTURE2D_DESC desc = {};
     tex->GetDesc(&desc);
-    // 只跟随与屏幕同尺寸的目标。E2E 取证（呈现探针）确认：换壁纸时 DWM 会临时绑一块
-    // 高 8 行（1080 -> 1088）的中间表面，它不是上屏目标——画进去屏幕上看不到；
-    // 而原来一直画着的 1080 目标仍在逐帧被合成、才是真正上屏的那块。
-    // 一旦跟着 1088 走，玻璃会整块从屏幕上消失（且再也回不到 1080），所以这里直接拒收。
+    // 只跟随与屏幕同尺寸或按行对齐分配的合成目标（见下），其余候选一律拒收。
     const UINT screenW = screen_metrics_width();
     const UINT screenH = screen_metrics_height();
     const bool screenSized = screenW > 0 && screenH > 0 && desc.Width == screenW && desc.Height == screenH;
