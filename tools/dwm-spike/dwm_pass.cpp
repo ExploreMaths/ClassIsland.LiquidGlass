@@ -48,6 +48,11 @@ static volatile LONG g_targetSwitches = 0;
 static volatile LONG g_targetRejects = 0;
 /// 最近一次跟随目标切换的触发来源（只用于日志定位：绑定槽位 / 跟随绑定 / 后备缓冲）。
 static const char* g_switchSrc = "?";
+/// 最近一次由「真实绑定事件」（挂钩的 OMSetRenderTargets 槽位，或交换链后备缓冲）驱动目标切换/投送的时刻（GetTickCount）。
+/// 这两类事件才是 DWM 当前呈现路径的直接证据；g_ctx 上读到的绑定可能是卸载阶段留下的残留绑定
+/// （例如全屏翻转窗关闭后，翻转窗的交换链缓冲仍留在上下文上，而桌面已切回主交换链缓冲），
+/// 因此「跟随绑定」只能在没有新鲜真实绑定事件时兜底，不能压过它们，否则会把自持目标拽回不再上屏的旧缓冲。
+static volatile LONG g_lastRealBindTick = 0;
 /// dwm 内新建 D3D11 设备的次数：换壁纸后 DWM 会重建呈现设备，新上下文的绑定要重新挂钩。
 static volatile LONG g_deviceCreates = 0;
 // 待切换的 DWM 桌面渲染目标：在挂钩回调里只登记并加引用，等下一次合成线程进入 PostRender 时再切换，避免在 DWM 绑定目标的调用中途释放资源。
@@ -536,7 +541,7 @@ static bool is_known_tex(const void* p)
 }
 
 static bool prepare(ID3D11RenderTargetView* bound);
-static void glass_switch_target(ID3D11RenderTargetView* rtv);
+static bool glass_switch_target(ID3D11RenderTargetView* rtv);
 static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DESC& desc);
 static void remember_cand_tex(void* p);
 static void glass_trace_dump(const char* why);
@@ -651,7 +656,8 @@ extern "C" void DwmCtxTick(void* self, int slot)
         // 已经不再显示的旧纹理，表现为玻璃突然消失。
         g_switchSrc = "绑定槽位";
         g_slotBindCtx = self;
-        glass_switch_target(rtv);
+        if (glass_switch_target(rtv))
+            InterlockedExchange(&g_lastRealBindTick, (LONG)GetTickCount());
         return;
     }
 
@@ -2655,23 +2661,23 @@ static bool glass_is_own_texture(ID3D11Texture2D* tex)
 
 /// DWM 绑定了与当前不同的桌面渲染目标：只接受与当前屏幕同尺寸、非多采样的 8 位目标。
 /// 其余候选多为合成中间表面，忽略之，避免把玻璃画到不可见的临时纹理上。
-static void glass_switch_target(ID3D11RenderTargetView* rtv)
+static bool glass_switch_target(ID3D11RenderTargetView* rtv)
 {
-    if (!rtv || !g_rtTex || !g_ctx) return;
+    if (!rtv || !g_rtTex || !g_ctx) return false;
     ID3D11Resource* res = nullptr;
     rtv->GetResource(&res);
-    if (!res) return;
+    if (!res) return false;
     ID3D11Texture2D* tex = nullptr;
     if (FAILED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&tex)) || !tex)
     {
         res->Release();
-        return;
+        return false;
     }
     res->Release();
     if (tex == g_rtTex || glass_is_own_texture(tex))
     {
         tex->Release();
-        return;
+        return false;
     }
     D3D11_TEXTURE2D_DESC desc = {};
     tex->GetDesc(&desc);
@@ -2715,7 +2721,7 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
             }
         }
         tex->Release();
-        return;
+        return false;
     }
     ID3D11Device* dev = nullptr;
     tex->GetDevice(&dev);
@@ -2723,10 +2729,11 @@ static void glass_switch_target(ID3D11RenderTargetView* rtv)
     {
         if (dev) dev->Release();
         tex->Release();
-        return;
+        return false;
     }
     dev->Release();
     glass_register_target(tex, desc);
+    return true;
 }
 
 /// 登记一次待应用的渲染目标切换，等合成线程在安全时刻换过去。
@@ -2751,6 +2758,20 @@ static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DE
 static void glass_follow_bound_target()
 {
     if (!g_ctx || !g_rtTex) return;
+    // 只在最近 1 秒内没有任何真实绑定事件（挂钩槽位绑定、交换链后备缓冲投送）时才兜底跟随上下文绑定。
+    // 真实绑定事件持续出现时，上下文上的绑定可能只是卸载/切换阶段留下的残留（翻转窗关闭后尤其明显：
+    // 残留绑定指向刚退役的翻转交换链缓冲，而桌面已回到主交换链缓冲），此时跟随它会把自持目标
+    // 拽进不再上屏的旧纹理，玻璃在屏幕上整块消失且之后每次切换都会被再拽回去。
+    const LONG rbt = InterlockedCompareExchange(&g_lastRealBindTick, 0, 0);
+    if (rbt != 0 && (DWORD)(GetTickCount() - (DWORD)rbt) < 1000)
+    {
+        static volatile LONG skipLogs = 0;
+        const LONG sl = InterlockedIncrement(&skipLogs);
+        if (sl <= 6 || (sl % 500) == 0)
+            logf("跟随绑定跳过：%lu ms 前有真实绑定事件，不覆盖当前自持目标 %p",
+                 (unsigned long)(GetTickCount() - (DWORD)rbt), (void*)g_rtTex);
+        return;
+    }
     __try
     {
         ID3D11RenderTargetView* rtv = nullptr;
@@ -4821,6 +4842,7 @@ static void glass_copy_bands_to_swapchain(const char* tag)
             if (FAILED(sc->GetBuffer(idx, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) continue;
             D3D11_TEXTURE2D_DESC bd = {};
             bb->GetDesc(&bd);
+            InterlockedExchange(&g_lastRealBindTick, (LONG)GetTickCount());
             if (bb != loggedBuf[idx])
             {
                 loggedBuf[idx] = bb;
@@ -5525,7 +5547,8 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
                                 if (InterlockedIncrement(&followLogs) <= 6)
                                     logf("交换链后备缓冲与自持目标不同，改以后备缓冲为准：%p（旧 %p）", bb, g_rtTex);
                                 g_switchSrc = "后备缓冲";
-                                glass_switch_target(rtv);
+                                if (glass_switch_target(rtv))
+                                    InterlockedExchange(&g_lastRealBindTick, (LONG)GetTickCount());
                                 rtv->Release();
                             }
                         }
