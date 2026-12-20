@@ -1,6 +1,8 @@
 using System;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -523,19 +525,47 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         Footer = footer
     };
 
-    /// <summary>设置页顶部的黄色提醒块：开启「阻止截图」时玻璃背景会变黑，右侧按钮跳到该开关。</summary>
-    private static Control CaptureBlockingNotice()
+    private Border? _captureNotice;
+    private TextBlock? _captureNoticeIcon;
+    private TextBlock? _captureNoticeTitle;
+    private Button? _captureNoticeJump;
+    private INotifyPropertyChanged? _captureSettingSource;
+
+    private const string CaptureNoticeBlockedText =
+        "ClassIsland 开启「阻止截图」后，液态玻璃背景会变黑。想看到正常的玻璃效果，请先关闭「阻止截图」。";
+
+    private const string CaptureNoticeOkText = "「阻止截图」已关闭，液态玻璃背景显示正常。";
+
+    private const string CaptureNoticeSafetyText =
+        "关闭后也不用担心被截到：使用本插件后，玻璃和主界面永远不会出现在截屏、录屏中。";
+
+    /// <summary>
+    /// 设置页顶部的「阻止截图」提醒块：开启时是黄色警告（右侧按钮跳到该开关）；
+    /// 用户关掉后不再是警告，换成普通的正常状态提示。第二行始终说明不会被截到。
+    /// </summary>
+    private Control CaptureBlockingNotice()
     {
         var icon = GlyphIcon("\uE7BA", 18);
         icon.VerticalAlignment = VerticalAlignment.Top;
         icon.Margin = new Thickness(0, 2, 10, 0);
+        _captureNoticeIcon = icon;
 
-        var text = new TextBlock
+        var title = new TextBlock
         {
-            Text = "ClassIsland 开启「阻止截图」后，液态玻璃背景会变黑。想看到正常的玻璃效果，请先关闭「阻止截图」。",
-            TextWrapping = TextWrapping.Wrap,
-            VerticalAlignment = VerticalAlignment.Center
+            Text = CaptureNoticeBlockedText,
+            TextWrapping = TextWrapping.Wrap
         };
+        _captureNoticeTitle = title;
+        var safety = new TextBlock
+        {
+            Text = CaptureNoticeSafetyText,
+            TextWrapping = TextWrapping.Wrap,
+            Opacity = 0.78,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(title);
+        text.Children.Add(safety);
         Grid.SetColumn(text, 1);
 
         var jump = new Button
@@ -544,6 +574,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(12, 0, 0, 0)
         };
+        _captureNoticeJump = jump;
         Grid.SetColumn(jump, 2);
         jump.Click += (_, _) => OpenCaptureBlockingSetting();
 
@@ -562,9 +593,91 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             Margin = new Thickness(0, 0, 0, 10),
             Child = grid
         };
-        // 与宿主自动化页的「警告」块同款：用主题里的警示底色（浅色淡黄、深色暗琥珀），随主题自动切换。
-        border[!Border.BackgroundProperty] = new DynamicResourceExtension("SystemFillColorCautionBackgroundBrush");
+        _captureNotice = border;
+        RefreshCaptureNotice();
+        WatchCaptureBlockingSetting();
         return border;
+    }
+
+    /// <summary>按宿主的「阻止截图」开关刷新提醒块：开=黄色警告，关=正常状态（不再是警告）。</summary>
+    private void RefreshCaptureNotice()
+    {
+        var blocked = ReadCaptureBlockingSetting();
+        if (_captureNotice != null)
+        {
+            _captureNotice[!Border.BackgroundProperty] = new DynamicResourceExtension(
+                blocked ? "SystemFillColorCautionBackgroundBrush" : "SystemFillColorSuccessBackgroundBrush");
+        }
+        if (_captureNoticeIcon != null) _captureNoticeIcon.Text = blocked ? "\uE7BA" : "\uE73E";
+        if (_captureNoticeTitle != null) _captureNoticeTitle.Text = blocked ? CaptureNoticeBlockedText : CaptureNoticeOkText;
+        if (_captureNoticeJump != null) _captureNoticeJump.IsVisible = blocked;
+    }
+
+    /// <summary>读取宿主设置对象（ClassIsland.Services.SettingsService.Settings），读不到返回 null。</summary>
+    private static object? TryGetHostSettings()
+    {
+        try
+        {
+            var host = IAppHost.Host;
+            if (host == null) return null;
+            var serviceType = AppDomain.CurrentDomain.GetAssemblies()
+                .Select(a =>
+                {
+                    try { return a.GetType("ClassIsland.Services.SettingsService"); }
+                    catch { return null; }
+                })
+                .FirstOrDefault(t => t != null);
+            if (serviceType == null) return null;
+            var service = host.Services?.GetService(serviceType);
+            return serviceType.GetProperty("Settings")?.GetValue(service);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>宿主设置里的 IsWindowCaptureBlockingEnabled；读不到时按开启处理（保持警告，不误报正常）。</summary>
+    private static bool ReadCaptureBlockingSetting()
+    {
+        try
+        {
+            var settings = TryGetHostSettings();
+            var value = settings?.GetType().GetProperty("IsWindowCaptureBlockingEnabled")?.GetValue(settings);
+            if (value is bool b) return b;
+        }
+        catch
+        {
+        }
+        return true;
+    }
+
+    /// <summary>订阅宿主设置变化，用户在「设置 → 窗口」切换「阻止截图」后提醒块即时更新。</summary>
+    private void WatchCaptureBlockingSetting()
+    {
+        if (_captureSettingSource != null) return;
+        if (TryGetHostSettings() is INotifyPropertyChanged settings)
+        {
+            _captureSettingSource = settings;
+            settings.PropertyChanged += OnCaptureBlockingSettingChanged;
+        }
+    }
+
+    private void OnCaptureBlockingSettingChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName != "IsWindowCaptureBlockingEnabled") return;
+        Dispatcher.UIThread.Post(RefreshCaptureNotice);
+    }
+
+    /// <inheritdoc />
+    protected override void OnDetachedFromVisualTree(Avalonia.VisualTreeAttachmentEventArgs e)
+    {
+        base.OnDetachedFromVisualTree(e);
+        if (_captureSettingSource != null)
+        {
+            _captureSettingSource.PropertyChanged -= OnCaptureBlockingSettingChanged;
+            _captureSettingSource = null;
+        }
     }
 
     /// <summary>跳到 ClassIsland 设置里的「阻止截图」开关（设置 → 窗口）。</summary>
