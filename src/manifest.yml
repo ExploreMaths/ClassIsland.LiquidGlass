@@ -6,7 +6,7 @@ url: https://github.com/ExploreMaths/ClassIsland.LiquidGlass
 apiVersion: 2.0.0.0
 # 插件内打开说明 = 仓库根 README（csproj 直接把根 README 链进包，图片用 GitHub 绝对地址，单一源不写两遍）。
 readme: README.md
-version: 2.1.64.3
+version: 2.1.64.4
 author: Explore Maths
 repoOwner: ExploreMaths
 repoName: ClassIsland.LiquidGlass
