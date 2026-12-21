@@ -1,6 +1,6 @@
 ---
 name: Bug
-about: 报告一个问题或异常行为
+about: Report a problem or unexpected behavior
 title: ''
 type: Bug
 labels: bug
