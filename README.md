@@ -277,4 +277,4 @@ SDK 位于其他位置时，使用 `-p:ClassIslandSdkPath=<路径>` 指向 `Clas
 
 ## 许可
 
-Apache License 2.0，见 [LICENSE](https://github.com/ExploreMaths/ClassIsland.LiquidGlass/blob/main/LICENSE)。
+Apache License 2.0：本项目本身见 [LICENSE](LICENSE)，上游 kyant0/AndroidLiquidGlass 的部分见 [LICENSE-AndroidLiquidGlass.txt](LICENSE-AndroidLiquidGlass.txt)。
