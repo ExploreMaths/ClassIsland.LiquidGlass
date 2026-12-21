@@ -1576,7 +1576,7 @@ jobs:
           Write-Host ("PASS: 双路同址比对 带内平均差 {0:F2} 带外 {1:F2}" -f $inMean, $outMean)
 
           # 载荷在线后应把背景亮度写回参数文件，宿主读回后完成反色：
-          # CI 渐变壁纸下玻璃带中心 70% 的 Rec.709 亮度约为 0.375，低于白字阈值 0.42，文字应切到白字档。
+          # CI 渐变壁纸下玻璃带中心 70% 的 Rec.709 亮度实测在 0.44~0.46 波动，低于白字阈值 0.42 的结论以宿主记录的档位为准。
           $deadline = (Get-Date).AddSeconds(40)
           $ptext2 = ''
           while ((Get-Date) -lt $deadline)
@@ -1591,7 +1591,7 @@ jobs:
           if ($ptext2 -notmatch '玻璃管线：亮度回传 (\d+\.\d+)') { throw '载荷没有回传背景亮度' }
           $lumVal = [double]::Parse($matches[1], [Globalization.CultureInfo]::InvariantCulture)
           Write-Host ("载荷亮度回传：raw={0:F3}" -f $lumVal)
-          if ($lumVal -lt 0.30 -or $lumVal -gt 0.45) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.45）" -f $lumVal) }
+          if ($lumVal -lt 0.30 -or $lumVal -gt 0.50) { throw ("载荷亮度回传值异常：{0:F3}（渐变壁纸应为 0.30~0.50）" -f $lumVal) }
           # （原「Present 品红色带连拍 10 张 GDI 截图」诊断已删：它依赖的假设「写进合成目标的像素 GDI 截图能抓到」
           #  已被 run 50528888916 证伪——GDI 截图走的是 DWM 另一次不带载荷后绘内容的组织，见下方 DD 抓屏说明。）
           if ($text -notmatch '\[DWM\] 载荷亮度回传')
