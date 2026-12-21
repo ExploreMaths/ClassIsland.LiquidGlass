@@ -157,6 +157,16 @@ internal sealed class DesktopDuplicationCapture : IDisposable
             if (result.Failure || resource == null)
             {
                 // WAIT_TIMEOUT 属正常情况（桌面未变化），并非错误。
+                // 其它失败（ACCESS_LOST / SESSION_DISCONNECTED / DEVICE_REMOVED 等）若也当超时吞掉，
+                // duplication 会永久失效：抓帧计数停住、玻璃一直重画最后一帧背景，表现为「玻璃卡死」。
+                if (result.Failure && result.Code != unchecked((int)0x887A0027)
+                    && (DateTime.UtcNow - _lastRebuildAttempt).TotalSeconds >= 1)
+                {
+                    _lastRebuildAttempt = DateTime.UtcNow;
+                    Diagnostics.Log($"[CAP] 抓帧失败 0x{result.Code:X8}，重建抓屏");
+                    Recreate();
+                }
+
                 return false;
             }
 
