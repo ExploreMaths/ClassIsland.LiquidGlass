@@ -986,6 +986,18 @@ internal sealed class BackdropWindow : IDisposable
                 // 同时给绘制与提交留下大半个周期。未锚定（不支持该 API）时保留 8ms 阻塞抓帧。
                 var acquireTimeout = clockAnchored ? 6 : 8;
                 // 拖动外部窗口期间冻结背景，避免拖动位图（含鼠标光标）进入玻璃。
+                // 抓屏停滞看门狗：desktop duplication 掉线后若一直只返回 WAIT_TIMEOUT，
+                // 同样永远等不到新帧（玻璃卡在最后一帧背景）。长时间零新帧就主动重建一次。
+                if (_exclusionReady && !_holdLive && _lastAcquireOk != default
+                    && (DateTime.UtcNow - _lastAcquireOk).TotalSeconds >= 15
+                    && (DateTime.UtcNow - _lastStallRebuild).TotalSeconds >= 60)
+                {
+                    _lastStallRebuild = DateTime.UtcNow;
+                    Diagnostics.Log($"[CAP] 抓屏停滞 {(DateTime.UtcNow - _lastAcquireOk).TotalSeconds:F0}s，重建抓屏");
+                    _capture.Rebuild();
+                    _lastAcquireOk = DateTime.UtcNow;
+                }
+
                 var tAcquire = _latClock.Elapsed.TotalMilliseconds;
                 if (_exclusionReady && !_holdLive && _capture.TryAcquire(out var tex, out var frameInfo, acquireTimeout) && tex != null)
                 {
@@ -1004,6 +1016,7 @@ internal sealed class BackdropWindow : IDisposable
                     else
                     {
                         _acquires++;
+                        _lastAcquireOk = DateTime.UtcNow;
                         try
                         {
                             BindScreenTexture(tex);
@@ -1057,6 +1070,7 @@ internal sealed class BackdropWindow : IDisposable
                         {
                             BindScreenTexture(retryTex);
                             CopyScreenToOwned(retryTex);
+                            _lastAcquireOk = DateTime.UtcNow;
                             Draw(rect, bands, p);
                             _statDraw++;
                             gotFrame = true;
@@ -2490,6 +2504,8 @@ internal sealed class BackdropWindow : IDisposable
     private long _iterations;
     private IntPtr _frameLatencyHandle;
     private long _acquires;
+    private DateTime _lastAcquireOk;
+    private DateTime _lastStallRebuild;
     private int _presentLogged;
     private int _belowLogged;
     private readonly Stopwatch _latClock = Stopwatch.StartNew();
