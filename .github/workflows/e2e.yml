@@ -1074,7 +1074,9 @@ jobs:
           # 华文中宋的机器，在多个位宽下重排说明页，复现就打印块号与异常栈。
           # 直接引用宿主 ClassIsland.Core：同款 Markdown 引擎 + 同款 RichTextStyles，
           # 标题的固定高度、正文字号都与真机一致。
-          dotnet build tools/readme-check -c Release -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
+          # 该工程只为跑排版校验，不需要调试符号；Fody 的 Mono.Cecil 原生 PDB 写入器在 Windows runner 上
+          # 偶发 0xC0000005（ISymUnmanagedWriter2.Close），关掉符号生成绕开这段不参与产品产物的写入。
+          dotnet build tools/readme-check -c Release -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:DebugType=none -p:DebugSymbols=false -p:ClassIslandDir="${{ github.workspace }}\..\ClassIsland"
           if ($LASTEXITCODE -ne 0) { throw "readme-check 构建失败" }
           dotnet run --project tools/readme-check -c Release --no-build -- ${{ github.workspace }}/README.md
           if ($LASTEXITCODE -ne 0) { throw "README 排版崩溃（见上面的块号与内容）" }
