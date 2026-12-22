@@ -10,7 +10,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
-using Avalonia.Controls.Shapes;
+using Line = Avalonia.Controls.Shapes.Line;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Rendering;
@@ -1873,7 +1873,7 @@ public sealed class LiquidGlassSurface : Control
                 // 若仍依赖 TextFillColorSecondaryBrush，撤销瞬间会退回宿主色，等覆盖恢复才又变回来。
                 RememberLine(line, line.Stroke);
                 // 保留原画刷的 alpha（次级前景约 0.78），只把颜色压到当前档位。
-                line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, target.R, target.G, target.B));
+                line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
             }
         }
 
@@ -2223,7 +2223,7 @@ public sealed class LiquidGlassSurface : Control
                 }
                 else
                 {
-                    line.ClearValue(Shape.StrokeProperty);
+                    line.ClearValue(Avalonia.Controls.Shapes.Shape.StrokeProperty);
                 }
             }
         }
