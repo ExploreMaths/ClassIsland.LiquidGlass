@@ -1425,9 +1425,11 @@ public sealed class LiquidGlassSurface : Control
         _layoutTextDirty = true;
     }
 
-    /// <summary>次级文字（l-instructive / l-secondary）的 alpha：与资源覆盖里的次级前景一致，避免深色背景上被拉成纯白。</summary>
-    private const byte SecondaryTextAlpha = 199;
-
+    /// <summary>
+    /// ClassIsland 的次级文字样式（Layers.axaml）：l-instructive 用 TextFillColorSecondaryBrush（alpha 197），
+    /// l-secondary 用 TextFillColorInformativeSecondaryBrush（alpha 218）。反色只替换 RGB，alpha 保持宿主原值，
+    /// 这样原本浅灰的次级标签在深色背景下是偏灰白，原本纯白的主文字仍是纯白。
+    /// </summary>
     private static bool IsSecondaryText(TextBlock tb)
     {
         var classes = tb.Classes;
@@ -1589,9 +1591,9 @@ public sealed class LiquidGlassSurface : Control
                     SyncInlineRuns(tb, target, targetLum);
                     if (tb.Foreground is ISolidColorBrush ob && ob.Color.A != 0)
                     {
-                        // 次级标签（「下节课是：」「本节」等）沿用次级前景的 0.78 alpha，
+                        // 次级标签（「下节课是：」「本节」等）沿用宿主原本的次级 alpha，
                         // 深色背景下保持偏灰的层次，不拉成和主文字一样的纯白。
-                        var overlayAlpha = IsSecondaryText(tb) ? SecondaryTextAlpha : (byte)255;
+                        var overlayAlpha = IsSecondaryText(tb) && ob.Color.A < 250 ? ob.Color.A : (byte)255;
                         if (Math.Abs((0.2126 * ob.Color.R + 0.7152 * ob.Color.G + 0.0722 * ob.Color.B) / 255.0
                                      - targetLum) >= 0.12 || ob.Color.A != overlayAlpha)
                         {
@@ -1641,8 +1643,8 @@ public sealed class LiquidGlassSurface : Control
                     LogWhiteFlash(tb);
                 }
 
-                // 次级标签保留次级 alpha（0.78），深色背景下为偏灰的白，不拉成纯白。
-                var textAlpha = IsSecondaryText(tb) ? SecondaryTextAlpha : (byte)255;
+                // 次级标签保留宿主原本的次级 alpha，深色背景下为偏灰的白，不拉成纯白。
+                var textAlpha = IsSecondaryText(tb) && c.A < 250 ? c.A : (byte)255;
                 if (Math.Abs(lum - targetLum) < 0.12 && c.A == textAlpha)
                 {
                     continue;
@@ -2001,9 +2003,9 @@ public sealed class LiquidGlassSurface : Control
             }
 
             var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
-            // 行内标签 Run（l-instructive/l-secondary）原本是半透明次级前景；反色时保留 0.78 alpha，
+            // 行内标签 Run（l-instructive/l-secondary）原本是半透明次级前景；反色时保留宿主原 alpha，
             // 否则深色背景下「本节」等会被硬改成纯白，和主文字一样亮。
-            var runAlpha = c.A < 250 ? SecondaryTextAlpha : (byte)255;
+            var runAlpha = c.A < 250 ? c.A : (byte)255;
             if (Math.Abs(lum - adaptiveLum) < 0.12 && c.A == runAlpha)
             {
                 continue;
