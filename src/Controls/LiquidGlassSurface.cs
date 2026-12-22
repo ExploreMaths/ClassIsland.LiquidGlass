@@ -9,6 +9,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
+using Line = Avalonia.Controls.Shapes.Line;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Rendering.Composition;
@@ -136,6 +137,9 @@ public sealed class LiquidGlassSurface : Control
     // 行内 Run（「距上课还剩」「秒」「本节」「长」等带 l-instructive 说明样式的标签）的前景由样式类
     // 独立设置、覆盖 TextBlock 前景，仅改 TextBlock.Foreground 管不到，需单独记录与反色（Issue #4 第1条）。
     private readonly List<(WeakReference<Run> Target, IBrush? Original)> _patchedRuns = new();
+    // 课程表「分割线」组件（SeparatorComponent）是 Line，描边走 TextFillColorSecondaryBrush。
+    // 资源级覆盖在提醒/遮罩期间会被撤销，只靠资源会让它比文字晚几秒才换色，故和文本一样直接记录并改 Stroke。
+    private readonly List<(WeakReference<Line> Target, IBrush? Original)> _patchedLines = new();
     private DateTime _lastTextSync;
     // 上一次文本跟色所用档位。档位变化时立即重刷，不再等待 2 秒节流（实测文字变色明显滞后于画面）。
 
@@ -1480,6 +1484,8 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _windowForegroundApplied = false;
+        // 资源覆盖撤销后下一拍立即跑一次 SyncTextForeground，让直接描边的分隔线/文本同帧补色。
+        _layoutTextDirty = true;
         var scope = (StyledElement?)_itemsControl ?? TopLevel.GetTopLevel(this) as StyledElement;
         if (scope == null)
         {
@@ -1686,6 +1692,44 @@ public sealed class LiquidGlassSurface : Control
         finally
         {
             _syncingText = false;
+        }
+
+        // 课程表「分割线」（SeparatorComponent 内的 Line）和文字一样按同一个档位直接改 Stroke。
+        // 只处理岛行容器内、非遮罩内、灰阶描边的 Line；彩色描边（进度条等）保持原样。
+        var lines = _itemsControl?.GetVisualDescendants().OfType<Line>();
+        if (lines != null)
+        {
+            foreach (var line in lines)
+            {
+                if (IsInsideAccentMask(line))
+                {
+                    continue;
+                }
+
+                if (line.Stroke is not ISolidColorBrush lineBrush)
+                {
+                    continue;
+                }
+
+                var lc = lineBrush.Color;
+                if (lc.A == 0)
+                {
+                    continue;
+                }
+
+                var lmax = Math.Max(lc.R, Math.Max(lc.G, lc.B));
+                var lmin = Math.Min(lc.R, Math.Min(lc.G, lc.B));
+                if (lmax - lmin > 24)
+                {
+                    continue;
+                }
+
+                // 即使当前描边已经是目标色也要落成本地画刷：提醒/遮罩期间资源覆盖会被撤销，
+                // 若仍依赖 TextFillColorSecondaryBrush，撤销瞬间会退回宿主色，等覆盖恢复才又变回来。
+                RememberLine(line, line.Stroke);
+                // 保留原画刷的 alpha（次级前景约 0.78），只把颜色压到当前档位。
+                line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
+            }
         }
 
         if (layoutDirty && !grayChanged && repainted > 0)
@@ -1969,10 +2013,28 @@ public sealed class LiquidGlassSurface : Control
         _patchedRuns.Add((new WeakReference<Run>(run), original));
     }
 
+    private void RememberLine(Line line, IBrush? original)
+    {
+        if (_patchedLines.Count > 32)
+        {
+            _patchedLines.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
+        foreach (var entry in _patchedLines)
+        {
+            if (entry.Target.TryGetTarget(out var l) && ReferenceEquals(l, line))
+            {
+                return;
+            }
+        }
+
+        _patchedLines.Add((new WeakReference<Line>(line), original));
+    }
+
     /// <summary>关闭自适应时将修改过的文字颜色还原。</summary>
     private void RestorePatchedText()
     {
-        if (_patchedText.Count == 0 && _patchedRuns.Count == 0)
+        if (_patchedText.Count == 0 && _patchedRuns.Count == 0 && _patchedLines.Count == 0)
         {
             return;
         }
@@ -2005,6 +2067,23 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _patchedRuns.Clear();
+
+        foreach (var (target, original) in _patchedLines)
+        {
+            if (target.TryGetTarget(out var line))
+            {
+                if (original != null)
+                {
+                    line.Stroke = original;
+                }
+                else
+                {
+                    line.ClearValue(Avalonia.Controls.Shapes.Shape.StrokeProperty);
+                }
+            }
+        }
+
+        _patchedLines.Clear();
     }
 
     private DateTime _lastAdaptiveLog;
