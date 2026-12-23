@@ -609,7 +609,7 @@ jobs:
               Write-Host "springpreview: 已放标志文件，触发一次弹簧示例（ffmpeg 连续录屏）"
               $rec.WaitForExit()
               if (Test-Path $raw) {
-                & $ffmpeg -y -hide_banner -loglevel error -i $raw -vf "crop=1520:150:200:0" -vsync 0 (Join-Path $outPath 'spring_rec/f%04d.jpg')
+                & $ffmpeg -y -hide_banner -loglevel error -i $raw -vf "crop=1520:150:200:0" -fps_mode passthrough (Join-Path $outPath 'spring_rec/f%04d.jpg')
                 $nf = (Get-ChildItem (Join-Path $outPath 'spring_rec') -Filter 'f*.jpg').Count
                 Write-Host "spring_rec: 提取 $nf 帧"
               } else {
