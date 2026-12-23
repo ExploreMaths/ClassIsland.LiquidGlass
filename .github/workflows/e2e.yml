@@ -53,7 +53,7 @@ on:
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
+        options: ['glyph', 'diag', 'photo', 'darkphoto', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -374,8 +374,15 @@ jobs:
               $bmp.Dispose()
               $bmp = $bmp2
           }
-          $bmp.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
-          $bmp.Dispose()
+          if ('${{ github.event.inputs.wallmode }}' -eq 'darkphoto') {
+              $bmp.Dispose()
+              $darkImg = New-Object System.Drawing.Bitmap 'docs/wallpaper_dark.jpg'
+              $darkImg.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
+              $darkImg.Dispose()
+          } else {
+              $bmp.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
+              $bmp.Dispose()
+          }
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
