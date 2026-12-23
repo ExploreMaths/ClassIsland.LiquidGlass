@@ -511,6 +511,14 @@ jobs:
           Start-Sleep -Milliseconds 800
 
           $outPath = (Resolve-Path "out").Path
+          $ffmpeg = $null
+          if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
+            # 弹簧示例只有 ~0.45s；PowerShell 逐帧 CopyFromScreen 约 90ms/帧，只拍到 5 帧。
+            # ffmpeg gdigrab 连续抓屏能到 30~60fps，慢放后也足够顺。
+            python -m pip install --quiet imageio-ffmpeg
+            $ffmpeg = (python -c "import imageio_ffmpeg,sys;sys.stdout.write(imageio_ffmpeg.get_ffmpeg_exe())")
+            Write-Host "ffmpeg: $ffmpeg"
+          }
           $doRecord = '${{ github.event.inputs.record }}' -eq '1'
           $moverProc = $null
           if ($doRecord) {
@@ -591,6 +599,23 @@ jobs:
               $wait = [int]'${{ github.event.inputs.recwait }}'
               if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
             }
+            if ($ffmpeg) {
+              New-Item -ItemType Directory -Force (Join-Path $outPath 'spring_rec') | Out-Null
+              Remove-Item (Join-Path $outPath 'spring_rec/f*.jpg') -ErrorAction SilentlyContinue
+              $raw = Join-Path $outPath 'spring_raw.mp4'
+              $rec = Start-Process $ffmpeg -ArgumentList @('-y','-hide_banner','-loglevel','error','-f','gdigrab','-framerate','60','-video_size','1920x1080','-i','desktop','-t','6','-c:v','libx264','-preset','ultrafast','-crf','12','-pix_fmt','yuv420p',$raw) -PassThru -WindowStyle Hidden
+              Start-Sleep -Milliseconds 700
+              New-Item -ItemType File -Force (Join-Path $outPath 'spring-preview.flag') | Out-Null
+              Write-Host "springpreview: 已放标志文件，触发一次弹簧示例（ffmpeg 连续录屏）"
+              $rec.WaitForExit()
+              if (Test-Path $raw) {
+                & $ffmpeg -y -hide_banner -loglevel error -i $raw -vf "crop=1520:150:200:0" -vsync 0 (Join-Path $outPath 'spring_rec/f%04d.jpg')
+                $nf = (Get-ChildItem (Join-Path $outPath 'spring_rec') -Filter 'f*.jpg').Count
+                Write-Host "spring_rec: 提取 $nf 帧"
+              } else {
+                Write-Host "spring_rec: ffmpeg 未产出 spring_raw.mp4"
+              }
+            } else {
             $fps = 8
             if ('${{ github.event.inputs.recfps }}' -match '^[0-9]+$') { $fps = [Math]::Max(1, [int]'${{ github.event.inputs.recfps }}') }
             New-Item -ItemType Directory -Force out/rec2 | Out-Null
@@ -616,6 +641,7 @@ jobs:
               Start-Sleep -Milliseconds ([Math]::Max(1, [int](1000 / $fps)))
             }
             $g2.Dispose(); $bmp.Dispose()
+            }
           }
 
           # 上课波纹：课表被挪到启动后 N 秒，这里从 N-3s 开始连拍 30 张 ×200ms，
