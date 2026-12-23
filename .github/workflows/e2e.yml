@@ -53,7 +53,7 @@ on:
       wallmode:
         description: '壁纸：glyph=等宽字铺屏，diag=45° 斜线，photo=README 里那张窗影照片（对照观感）'
         type: choice
-        options: ['glyph', 'diag', 'photo', 'darkphoto', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
+        options: ['glyph', 'diag', 'photo', 'darkphoto', 'darkphoto2', 'dark', 'darkplain', 'lightplain', 'midlight', 'middark']
         default: 'glyph'
       fakelum:
         description: '合成亮度阶跃（验证文字反色同帧，用不着真实背景变化）'
@@ -87,11 +87,6 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
-      hosttheme:
-        description: '宿主主题：light=亮色，dark=暗色（Theme=2）'
-        type: choice
-        options: ['light', 'dark']
-        default: 'light'
       clockat:
         description: '把系统时钟设到某个时刻（HH:mm:ss，配合 clockday 选星期；留空=不改时钟）'
         type: string
@@ -260,7 +255,7 @@ jobs:
           $sp = "ci/data/Settings.json"
           $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
           $sj.IsMouseInFadingEnabled = $true
-          if ('${{ github.event.inputs.hosttheme }}' -eq 'dark') { $sj.Theme = 2 }
+          if ('${{ github.event.inputs.wallmode }}' -eq 'darkphoto2') { $sj.Theme = 2 }
           $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
@@ -380,7 +375,7 @@ jobs:
               $bmp.Dispose()
               $bmp = $bmp2
           }
-          if ('${{ github.event.inputs.wallmode }}' -eq 'darkphoto') {
+          if ('${{ github.event.inputs.wallmode }}' -eq 'darkphoto' -or '${{ github.event.inputs.wallmode }}' -eq 'darkphoto2') {
               $bmp.Dispose()
               $darkImg = New-Object System.Drawing.Bitmap 'docs/wallpaper_dark.jpg'
               $darkImg.Save("out/wallpaper.png", [System.Drawing.Imaging.ImageFormat]::Png)
