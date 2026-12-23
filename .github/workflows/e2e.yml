@@ -261,8 +261,6 @@ jobs:
             $sj.ColorSource = 0
             $sj.PrimaryColor = '#0078D4FF'
             $sj.SecondaryColor = '#0078D4FF'
-            # 宿主透明：确保行背景与兼容透明路径都开启
-            $sj.IsCompatibleWindowTransparentEnabled = $true
           }
           $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
           New-Item -ItemType Directory -Force out | Out-Null
@@ -674,10 +672,16 @@ jobs:
           public class ServerPopup {
             [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
             [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+            [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
             public static bool Close() {
               foreach (var t in new[]{"System Properties","系统属性"}) {
                 var h = FindWindow(null, t);
-                if (h != IntPtr.Zero) { PostMessage(h, 0x0111, (IntPtr)1, IntPtr.Zero); return true; }
+                if (h != IntPtr.Zero) {
+                  ShowWindow(h, 0);
+                  PostMessage(h, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                  PostMessage(h, 0x0111, (IntPtr)1, IntPtr.Zero);
+                  return true;
+                }
               }
               return false;
             }
