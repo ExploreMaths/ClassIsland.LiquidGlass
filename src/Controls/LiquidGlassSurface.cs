@@ -1147,6 +1147,11 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Step(dt);
         _panel = panel;
 
+        if (previewing)
+        {
+            Diagnostics.Log($"[SPRING] 帧 {_wobble.Width:0}/{panel.Width:0} 强度={_settings.WobbleStrength:0.##}");
+        }
+
         return ApplySpringWidth(rects, panel, previewing);
     }
 
