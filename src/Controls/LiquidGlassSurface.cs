@@ -1106,6 +1106,7 @@ public sealed class LiquidGlassSurface : Control
 
         var panel = Union(rects);
         var previewing = false;
+        var slowmo = double.TryParse(Environment.GetEnvironmentVariable("LG_SPRING_SLOWMO"), out var sm) && sm >= 1 ? sm : 1.0;
         if (_springPreviewStart != DateTime.MinValue)
         {
             var elapsed = (now - _springPreviewStart).TotalSeconds;
@@ -1119,7 +1120,7 @@ public sealed class LiquidGlassSurface : Control
                 _wobble.SetCurrent(shortWidth, panel.Height);
                 Diagnostics.Log($"[SPRING] 示例 {panel.Width:0}→{shortWidth:0}");
             }
-            else if (elapsed > 2.0)
+            else if (elapsed > 2.0 * slowmo)
             {
                 _springPreviewStart = DateTime.MinValue;
                 _springPreviewCollapsed = false;
@@ -1143,8 +1144,9 @@ public sealed class LiquidGlassSurface : Control
             panel = new PanelRect(panel.X, panel.Y, Math.Max(80, panel.Width * k), panel.Height);
         }
 
-        _wobble.SetTarget(panel.Width, panel.Height, dt);
-        _wobble.Step(dt);
+        var stepDt = previewing ? dt / slowmo : dt;
+        _wobble.SetTarget(panel.Width, panel.Height, stepDt);
+        _wobble.Step(stepDt);
         _panel = panel;
 
         if (previewing)

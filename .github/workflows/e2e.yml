@@ -475,6 +475,7 @@ jobs:
           }
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
+            $env:LG_SPRING_SLOWMO = '8'
           }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
@@ -603,7 +604,7 @@ jobs:
               New-Item -ItemType Directory -Force (Join-Path $outPath 'spring_rec') | Out-Null
               Remove-Item (Join-Path $outPath 'spring_rec/f*.jpg') -ErrorAction SilentlyContinue
               $raw = Join-Path $outPath 'spring_raw.mp4'
-              $rec = Start-Process $ffmpeg -ArgumentList @('-y','-hide_banner','-loglevel','error','-f','gdigrab','-framerate','60','-video_size','1920x1080','-i','desktop','-t','6','-c:v','libx264','-preset','ultrafast','-crf','12','-pix_fmt','yuv420p',$raw) -PassThru -WindowStyle Hidden
+              $rec = Start-Process $ffmpeg -ArgumentList @('-y','-hide_banner','-loglevel','error','-f','gdigrab','-framerate','60','-video_size','1920x1080','-i','desktop','-t','12','-c:v','libx264','-preset','ultrafast','-crf','12','-pix_fmt','yuv420p',$raw) -PassThru -WindowStyle Hidden
               Start-Sleep -Milliseconds 700
               New-Item -ItemType File -Force (Join-Path $outPath 'spring-preview.flag') | Out-Null
               Write-Host "springpreview: 已放标志文件，触发一次弹簧示例（ffmpeg 连续录屏）"
