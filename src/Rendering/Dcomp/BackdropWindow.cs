@@ -748,7 +748,9 @@ internal sealed class BackdropWindow : IDisposable
                     Diagnostics.Log($"[MEM] 进程={ws}MB 私有={priv}MB 托管={gc}MB 句柄={handles} " +
                                     $"GDI={gdi} USER={user} 交换链={_swapWidth}×{_swapHeight} " +
                                     $"玻璃={_rect.Width}×{_rect.Height} resize={_resizeCount} SRV新建={_srvCreated} " +
-                                    $"帧={_frameCount} 迭代={_iterations} 抓帧={_acquires}");
+                                    $"帧={_frameCount} 迭代={_iterations} 抓帧={_acquires} " +
+                                    $"z序重插={_zOrderFixCalls} 跨带跳过={_zOrderBandSkips} " +
+                                    $"band尝试={_bandAttempts} band跳过={_bandSkips}");
                 }
                 catch { }
             }
@@ -2096,12 +2098,29 @@ internal sealed class BackdropWindow : IDisposable
         // 允许中间夹窗口时，若那个窗口是普通置顶窗口，文本（更高）在其上、玻璃（更低）在其下，
         // 用户看到的就是「文本浮在某窗口上、玻璃却没了」（Issue #3 第4条）。
         // 紧贴插入可保证文本与玻璃始终共享同一段 z 序。重插后记录一次，避免抖动刷屏。
+        //
+        // 两者不在同一 window band 时，跨带本来就无法相邻：GetWindow(GW_HWNDPREV) 永远
+        // 不会等于宿主，此时仍按 2ms 周期 SetWindowPos 会无限重插，每次重插又触发重排
+        // 钩子去重试 SetWindowBand，最终把进程的 USER 句柄耗尽（Win32 1158，Issue #5
+        // 崩溃的根因之一）。因此先确认同带；不同带直接交给带同步逻辑退避处理，不重插。
+        // 带同步已判定不可修复时直接跳过，连 GetWindow/GetWindowBand 都不必再调。
+        if (_bandBlockedHost != 0xFFFFFFFF)
+        {
+            _zOrderBandSkips++;
+            return;
+        }
         if (IsGlassDirectlyBelowHost()) return;
+        if (!AreWindowBandsEqual())
+        {
+            _zOrderBandSkips++;
+            return;
+        }
         // 重插本身会再触发一次重排事件，用该标记避免回调里互相递归。
         if (_fixingZOrder) return;
         _fixingZOrder = true;
         try
         {
+            _zOrderFixCalls++;
             SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             if (_zOrderFixed++ < 5)
@@ -2119,6 +2138,18 @@ internal sealed class BackdropWindow : IDisposable
     private bool IsGlassDirectlyBelowHost()
     {
         return GetWindow(_hwnd, GW_HWNDPREV) == _below;
+    }
+
+    /// <summary>宿主与玻璃是否处于同一 window band；读取失败时按同带处理，保留原有 z 序纠正。</summary>
+    private bool AreWindowBandsEqual()
+    {
+        if (_below == IntPtr.Zero || _hwnd == IntPtr.Zero) return true;
+        if (!GetWindowBand(_below, out var hostBand) || !GetWindowBand(_hwnd, out var myBand))
+        {
+            return true;
+        }
+
+        return hostBand == myBand;
     }
 
     /// <summary>
@@ -2217,6 +2248,8 @@ internal sealed class BackdropWindow : IDisposable
     private Thread? _zWatchdog;
     private bool _hostLostLogged;
     private int _zOrderFixed;
+    private long _zOrderFixCalls;
+    private long _zOrderBandSkips;
     private bool _fixingZOrder;
     private IntPtr _reorderHook;
     private WinEventProc? _reorderProc;
@@ -2324,6 +2357,15 @@ internal sealed class BackdropWindow : IDisposable
     private long _lastBandFailLogAt;
     private uint _bandInitLoggedHost = 0xFFFFFFFF;
     private uint _bandInitLoggedMine = 0xFFFFFFFF;
+    // 带同步失败后的退避状态：同一组 (宿主带, 玻璃带) 连续失败 3 次即放弃重试，
+    // 等实际 band 发生变化（宿主被抬带/降带、玻璃恢复同带）再重新尝试。
+    // 失败路径同样消耗 USER 句柄，绝不能在 2ms 看门狗和重排钩子里无节制重试。
+    private long _bandRetryAfterTick;
+    private int _bandFailCount;
+    private uint _bandBlockedHost = 0xFFFFFFFF;
+    private uint _bandBlockedMine = 0xFFFFFFFF;
+    private long _bandAttempts;
+    private long _bandSkips;
 
     /// <summary>
     /// 让玻璃与宿主处于同一 window band（含 UIAccess 置顶插件抬入的高层带）。
@@ -2351,7 +2393,35 @@ internal sealed class BackdropWindow : IDisposable
             Diagnostics.Log($"[CAP] window band 初始 宿主={hostBand} 玻璃={myBand}");
         }
 
-        if (hostBand == myBand) return;
+        if (hostBand == myBand)
+        {
+            if (_bandBlockedHost != 0xFFFFFFFF)
+            {
+                Diagnostics.Log($"[CAP] band 已恢复一致 宿主={hostBand} 玻璃={myBand}");
+                _bandBlockedHost = 0xFFFFFFFF;
+                _bandBlockedMine = 0xFFFFFFFF;
+            }
+
+            _bandFailCount = 0;
+            _bandRetryAfterTick = 0;
+            return;
+        }
+
+        var now = Environment.TickCount64;
+        // 同一组不匹配已确认无法修复：不再调用 SetWindowBand，等 band 自身变化。
+        if (_bandBlockedHost == hostBand && _bandBlockedMine == myBand)
+        {
+            _bandSkips++;
+            return;
+        }
+
+        if (now < _bandRetryAfterTick)
+        {
+            _bandSkips++;
+            return;
+        }
+
+        _bandAttempts++;
         // 同进程同权限：UIAccess 置顶插件能把宿主抬进高带，本插件就能把玻璃抬进同一带。
         // 依次尝试三种插入基准：宿主句柄（玻璃插到宿主正下方）、HWND_TOPMOST、HWND_TOP。
         // 抬入 UIAccess 高带时仅传宿主句柄会静默失败，必须退到 HWND_TOPMOST 让系统按置顶窗口处理。
@@ -2360,6 +2430,8 @@ internal sealed class BackdropWindow : IDisposable
                  || SetWindowBand(_hwnd, IntPtr.Zero, hostBand);
         if (ok)
         {
+            _bandFailCount = 0;
+            _bandRetryAfterTick = 0;
             SetWindowPos(_hwnd, _below, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
             if (_bandLogged++ < 5)
@@ -2370,11 +2442,29 @@ internal sealed class BackdropWindow : IDisposable
             return;
         }
 
-        var now = Environment.TickCount64;
+        var err = Marshal.GetLastWin32Error();
+        _bandFailCount++;
+        // 1158 = 进程 USER 句柄已耗尽。此时继续试探只会让宿主更快崩溃，
+        // 立即封禁该组合，保留最后几枚句柄给宿主自身的窗口/图标创建。
+        // 其余失败（常见为 5 拒绝访问）按 250ms、500ms、1s 退避，3 次仍失败即封禁。
+        if (err == 1158 || _bandFailCount >= 3)
+        {
+            if (err == 1158 || _bandFailCount == 3)
+            {
+                _bandBlockedHost = hostBand;
+                _bandBlockedMine = myBand;
+                Diagnostics.Log($"[CAP] band 同步放弃 宿主={hostBand} 玻璃={myBand} 错误码={err} 次数={_bandFailCount}");
+            }
+        }
+        else
+        {
+            _bandRetryAfterTick = now + (_bandFailCount == 1 ? 250 : 500);
+        }
+
         if (now - _lastBandFailLogAt >= 2000 && _bandFailLogged++ < 10)
         {
             _lastBandFailLogAt = now;
-            Diagnostics.Log($"[CAP] band 同步失败 宿主={hostBand} 玻璃={myBand} 错误码={Marshal.GetLastWin32Error()}");
+            Diagnostics.Log($"[CAP] band 同步失败 宿主={hostBand} 玻璃={myBand} 错误码={err} 第{_bandFailCount}次");
         }
     }
 
