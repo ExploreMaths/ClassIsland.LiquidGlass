@@ -87,6 +87,11 @@ on:
         type: choice
         options: ['off', 'on']
         default: 'off'
+      hosttheme:
+        description: '宿主主题：light=亮色，dark=暗色（Theme=2）'
+        type: choice
+        options: ['light', 'dark']
+        default: 'light'
       clockat:
         description: '把系统时钟设到某个时刻（HH:mm:ss，配合 clockday 选星期；留空=不改时钟）'
         type: string
@@ -255,6 +260,7 @@ jobs:
           $sp = "ci/data/Settings.json"
           $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
           $sj.IsMouseInFadingEnabled = $true
+          if ('${{ github.event.inputs.hosttheme }}' -eq 'dark') { $sj.Theme = 2 }
           $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
           New-Item -ItemType Directory -Force out | Out-Null
           Copy-Item ci/data/Profiles/Default.json out/his-Default.json -Force
