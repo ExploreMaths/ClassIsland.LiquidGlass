@@ -32,9 +32,9 @@ on:
         type: string
         default: ''
       wobble:
-        description: '演示晃动（每 2.4s 拉一次行宽，压交换链重分配/内存）'
+        description: '演示晃动：on=每 2.4s 拉一次行宽；preview=录屏期间触发一次弹簧示例'
         type: choice
-        options: ['off', 'on']
+        options: ['off', 'on', 'preview']
         default: 'off'
       shrink:
         description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
@@ -473,6 +473,9 @@ jobs:
             $env:LG_DEMO_WOBBLE = '1'
             $env:LG_MEM_LOG_EVERY = '600'
           }
+          if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
+            $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
+          }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
             $env:LG_MEM_LOG_EVERY = '300'
@@ -542,6 +545,10 @@ jobs:
           Get-Process | Where-Object { $_.MainWindowTitle -match 'GitHub|Host| runner' } | ForEach-Object {
             [U32.W]::ShowWindow($_.MainWindowHandle, 6) | Out-Null
           }
+          # Windows Server 偶发「临时分页文件」系统属性弹窗，会盖住桌面截图；关掉。
+          Get-Process | Where-Object { $_.MainWindowTitle -match 'System Properties|系统属性' } | ForEach-Object {
+            $_.CloseMainWindow() | Out-Null
+          }
           function Shot($name) {
             $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
             $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
@@ -601,6 +608,10 @@ jobs:
               $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality), 88
               $crop.Save(("out/rec2/f{0:d5}.jpg" -f $i), $enc, $ep)
               $crop.Dispose()
+              if ('${{ github.event.inputs.wobble }}' -eq 'preview' -and $i -eq 60) {
+                New-Item -ItemType File -Force (Join-Path (Resolve-Path "out").Path 'spring-preview.flag') | Out-Null
+                Write-Host "springpreview: 已放标志文件，触发一次弹簧示例"
+              }
               Start-Sleep -Milliseconds ([Math]::Max(1, [int](1000 / $fps)))
             }
             $g2.Dispose(); $bmp.Dispose()

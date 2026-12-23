@@ -54,6 +54,14 @@ public sealed class LiquidGlassSurface : Control
     private bool geometryLoggedDemo;
 
     private DateTime _demoStart;
+
+    // 仅拍摄宣传片素材：等标志文件出现后触发一次「弹簧示例」，
+    // 形变幅度与正式版设置页的示例一致（宽度从 55% 由真实弹簧拉回 100%）。
+    private static readonly string SpringPreviewFlag =
+        Environment.GetEnvironmentVariable("LG_SPRING_PREVIEW") ?? string.Empty;
+    private DateTime _springPreviewStart = DateTime.MinValue;
+    private bool _springPreviewCollapsed;
+    private bool _springPreviewWatcherStarted;
     private readonly GlassStyle _style = new();
 
     private IBackdropSource? _source;
@@ -248,6 +256,34 @@ public sealed class LiquidGlassSurface : Control
         {
             DispatcherTimer.RunOnce(DumpText, TimeSpan.FromSeconds(3));
         }
+
+        if (!string.IsNullOrWhiteSpace(SpringPreviewFlag) && !_springPreviewWatcherStarted)
+        {
+            _springPreviewWatcherStarted = true;
+            _ = WatchSpringPreviewAsync(SpringPreviewFlag);
+        }
+    }
+
+    private async Task WatchSpringPreviewAsync(string flagPath)
+    {
+        Diagnostics.Log("[SPRING] 等标志 " + flagPath);
+        for (var i = 0; i < 900 && !System.IO.File.Exists(flagPath); i++)
+        {
+            await Task.Delay(200);
+        }
+
+        if (!System.IO.File.Exists(flagPath))
+        {
+            Diagnostics.Log("[SPRING] 等标志超时");
+            return;
+        }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            Diagnostics.Log("[SPRING] 触发");
+            _springPreviewCollapsed = false;
+            _springPreviewStart = DateTime.UtcNow;
+        });
     }
 
     /// <summary>诊断用：把主窗口里每条文字的颜色、透明度、可用状态打出来。</summary>
@@ -1069,6 +1105,31 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Damping = Math.Clamp(_settings.WobbleDamping, 0.05, 1.5);
 
         var panel = Union(rects);
+        var previewing = false;
+        if (_springPreviewStart != DateTime.MinValue)
+        {
+            var elapsed = (now - _springPreviewStart).TotalSeconds;
+            if (!_springPreviewCollapsed)
+            {
+                _springPreviewCollapsed = true;
+                previewing = true;
+                var shortWidth = Math.Max(80, panel.Width * 0.55);
+                // 目标保持布局宽度，把当前几何压到最短，让真实弹簧拉回去（含过冲）。
+                _wobble.Reset(panel.Width, panel.Height);
+                _wobble.SetCurrent(shortWidth, panel.Height);
+                Diagnostics.Log($"[SPRING] 示例 {panel.Width:0}→{shortWidth:0}");
+            }
+            else if (elapsed > 2.0)
+            {
+                _springPreviewStart = DateTime.MinValue;
+                _springPreviewCollapsed = false;
+            }
+            else
+            {
+                previewing = true;
+            }
+        }
+
         if (DemoWobble)
         {
             // 仅用于录制/压测：把面板目标宽度阶跃拉动，复现「行里多/少了一个组件」
@@ -1086,12 +1147,16 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Step(dt);
         _panel = panel;
 
-        return ApplySpringWidth(rects, panel);
+        return ApplySpringWidth(rects, panel, previewing);
     }
 
-    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel)
+    private List<GlassRect> ApplySpringWidth(List<GlassRect> rects, PanelRect panel, bool forceSpring = false)
     {
         var strength = Math.Clamp(_settings.WobbleStrength, 0, 3);
+        if (strength <= 0.001 && forceSpring)
+        {
+            strength = 1.0;
+        }
         if (strength <= 0.001 || panel.Width <= 0)
         {
             return rects;
@@ -1101,7 +1166,8 @@ public sealed class LiquidGlassSurface : Control
         // 上限卡在交换链留白能装下的比例：玻璃比布局宽出去的那一截会被窗口边缘裁掉，
         // 所以「过冲」最多只能到 margin 用满为止；收窄方向没有裁切问题，留 0.5 的余量。
         var headroom = SpringMarginDip * 2.0 / panel.Width;
-        factor = Math.Clamp(factor, Math.Max(0.5, 1.0 - headroom), Math.Min(1.6, 1.0 + headroom));
+        // 收窄方向不会越出窗口，不受交换链留白限制；否则示例只能缩到约 89%。
+        factor = Math.Clamp(factor, 0.5, Math.Min(1.6, 1.0 + headroom));
         if (Math.Abs(factor - 1) < 0.0005)
         {
             return rects;

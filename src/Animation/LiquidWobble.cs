@@ -163,6 +163,26 @@ internal sealed class LiquidWobble
         _angleY /= len;
     }
 
+    /// <summary>只把当前几何放到指定尺寸，保留目标不动，让真实弹簧把它拉回去。</summary>
+    public void SetCurrent(double width, double height)
+    {
+        _width = Math.Max(1.0, width);
+        _height = Math.Max(1.0, height);
+        _widthVelocity = 0;
+        _heightVelocity = 0;
+        _initialized = true;
+        var magnitude = Math.Abs(_targetWidth - _width) + Math.Abs(_targetHeight - _height);
+        _rippleAmplitude = Math.Min(5.0, magnitude * 0.18 * RippleAmount);
+        _glintAmplitude = Math.Min(1.0, magnitude / 90.0 * GlintAmount);
+        _ripplePhase = 0.0;
+        _glintPhase = 0.0;
+        _angleX = 1.0;
+        _angleY = 0.2;
+        var len = Math.Sqrt(_angleX * _angleX + _angleY * _angleY);
+        _angleX /= len;
+        _angleY /= len;
+    }
+
     /// <summary>推进一个时间步（半隐式欧拉，稳定）。</summary>
     public void Step(double deltaTime)
     {
