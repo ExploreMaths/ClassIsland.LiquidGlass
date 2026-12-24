@@ -504,7 +504,7 @@ jobs:
           }
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
-            $env:LG_SPRING_SLOWMO = '1'
+            $env:LG_SPRING_SLOWMO = '8'
           }
 
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
@@ -550,6 +550,8 @@ jobs:
             $ffmpeg = (python -c "import imageio_ffmpeg,sys;sys.stdout.write(imageio_ffmpeg.get_ffmpeg_exe())")
             Write-Host "ffmpeg: $ffmpeg"
           }
+          # 宣传片采集分支：spring 走 rec2 逐帧截屏，避免 gdigrab 实际帧率低漏掉回弹帧
+          $ffmpeg = $null
           $doRecord = '${{ github.event.inputs.record }}' -eq '1'
           $moverProc = $null
           if ($doRecord) {
