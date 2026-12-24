@@ -414,9 +414,20 @@ jobs:
         run: |
           $path = "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json"
           $json = Get-Content $path -Raw | ConvertFrom-Json
-          $json.Preset = '${{ github.event.inputs.preset }}'
+          if ('${{ github.event.inputs.preset }}' -eq 'surface') {
+            # promo pure frosted Surface: identical material params to SurfaceValues but zero white film
+            $json.Preset = 'custom'
+            $map = [ordered]@{
+              RefractionHeight=12.0; RefractionAmount=24.0; BlurRadius=2.0; Saturation=1.5;
+              SurfaceOpacity=0.0; HighlightOpacity=1.0; InnerShadowOpacity=0.0; ShadowRadius=24.0;
+              DepthEffect=$false; ChromaticAberration=$false; AdaptiveForeground=$false; AdaptiveBackground=$false
+            }
+            foreach ($k in $map.Keys) { $json | Add-Member -NotePropertyName $k -NotePropertyValue $map[$k] -Force }
+          } else {
+            $json.Preset = '${{ github.event.inputs.preset }}'
+          }
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
-          Write-Host "预设改为 $($json.Preset)"
+          Write-Host "预设改为 $($json.Preset), SurfaceOpacity=$($json.SurfaceOpacity), Blur=$($json.BlurRadius)"
 
       # 不挪课表、直接改系统时钟：让 CI 按真实课表自然到点，
       # 「距上课还剩 N 秒」和进度条就都用同一个真实 StartTime，不会错位。
