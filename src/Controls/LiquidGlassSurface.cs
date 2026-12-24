@@ -60,6 +60,10 @@ public sealed class LiquidGlassSurface : Control
     private static readonly string SpringPreviewFlag =
         Environment.GetEnvironmentVariable("LG_SPRING_PREVIEW") ?? string.Empty;
     private DateTime _springPreviewStart = DateTime.MinValue;
+    private readonly string _springStepDir = Environment.GetEnvironmentVariable("LG_SPRING_STEP_DIR") ?? string.Empty;
+    private int _springStepToken = -1;
+    private double _springStepSimTime;
+    private bool _springStepInit;
     private bool _springPreviewCollapsed;
     private bool _springPreviewWatcherStarted;
     private readonly GlassStyle _style = new();
@@ -283,6 +287,9 @@ public sealed class LiquidGlassSurface : Control
             Diagnostics.Log("[SPRING] 触发");
             _springPreviewCollapsed = false;
             _springPreviewStart = DateTime.UtcNow;
+            _springStepToken = -1;
+            _springStepSimTime = 0.0;
+            _springStepInit = false;
         });
     }
 
@@ -617,7 +624,7 @@ public sealed class LiquidGlassSurface : Control
         // 几何变化必须重画；抓屏仍按刷新率进行，但抓到的内容与上一帧相同就不换帧、不重烘焙。
         var geometryChanged = !SameGeometry(wobbled, _rects);
         _rects = wobbled;
-        var wobbling = !_wobble.IsIdle;
+        var wobbling = !_wobble.IsIdle || (_springStepDir.Length > 0 && _springPreviewStart != DateTime.MinValue);
         if (geometryChanged)
         {
             _statGeom++;
@@ -1105,6 +1112,48 @@ public sealed class LiquidGlassSurface : Control
         _wobble.Damping = Math.Clamp(_settings.WobbleDamping, 0.05, 1.5);
 
         var panel = Union(rects);
+        if (_springStepDir.Length > 0 && _springPreviewStart != DateTime.MinValue)
+        {
+            const double stepDtSim = 0.0042; // 170 令牌覆盖 0.714s 模拟时间（真实弹簧约 0.62s 停稳）
+            int tok = _springStepToken;
+            try
+            {
+                var tokFile = System.IO.Path.Combine(_springStepDir, "next_token.txt");
+                if (System.IO.File.Exists(tokFile))
+                {
+                    var raw = System.IO.File.ReadAllText(tokFile).Trim(' ', '\r', '\n', '\uFEFF');
+                    if (int.TryParse(raw, out var rt) && rt > _springStepToken && rt <= 10000) tok = rt;
+                }
+            }
+            catch { }
+
+            if (!_springStepInit)
+            {
+                _springStepInit = true;
+                var shortW = Math.Max(80, panel.Width * 0.55);
+                _wobble.Reset(panel.Width, panel.Height);
+                _wobble.SetCurrent(shortW, panel.Height);
+                _springStepSimTime = 0.0;
+                Diagnostics.Log($"[SPRING-STEP] 初始化 {panel.Width:0.##}→{shortW:0.##}");
+            }
+
+            if (tok > _springStepToken)
+            {
+                var targetT = tok * stepDtSim;
+                while (_springStepSimTime < targetT - 1e-9)
+                {
+                    var d = Math.Min(0.001, targetT - _springStepSimTime);
+                    _wobble.SetTarget(panel.Width, panel.Height, d);
+                    _wobble.Step(d);
+                    _springStepSimTime += d;
+                }
+                _springStepToken = tok;
+                try { System.IO.File.WriteAllText(System.IO.Path.Combine(_springStepDir, "cur_token.txt"), tok.ToString()); } catch { }
+            }
+
+            _panel = panel;
+            return ApplySpringWidth(rects, panel, true);
+        }
         var previewing = false;
         var slowmo = double.TryParse(Environment.GetEnvironmentVariable("LG_SPRING_SLOWMO"), out var sm) && sm >= 1 ? sm : 1.0;
         if (_springPreviewStart != DateTime.MinValue)

@@ -36,6 +36,11 @@ on:
         type: choice
         options: ['off', 'on', 'preview']
         default: 'off'
+      steprec:
+        description: '令牌步进弹簧采集（1=按固定模拟步长逐帧握手抓屏，零漏帧）'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       shrink:
         description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
         type: choice
@@ -414,20 +419,9 @@ jobs:
         run: |
           $path = "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json"
           $json = Get-Content $path -Raw | ConvertFrom-Json
-          if ('${{ github.event.inputs.preset }}' -eq 'surface') {
-            # promo pure frosted Surface: identical material params to SurfaceValues but zero white film
-            $json.Preset = 'custom'
-            $map = [ordered]@{
-              RefractionHeight=12.0; RefractionAmount=24.0; BlurRadius=2.0; Saturation=1.5;
-              SurfaceOpacity=0.0; HighlightOpacity=1.0; InnerShadowOpacity=0.0; ShadowRadius=24.0;
-              DepthEffect=$false; ChromaticAberration=$false; AdaptiveForeground=$false; AdaptiveBackground=$false
-            }
-            foreach ($k in $map.Keys) { $json | Add-Member -NotePropertyName $k -NotePropertyValue $map[$k] -Force }
-          } else {
-            $json.Preset = '${{ github.event.inputs.preset }}'
-          }
+          $json.Preset = '${{ github.event.inputs.preset }}'
           $json | ConvertTo-Json -Depth 8 | Set-Content $path -Encoding utf8
-          Write-Host "预设改为 $($json.Preset), SurfaceOpacity=$($json.SurfaceOpacity), Blur=$($json.BlurRadius)"
+          Write-Host "预设改为 $($json.Preset)"
 
       # 不挪课表、直接改系统时钟：让 CI 按真实课表自然到点，
       # 「距上课还剩 N 秒」和进度条就都用同一个真实 StartTime，不会错位。
@@ -516,6 +510,10 @@ jobs:
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
             $env:LG_SPRING_SLOWMO = '8'
+            if ('${{ github.event.inputs.steprec }}' -eq 'on') {
+              New-Item -ItemType Directory -Force (Join-Path (Resolve-Path "out").Path 'stepout') | Out-Null
+              $env:LG_SPRING_STEP_DIR = (Resolve-Path "out").Path + "\stepout"
+            }
           }
 
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
@@ -643,7 +641,47 @@ jobs:
               $wait = [int]'${{ github.event.inputs.recwait }}'
               if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
             }
-            if ($ffmpeg) {
+            if ('${{ github.event.inputs.steprec }}' -eq 'on') {
+              Add-Type -AssemblyName System.Drawing
+              $stepDir = Join-Path $outPath 'stepout'
+              $capDir = Join-Path $outPath 'sprstep'
+              New-Item -ItemType Directory -Force $capDir | Out-Null
+              Remove-Item (Join-Path $stepDir 'cur_token.txt') -ErrorAction SilentlyContinue
+              Remove-Item (Join-Path $stepDir 'next_token.txt') -ErrorAction SilentlyContinue
+              $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $cropSize = New-Object System.Drawing.Size 1520, 150
+              $bmp = New-Object System.Drawing.Bitmap 1520, 150
+              $g2 = [System.Drawing.Graphics]::FromImage($bmp)
+              # 收缩前先拍一张稳态基准帧
+              $g2.CopyFromScreen(($b.Left + 200), ($b.Top + 0), 0, 0, $cropSize)
+              $bmp.Save((Join-Path $capDir 'pre.png'), [System.Drawing.Imaging.ImageFormat]::Png)
+              New-Item -ItemType File -Force (Join-Path $outPath 'spring-preview.flag') | Out-Null
+              Write-Host 'steprec: 已触发弹簧预览，开始令牌握手步进采集 170 帧'
+              $okAll = $true
+              for ($t = 0; $t -le 169; $t++) {
+                $tmp = Join-Path $stepDir 'next_token.tmp'
+                [System.IO.File]::WriteAllText($tmp, "$t")
+                Move-Item -Force $tmp (Join-Path $stepDir 'next_token.txt')
+                $ok = $false
+                for ($w = 0; $w -lt 300; $w++) {
+                  $cf = Join-Path $stepDir 'cur_token.txt'
+                  if (Test-Path $cf) {
+                    $cv = ([System.IO.File]::ReadAllText($cf)).Trim()
+                    if ($cv -eq "$t") { $ok = $true; break }
+                  }
+                  Start-Sleep -Milliseconds 20
+                }
+                if (-not $ok) { Write-Host "steprec: 第 $t 步等待超时，提前终止"; $okAll = $false; break }
+                Start-Sleep -Milliseconds 240
+                $g2.CopyFromScreen(($b.Left + 200), ($b.Top + 0), 0, 0, $cropSize)
+                $bmp.Save((Join-Path $capDir ("f{0:d4}.png" -f $t)), [System.Drawing.Imaging.ImageFormat]::Png)
+                if ($t % 20 -eq 0) { Write-Host "steprec: 已抓 $t 帧" }
+              }
+              $g2.Dispose(); $bmp.Dispose()
+              $cnt = (Get-ChildItem $capDir -Filter 'f*.png').Count
+              Write-Host "steprec: 完成，共 $cnt 帧（全部完成=$okAll）"
+              Compress-Archive -Path (Join-Path $capDir '*') -DestinationPath (Join-Path $outPath 'sprstep.zip') -Force
+            } elseif ($ffmpeg) {
               New-Item -ItemType Directory -Force (Join-Path $outPath 'spring_rec') | Out-Null
               Remove-Item (Join-Path $outPath 'spring_rec/f*.jpg') -ErrorAction SilentlyContinue
               $raw = Join-Path $outPath 'spring_raw.mp4'
