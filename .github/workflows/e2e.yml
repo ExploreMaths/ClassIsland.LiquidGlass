@@ -12,6 +12,11 @@ on:
         type: choice
         options: [legacy, dcomp, dcomp-exclude, both]
         default: legacy
+      promo:
+        description: '宣传片采集外观：新主题色 #0067C0 + 关闭主界面 0.5 背景不透明度 + 弹簧原速'
+        type: choice
+        options: ['off', 'on']
+        default: 'off'
       preset:
         description: '材质预设'
         type: choice
@@ -393,6 +398,41 @@ jobs:
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
+      - name: Apply promo look (#0067C0 accent, host 0.5 bg opacity off)
+        if: github.event.inputs.promo == 'on'
+        shell: pwsh
+        run: |
+          # 锁定 Windows 系统强调色为 #0067C0（DWM AccentColor 为 AABBGGRR）
+          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -Value ([Convert]::ToInt32('FFC06700',16)) -Type DWord -Force
+          Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\DWM' -Name ColorizationColor -Value ([Convert]::ToInt32('FFC06700',16)) -Type DWord -Force
+          $sp = "ci/data/Settings.json"
+          $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
+          $sj.Theme = 1                 # 明亮宿主主题：基础文字为黑，Adaptive 在暗底自动转白
+          $sj.ColorSource = 2           # 2 = 系统主题色（Windows 强调色）
+          $sj.Opacity = 0               # 背景不透明度：0（关闭主界面自带的 0.5 背景层）
+          $sj.IsCompatibleWindowTransparentEnabled = $true
+          $sj.IsMouseInFadingEnabled = $false
+          $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
+
+          # 行与组件的 BackgroundOpacity 全部显式设为 0，避免覆盖继承值仍为 0.5
+          $lp = "ci/data/Config/ComponentLayouts/Default.json"
+          $lay = Get-Content $lp -Raw -Encoding utf8 | ConvertFrom-Json
+          function Set-NodeBgZero($node) {
+            $node.BackgroundOpacity = 0
+            $node.IsCustomBackgroundOpacityEnabled = $true
+            if ($node.PSObject.Properties.Name -contains 'Children' -and $node.Children) {
+              foreach ($c in $node.Children) { Set-NodeBgZero $c }
+            }
+          }
+          foreach ($ln in $lay.Lines) { Set-NodeBgZero $ln }
+          $lay | ConvertTo-Json -Depth 30 | Set-Content $lp -Encoding utf8
+
+          $gp = "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json"
+          $gj = Get-Content $gp -Raw -Encoding utf8 | ConvertFrom-Json
+          $gj.ForceTransparentBackground = $true
+          $gj | ConvertTo-Json -Depth 8 | Set-Content $gp -Encoding utf8
+          Write-Host "promo 外观已写入：Theme=1, ColorSource=2(系统), Opacity(背景不透明度)=0, 全部行/组件 BackgroundOpacity=0"
+
       - name: Apply preset override
         if: github.event.inputs.preset != '' && github.event.inputs.preset != 'adaptiveall'
         shell: pwsh
@@ -490,6 +530,9 @@ jobs:
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
             $env:LG_SPRING_SLOWMO = '8'
+          }
+          if ('${{ github.event.inputs.promo }}' -eq 'on') {
+            $env:LG_SPRING_SLOWMO = '1'
           }
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
