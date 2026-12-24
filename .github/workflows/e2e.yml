@@ -654,28 +654,38 @@ jobs:
               Write-Host 'steprec: 已触发弹簧预览，开始令牌握手步进采集 170 帧'
               $okAll = $true
               for ($t = 0; $t -le 169; $t++) {
-                $tmp = Join-Path $stepDir 'next_token.tmp'
-                [System.IO.File]::WriteAllText($tmp, "$t")
-                Move-Item -Force $tmp (Join-Path $stepDir 'next_token.txt')
+                try {
+                  $tmp = Join-Path $stepDir ("next_token_{0}.tmp" -f $t)
+                  [System.IO.File]::WriteAllText($tmp, "$t")
+                  Move-Item -Force $tmp (Join-Path $stepDir 'next_token.txt')
+                } catch { Write-Host "steprec: 写令牌 $t 警告: $($_.Exception.Message)" }
                 $ok = $false
-                for ($w = 0; $w -lt 300; $w++) {
-                  $cf = Join-Path $stepDir 'cur_token.txt'
-                  if (Test-Path $cf) {
-                    $cv = ([System.IO.File]::ReadAllText($cf)).Trim()
-                    if ($cv -eq "$t") { $ok = $true; break }
-                  }
+                for ($w = 0; $w -lt 300 -and -not $ok; $w++) {
+                  try {
+                    $cf = Join-Path $stepDir 'cur_token.txt'
+                    if ([System.IO.File]::Exists($cf)) {
+                      $fs = [System.IO.FileStream]::new($cf, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+                      try {
+                        $sr = [System.IO.StreamReader]::new($fs)
+                        try { $cv = $sr.ReadToEnd().Trim() } finally { $sr.Dispose() }
+                      } finally { $fs.Dispose() }
+                      if ($cv -eq "$t") { $ok = $true; break }
+                    }
+                  } catch { }
                   Start-Sleep -Milliseconds 20
                 }
                 if (-not $ok) { Write-Host "steprec: 第 $t 步等待超时，提前终止"; $okAll = $false; break }
-                Start-Sleep -Milliseconds 240
-                $g2.CopyFromScreen(($b.Left + 200), ($b.Top + 0), 0, 0, $cropSize)
-                $bmp.Save((Join-Path $capDir ("f{0:d4}.png" -f $t)), [System.Drawing.Imaging.ImageFormat]::Png)
+                Start-Sleep -Milliseconds 220
+                try {
+                  $g2.CopyFromScreen(($b.Left + 200), ($b.Top + 0), 0, 0, $cropSize)
+                  $bmp.Save((Join-Path $capDir ("f{0:d4}.png" -f $t)), [System.Drawing.Imaging.ImageFormat]::Png)
+                } catch { Write-Host "steprec: 抓屏 $t 警告: $($_.Exception.Message)" }
                 if ($t % 20 -eq 0) { Write-Host "steprec: 已抓 $t 帧" }
               }
               $g2.Dispose(); $bmp.Dispose()
               $cnt = (Get-ChildItem $capDir -Filter 'f*.png').Count
               Write-Host "steprec: 完成，共 $cnt 帧（全部完成=$okAll）"
-              Compress-Archive -Path (Join-Path $capDir '*') -DestinationPath (Join-Path $outPath 'sprstep.zip') -Force
+              try { Compress-Archive -Path (Join-Path $capDir '*') -DestinationPath (Join-Path $outPath 'sprstep.zip') -Force -ErrorAction Stop } catch { Write-Host "steprec zip 警告: $($_.Exception.Message)" }
             } elseif ($ffmpeg) {
               New-Item -ItemType Directory -Force (Join-Path $outPath 'spring_rec') | Out-Null
               Remove-Item (Join-Path $outPath 'spring_rec/f*.jpg') -ErrorAction SilentlyContinue
