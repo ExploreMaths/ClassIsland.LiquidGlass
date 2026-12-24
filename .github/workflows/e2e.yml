@@ -36,11 +36,6 @@ on:
         type: choice
         options: ['off', 'on', 'preview']
         default: 'off'
-      steprec:
-        description: '令牌步进弹簧采集（1=按固定模拟步长逐帧握手抓屏，零漏帧）'
-        type: choice
-        options: ['off', 'on']
-        default: 'off'
       shrink:
         description: '倒计时收缩压测（每 30s 从 100% 缩到 70%，复现倒计时期间内存暴涨）'
         type: choice
@@ -510,7 +505,7 @@ jobs:
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
             $env:LG_SPRING_SLOWMO = '8'
-            if ('${{ github.event.inputs.steprec }}' -eq 'on') {
+            if ('${{ github.event.inputs.recfps }}' -eq 'step') {
               New-Item -ItemType Directory -Force (Join-Path (Resolve-Path "out").Path 'stepout') | Out-Null
               $env:LG_SPRING_STEP_DIR = (Resolve-Path "out").Path + "\stepout"
             }
@@ -641,7 +636,7 @@ jobs:
               $wait = [int]'${{ github.event.inputs.recwait }}'
               if ($wait -gt 0) { Write-Host "rec2: 先等 $wait s 再开始录"; Start-Sleep $wait }
             }
-            if ('${{ github.event.inputs.steprec }}' -eq 'on') {
+            if ('${{ github.event.inputs.recfps }}' -eq 'step') {
               Add-Type -AssemblyName System.Drawing
               $stepDir = Join-Path $outPath 'stepout'
               $capDir = Join-Path $outPath 'sprstep'
