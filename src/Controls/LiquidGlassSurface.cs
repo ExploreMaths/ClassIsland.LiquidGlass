@@ -65,6 +65,8 @@ public sealed class LiquidGlassSurface : Control
     private double _springStepSimTime;
     private bool _springStepInit;
     private double _springStepFixedTargetW = -1;
+        private List<GlassRect> _springStepBaseRects = null;
+        private PanelRect _springStepBasePanel;
     private int _lastLoggedStepToken = -1;
     private readonly Dictionary<TextBlock, string> _springStepTexts = new();
     private bool _springPreviewCollapsed;
@@ -1117,7 +1119,7 @@ public sealed class LiquidGlassSurface : Control
         var panel = Union(rects);
         if (_springStepDir.Length > 0 && _springPreviewStart != DateTime.MinValue)
         {
-            const double stepDtSim = 0.0042; // 170 令牌覆盖 0.714s 模拟时间（真实弹簧约 0.62s 停稳）
+            const double stepDtSim = 1.0 / 120.0; // 240 令牌覆盖完整 2.0s 真实弹簧（ripple/glint 全部衰减归零）
             int tok = _springStepToken;
             try
             {
@@ -1130,11 +1132,11 @@ public sealed class LiquidGlassSurface : Control
             }
             catch { }
 
-            if (_springStepFixedTargetW <= 0) _springStepFixedTargetW = panel.Width;
-            var fixedTW = _springStepFixedTargetW;
-
             if (!_springStepInit)
             {
+                _springStepBaseRects = new List<GlassRect>(rects);
+                _springStepBasePanel = Union(_springStepBaseRects);
+                _springStepFixedTargetW = _springStepBasePanel.Width;
                 _springStepInit = true;
                 try
                 {
@@ -1147,12 +1149,13 @@ public sealed class LiquidGlassSurface : Control
                     }
                 }
                 catch { }
-                var shortW = Math.Max(80, fixedTW * 0.55);
-                _wobble.Reset(fixedTW, panel.Height);
-                _wobble.SetCurrent(shortW, panel.Height);
+                var shortW = Math.Max(80, _springStepFixedTargetW * 0.55);
+                _wobble.Reset(_springStepFixedTargetW, _springStepBasePanel.Height);
+                _wobble.SetCurrent(shortW, _springStepBasePanel.Height);
                 _springStepSimTime = 0.0;
-                Diagnostics.Log($"[SPRING-STEP] 初始化 {fixedTW:0.##}→{shortW:0.##}，冻结文本 {_springStepTexts.Count} 个");
+                Diagnostics.Log($"[SPRING-STEP] 初始化 {_springStepFixedTargetW:0.##}→{shortW:0.##}，冻结文本 {_springStepTexts.Count} 个");
             }
+            var fixedTW = _springStepFixedTargetW;
 
             // 冻结宿主时钟/天气等文本，避免慢速逐帧采集时数字随墙钟跳动
             if (_springStepTexts.Count > 0)
@@ -1169,7 +1172,7 @@ public sealed class LiquidGlassSurface : Control
                 while (_springStepSimTime < targetT - 1e-9)
                 {
                     var d = Math.Min(0.001, targetT - _springStepSimTime);
-                    _wobble.SetTarget(fixedTW, panel.Height, d);
+                    _wobble.SetTarget(fixedTW, _springStepBasePanel.Height, d);
                     _wobble.Step(d);
                     _springStepSimTime += d;
                 }
@@ -1177,13 +1180,13 @@ public sealed class LiquidGlassSurface : Control
                 try { System.IO.File.WriteAllText(System.IO.Path.Combine(_springStepDir, "cur_token.txt"), tok.ToString()); } catch { }
             }
 
-            _panel = panel;
-            var appliedRects = ApplySpringWidth(rects, panel, true);
+            _panel = _springStepBasePanel;
+            var appliedRects = ApplySpringWidth(_springStepBaseRects, _springStepBasePanel, true);
             if (tok == _springStepToken && _lastLoggedStepToken != tok)
             {
                 _lastLoggedStepToken = tok;
                 var wOut = appliedRects.Count > 0 ? appliedRects[0].Width : fixedTW;
-                Diagnostics.Log($"[SPRING-W] tok={tok} w={wOut:0.###} panel={panel.Width:0.##}");
+                Diagnostics.Log($"[SPRING-W] tok={tok} w={wOut:0.###} panel={_springStepBasePanel.Width:0.##} rip={_wobble.RippleAmplitude:0.####} gl={_wobble.GlintAmplitude:0.####}");
             }
             return appliedRects;
         }

@@ -651,9 +651,9 @@ jobs:
               $g2.CopyFromScreen(($b.Left + 200), ($b.Top + 0), 0, 0, $cropSize)
               $bmp.Save((Join-Path $capDir 'pre.png'), [System.Drawing.Imaging.ImageFormat]::Png)
               New-Item -ItemType File -Force (Join-Path $outPath 'spring-preview.flag') | Out-Null
-              Write-Host 'steprec: 已触发弹簧预览，开始令牌握手步进采集 170 帧'
+              Write-Host 'steprec: 已触发弹簧预览，开始令牌握手步进采集 241 帧（完整 2.0s）'
               $okAll = $true
-              for ($t = 0; $t -le 169; $t++) {
+              for ($t = 0; $t -le 240; $t++) {
                 try {
                   $tmp = Join-Path $stepDir ("next_token_{0}.tmp" -f $t)
                   [System.IO.File]::WriteAllText($tmp, "$t")
