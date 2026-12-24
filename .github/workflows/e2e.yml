@@ -654,11 +654,14 @@ jobs:
               Write-Host 'steprec: 已触发弹簧预览，开始令牌握手步进采集 241 帧（完整 2.0s）'
               $okAll = $true
               for ($t = 0; $t -le 240; $t++) {
-                try {
-                  $tmp = Join-Path $stepDir ("next_token_{0}.tmp" -f $t)
-                  [System.IO.File]::WriteAllText($tmp, "$t")
-                  Move-Item -Force $tmp (Join-Path $stepDir 'next_token.txt')
-                } catch { Write-Host "steprec: 写令牌 $t 警告: $($_.Exception.Message)" }
+                $nf = Join-Path $stepDir 'next_token.txt'
+                for ($wr = 0; $wr -lt 60; $wr++) {
+                  try {
+                    [System.IO.File]::WriteAllText($nf, "$t")
+                    Start-Sleep -Milliseconds 10
+                    if ([System.IO.File]::ReadAllText($nf).Trim() -eq "$t") { break }
+                  } catch { Start-Sleep -Milliseconds 50 }
+                }
                 $ok = $false
                 for ($w = 0; $w -lt 300 -and -not $ok; $w++) {
                   try {
