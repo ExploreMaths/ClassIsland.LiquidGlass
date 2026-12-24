@@ -393,25 +393,20 @@ jobs:
           Add-Type -Namespace Win32 -Name Native -MemberDefinition '[DllImport("user32.dll", SetLastError = true)] public static extern bool SystemParametersInfo(int uiAction, int uiParam, string pvParam, int fWinIni);'
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
-      - name: Apply promo look (#0067C0 accent, host 0.5 bg opacity off)
+      - name: Apply promo look (clean weather alerts off, lock #0067C0 system accent)
         shell: pwsh
         run: |
           # 锁定 Windows 系统强调色为 #0067C0（DWM AccentColor 为 AABBGGRR）
           Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -Value ([Convert]::ToInt32('FFC06700',16)) -Type DWord -Force
           Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\DWM' -Name ColorizationColor -Value ([Convert]::ToInt32('FFC06700',16)) -Type DWord -Force
-          # 纯文本替换，不整文件 ConvertTo-Json，避免破坏 Settings.json 深层结构与其它字段默认值
-          $sp = "ci/data/Settings.json"
-          $raw = Get-Content $sp -Raw -Encoding utf8
-          $out = [regex]::Replace($raw, '"Opacity":\s*0\.5\b', '"Opacity":0', 1)
-          if ($out -eq $raw) { throw 'Settings.json 未找到 Opacity=0.5' }
-          $out | Set-Content $sp -Encoding utf8 -NoNewline
-
+          # 关闭天气预警小图标，避免蓝/黄预警图标挤占「明天」胶囊构图。
+          # 注意：Settings.Opacity=0.5 与布局 BackgroundOpacity 保持原值——插件已把行底刷置 Transparent 并将玻璃 alpha 除回 1，
+          # 若把 Opacity 设 0 会让插件 RowOpacity=0 判定该行无可见岛而跳过整块玻璃描边。
           $lp = "ci/data/Config/ComponentLayouts/Default.json"
           $lraw = Get-Content $lp -Raw -Encoding utf8
-          $lout = [regex]::Replace($lraw, '"BackgroundOpacity":\s*-?[0-9]+(\.[0-9]+)?', '"BackgroundOpacity":0')
-          $lout = [regex]::Replace($lout, '"IsCustomBackgroundOpacityEnabled":\s*false', '"IsCustomBackgroundOpacityEnabled":true')
+          $lout = [regex]::Replace($lraw, '"ShowAlerts":\s*true', '"ShowAlerts":false')
           $lout | Set-Content $lp -Encoding utf8 -NoNewline
-          Write-Host "promo 外观已写入：Settings.Opacity=0（背景不透明度关闭），布局所有 BackgroundOpacity=0，Theme/ColorSource/兼容透明均保持原值"
+          Write-Host "promo 外观已就绪：系统强调色 #0067C0，ShowAlerts 已关，宿主行底刷由插件置透明（玻璃 alpha=1）"
 
       - name: Apply preset override
         if: github.event.inputs.preset != '' && github.event.inputs.preset != 'adaptiveall'
