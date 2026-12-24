@@ -64,6 +64,9 @@ public sealed class LiquidGlassSurface : Control
     private int _springStepToken = -1;
     private double _springStepSimTime;
     private bool _springStepInit;
+    private double _springStepFixedTargetW = -1;
+    private int _lastLoggedStepToken = -1;
+    private readonly Dictionary<TextBlock, string> _springStepTexts = new();
     private bool _springPreviewCollapsed;
     private bool _springPreviewWatcherStarted;
     private readonly GlassStyle _style = new();
@@ -1127,14 +1130,37 @@ public sealed class LiquidGlassSurface : Control
             }
             catch { }
 
+            if (_springStepFixedTargetW <= 0) _springStepFixedTargetW = panel.Width;
+            var fixedTW = _springStepFixedTargetW;
+
             if (!_springStepInit)
             {
                 _springStepInit = true;
-                var shortW = Math.Max(80, panel.Width * 0.55);
-                _wobble.Reset(panel.Width, panel.Height);
+                try
+                {
+                    var top = TopLevel.GetTopLevel(this);
+                    var tbs = (top != null ? top.GetVisualDescendants() : this.GetVisualDescendants())
+                        .OfType<TextBlock>().ToList();
+                    foreach (var tb in tbs)
+                    {
+                        if (!_springStepTexts.ContainsKey(tb)) _springStepTexts[tb] = tb.Text ?? string.Empty;
+                    }
+                }
+                catch { }
+                var shortW = Math.Max(80, fixedTW * 0.55);
+                _wobble.Reset(fixedTW, panel.Height);
                 _wobble.SetCurrent(shortW, panel.Height);
                 _springStepSimTime = 0.0;
-                Diagnostics.Log($"[SPRING-STEP] 初始化 {panel.Width:0.##}→{shortW:0.##}");
+                Diagnostics.Log($"[SPRING-STEP] 初始化 {fixedTW:0.##}→{shortW:0.##}，冻结文本 {_springStepTexts.Count} 个");
+            }
+
+            // 冻结宿主时钟/天气等文本，避免慢速逐帧采集时数字随墙钟跳动
+            if (_springStepTexts.Count > 0)
+            {
+                foreach (var kv in _springStepTexts)
+                {
+                    try { if (kv.Key != null && kv.Key.Text != kv.Value) kv.Key.Text = kv.Value; } catch { }
+                }
             }
 
             if (tok > _springStepToken)
@@ -1143,7 +1169,7 @@ public sealed class LiquidGlassSurface : Control
                 while (_springStepSimTime < targetT - 1e-9)
                 {
                     var d = Math.Min(0.001, targetT - _springStepSimTime);
-                    _wobble.SetTarget(panel.Width, panel.Height, d);
+                    _wobble.SetTarget(fixedTW, panel.Height, d);
                     _wobble.Step(d);
                     _springStepSimTime += d;
                 }
@@ -1152,7 +1178,14 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _panel = panel;
-            return ApplySpringWidth(rects, panel, true);
+            var appliedRects = ApplySpringWidth(rects, panel, true);
+            if (tok == _springStepToken && _lastLoggedStepToken != tok)
+            {
+                _lastLoggedStepToken = tok;
+                var wOut = appliedRects.Count > 0 ? appliedRects[0].Width : fixedTW;
+                Diagnostics.Log($"[SPRING-W] tok={tok} w={wOut:0.###} panel={panel.Width:0.##}");
+            }
+            return appliedRects;
         }
         var previewing = false;
         var slowmo = double.TryParse(Environment.GetEnvironmentVariable("LG_SPRING_SLOWMO"), out var sm) && sm >= 1 ? sm : 1.0;

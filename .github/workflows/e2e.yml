@@ -675,7 +675,7 @@ jobs:
                   Start-Sleep -Milliseconds 20
                 }
                 if (-not $ok) { Write-Host "steprec: 第 $t 步等待超时，提前终止"; $okAll = $false; break }
-                Start-Sleep -Milliseconds 220
+                Start-Sleep -Milliseconds 420
                 try {
                   $g2.CopyFromScreen(($b.Left + 200), ($b.Top + 0), 0, 0, $cropSize)
                   $bmp.Save((Join-Path $capDir ("f{0:d4}.png" -f $t)), [System.Drawing.Imaging.ImageFormat]::Png)
