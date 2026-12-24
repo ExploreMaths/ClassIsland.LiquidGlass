@@ -399,33 +399,19 @@ jobs:
           # 锁定 Windows 系统强调色为 #0067C0（DWM AccentColor 为 AABBGGRR）
           Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\DWM' -Name AccentColor -Value ([Convert]::ToInt32('FFC06700',16)) -Type DWord -Force
           Set-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\DWM' -Name ColorizationColor -Value ([Convert]::ToInt32('FFC06700',16)) -Type DWord -Force
+          # 纯文本替换，不整文件 ConvertTo-Json，避免破坏 Settings.json 深层结构与其它字段默认值
           $sp = "ci/data/Settings.json"
-          $sj = Get-Content $sp -Raw -Encoding utf8 | ConvertFrom-Json
-          $sj.Theme = 1                 # 明亮宿主主题：基础文字为黑，Adaptive 在暗底自动转白
-          $sj.ColorSource = 2           # 2 = 系统主题色（Windows 强调色）
-          $sj.Opacity = 0               # 背景不透明度：0（关闭主界面自带的 0.5 背景层）
-          $sj.IsCompatibleWindowTransparentEnabled = $true
-          $sj.IsMouseInFadingEnabled = $false
-          $sj | ConvertTo-Json -Depth 10 | Set-Content $sp -Encoding utf8
+          $raw = Get-Content $sp -Raw -Encoding utf8
+          $out = [regex]::Replace($raw, '"Opacity":\s*0\.5\b', '"Opacity":0', 1)
+          if ($out -eq $raw) { throw 'Settings.json 未找到 Opacity=0.5' }
+          $out | Set-Content $sp -Encoding utf8 -NoNewline
 
-          # 行与组件的 BackgroundOpacity 全部显式设为 0，避免覆盖继承值仍为 0.5
           $lp = "ci/data/Config/ComponentLayouts/Default.json"
-          $lay = Get-Content $lp -Raw -Encoding utf8 | ConvertFrom-Json
-          function Set-NodeBgZero($node) {
-            $node.BackgroundOpacity = 0
-            $node.IsCustomBackgroundOpacityEnabled = $true
-            if ($node.PSObject.Properties.Name -contains 'Children' -and $node.Children) {
-              foreach ($c in $node.Children) { Set-NodeBgZero $c }
-            }
-          }
-          foreach ($ln in $lay.Lines) { Set-NodeBgZero $ln }
-          $lay | ConvertTo-Json -Depth 30 | Set-Content $lp -Encoding utf8
-
-          $gp = "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json"
-          $gj = Get-Content $gp -Raw -Encoding utf8 | ConvertFrom-Json
-          $gj.ForceTransparentBackground = $true
-          $gj | ConvertTo-Json -Depth 8 | Set-Content $gp -Encoding utf8
-          Write-Host "promo 外观已写入：Theme=1, ColorSource=2(系统), Opacity(背景不透明度)=0, 全部行/组件 BackgroundOpacity=0"
+          $lraw = Get-Content $lp -Raw -Encoding utf8
+          $lout = [regex]::Replace($lraw, '"BackgroundOpacity":\s*-?[0-9]+(\.[0-9]+)?', '"BackgroundOpacity":0')
+          $lout = [regex]::Replace($lout, '"IsCustomBackgroundOpacityEnabled":\s*false', '"IsCustomBackgroundOpacityEnabled":true')
+          $lout | Set-Content $lp -Encoding utf8 -NoNewline
+          Write-Host "promo 外观已写入：Settings.Opacity=0（背景不透明度关闭），布局所有 BackgroundOpacity=0，Theme/ColorSource/兼容透明均保持原值"
 
       - name: Apply preset override
         if: github.event.inputs.preset != '' && github.event.inputs.preset != 'adaptiveall'
