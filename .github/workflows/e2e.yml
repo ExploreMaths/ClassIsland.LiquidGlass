@@ -12,11 +12,6 @@ on:
         type: choice
         options: [legacy, dcomp, dcomp-exclude, both]
         default: legacy
-      promo:
-        description: '宣传片采集外观：新主题色 #0067C0 + 关闭主界面 0.5 背景不透明度 + 弹簧原速'
-        type: choice
-        options: ['off', 'on']
-        default: 'off'
       preset:
         description: '材质预设'
         type: choice
@@ -399,7 +394,6 @@ jobs:
           [Win32.Native]::SystemParametersInfo(20, 0, (Resolve-Path "out/wallpaper.png").Path, 3) | Out-Null
 
       - name: Apply promo look (#0067C0 accent, host 0.5 bg opacity off)
-        if: github.event.inputs.promo == 'on'
         shell: pwsh
         run: |
           # 锁定 Windows 系统强调色为 #0067C0（DWM AccentColor 为 AABBGGRR）
@@ -529,11 +523,9 @@ jobs:
           }
           if ('${{ github.event.inputs.wobble }}' -eq 'preview') {
             $env:LG_SPRING_PREVIEW = (Resolve-Path "out").Path + "\spring-preview.flag"
-            $env:LG_SPRING_SLOWMO = '8'
-          }
-          if ('${{ github.event.inputs.promo }}' -eq 'on') {
             $env:LG_SPRING_SLOWMO = '1'
           }
+
           if ('${{ github.event.inputs.shrink }}' -eq 'on') {
             $env:LG_DEMO_SHRINK = '1'
             $env:LG_MEM_LOG_EVERY = '300'
