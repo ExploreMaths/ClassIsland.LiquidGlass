@@ -2227,6 +2227,7 @@ jobs:
           Copy-Item -LiteralPath 'tools\dwm-spike\glass.hlsl' -Destination dist -Force
           Copy-Item -LiteralPath 'tools\dwm-spike\dwm-spike.ps1' -Destination dist -Force
           Copy-Item -LiteralPath 'tools\dwm-spike\auto-inject.ps1' -Destination dist -Force
+          Copy-Item -LiteralPath 'tools\dwm-spike\check-inject.ps1' -Destination dist -Force
           Get-ChildItem dist | ForEach-Object { Write-Host ("产物：{0}（{1} 字节）" -f $_.Name, $_.Length) }
 
       - uses: actions/upload-artifact@v4
@@ -2234,6 +2235,127 @@ jobs:
           name: dwm-payload
           path: dist
           if-no-files-found: error
+
+  # 轻量验证：设置页渲染路径选择 DWM -> 弹出注入支持检测窗口 -> 不通过拒绝启用 / 通过确认后启用并切回 DComp。
+  # 与跑像素差的长 E2E 并行，不干扰原有判据。
+  dwm-path-settings-check:
+    if: github.event_name == 'workflow_dispatch'
+    needs: dwm-payload
+    runs-on: windows-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Clone ClassIsland SDK (sibling checkout required by csproj)
+        shell: pwsh
+        run: |
+          git clone https://github.com/ClassIsland/ClassIsland.git ../ClassIsland
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dwm-payload
+          path: out/dwm-dist
+
+      - name: Build plugin package
+        shell: pwsh
+        env:
+          MSBUILDDISABLENODEREUSE: 1
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:BuildInParallel=false
+          if ($LASTEXITCODE -ne 0) { throw "插件编译失败" }
+          $src = "src/bin/x64/Release/net8.0"
+          $dst = "out/cipx"
+          Remove-Item $dst -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force "$dst/dwm" | Out-Null
+          Copy-Item "$src/ClassIsland.LiquidGlass.dll", "$src/README.md", "$src/manifest.yml", "$src/icon.png" $dst -Force
+          Copy-Item "out/dwm-dist/*" "$dst/dwm" -Force
+          Copy-Item "$src/Vortice.*.dll" $dst -Force
+          Copy-Item "$src/SharpGen.Runtime*.dll" $dst -Force
+          Copy-Item "$src/QRCoder.dll" $dst -Force
+          if (Test-Path "$src/Licenses") { Copy-Item "$src/Licenses" $dst -Recurse -Force }
+          if (-not (Test-Path "$dst/dwm/check-inject.ps1")) { throw "打包缺少 dwm/check-inject.ps1" }
+          Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
+
+      - name: Download ClassIsland and install plugin
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Invoke-WebRequest "https://github.com/ClassIsland/ClassIsland/releases/download/2.1.0.1/ClassIsland_app_windows_x64_selfContained_folder.zip" -OutFile ci.zip
+          Expand-Archive ci.zip -DestinationPath ci
+          New-Item -ItemType Directory -Force "ci/data/Plugins/ClassIsland.LiquidGlass" | Out-Null
+          Expand-Archive out/ClassIsland.LiquidGlass.cipx -DestinationPath "ci/data/Plugins/ClassIsland.LiquidGlass" -Force
+          Copy-Item ci-seed/Settings.json ci/data/Settings.json -Force
+          New-Item -ItemType Directory -Force "ci/data/Profiles" | Out-Null
+          Copy-Item ci-seed/Default.json ci/data/Profiles/Default.json -Force
+          New-Item -ItemType Directory -Force "ci/data/Config/Plugins/classisland.liquidglass" | Out-Null
+          Copy-Item ci-seed/GlassSettings.json "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json" -Force
+          $gp = "ci/data/Config/Plugins/classisland.liquidglass/GlassSettings.json"
+          $gj = Get-Content $gp -Raw -Encoding utf8 | ConvertFrom-Json
+          $gj | Add-Member -NotePropertyName DwmComposite -NotePropertyValue $false -Force
+          $gj | Add-Member -NotePropertyName Enabled -NotePropertyValue $true -Force
+          $gj | ConvertTo-Json -Depth 10 | Set-Content $gp -Encoding utf8
+
+      - name: Resolve real dwmcore PostRender symbol for hook config
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pwsh -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\resolve-symbols.ps1 -Masks '*Composit*,*Render*' -MaxPerMask 150
+          if ($LASTEXITCODE -ne 0) { throw ("符号解析失败，退出码 {0}" -f $LASTEXITCODE) }
+          $report = Get-Content out\dwm-symbols.txt -Encoding UTF8
+          $hit = $report | Where-Object { $_ -match '^\s*CComposition::PostRender\s+RVA=0x([0-9A-Fa-f]+)' } | Select-Object -First 1
+          if (-not $hit) { throw '符号报告里没有 CComposition::PostRender，拒绝写入伪造 RVA' }
+          $null = ($hit -match '^\s*CComposition::PostRender\s+RVA=0x([0-9A-Fa-f]+)')
+          $cfg = 'C:\Windows\Temp\dwm-hook-probe.txt'
+          Set-Content -LiteralPath $cfg -Value ("CComposition::PostRender=0x{0}" -f $Matches[1]) -Encoding ascii
+          Write-Host ("配置已写入 {0}：{1}" -f $cfg, (Get-Content $cfg -Raw))
+
+      - name: Run DWM path picker E2E probe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
+          $outDir = (Resolve-Path out).Path + "\dwm-picker"
+          New-Item -ItemType Directory -Force $outDir | Out-Null
+          $env:LG_DWM_PICKER_PROBE = $outDir
+          $env:LG_RENDER = 'dcomp'
+          $env:LG_NO_EXCLUDE = '1'
+          Write-Host "Launching $exe with LG_DWM_PICKER_PROBE=$outDir"
+          $p = Start-Process $exe -WorkingDirectory (Split-Path $exe) -PassThru
+          $jsonPath = Join-Path $outDir 'dwm-picker-result.json'
+          $deadline = (Get-Date).AddSeconds(210)
+          while ((Get-Date) -lt $deadline) {
+            if (Test-Path $jsonPath) { Start-Sleep -Seconds 3; break }
+            Start-Sleep -Seconds 2
+          }
+          # 收集诊断日志供产物排查
+          $diagDir = Join-Path $outDir 'diag'
+          New-Item -ItemType Directory -Force $diagDir | Out-Null
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" $diagDir -Force -ErrorAction SilentlyContinue
+          Copy-Item "$env:TEMP\dwm-spike.log" $diagDir -Force -ErrorAction SilentlyContinue
+          $hostAlive = [bool](Get-Process -Id $p.Id -ErrorAction SilentlyContinue)
+          $dwmAlive = @(Get-Process -Name dwm -ErrorAction SilentlyContinue).Count -gt 0
+          Write-Host ("宿主存活={0}，dwm.exe 存活={1}" -f $hostAlive, $dwmAlive)
+          if (-not (Test-Path $jsonPath)) {
+            throw "dwm-picker-result.json 未在超时前生成（宿主存活=$hostAlive）"
+          }
+          $raw = Get-Content $jsonPath -Raw -Encoding utf8
+          Write-Host $raw
+          $j = $raw | ConvertFrom-Json
+          if (-not $j.passed) { throw "DWM picker 探针断言未全部通过：$raw" }
+          if (-not $hostAlive -or -not $dwmAlive) { throw "切换后宿主或 dwm.exe 异常退出" }
+
+      - name: Upload DWM picker screenshots and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dwm-picker-artifact
+          path: out/dwm-picker
+          if-no-files-found: warn
 
   dwm-inject:
     if: github.event_name == 'workflow_dispatch'

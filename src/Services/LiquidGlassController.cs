@@ -117,6 +117,29 @@ public sealed class LiquidGlassController : IDisposable
         PatchLineBackgrounds();
     }
 
+    /// <summary>在 DComp 自绘与 DWM 合成器路径之间切换时重建表面。</summary>
+    public void RestartSurface()
+    {
+        if (_window == null || _root == null || _surface == null)
+        {
+            return;
+        }
+        try
+        {
+            _surface.DeactivateDwm();
+        }
+        catch (Exception)
+        {
+            // ignored
+        }
+
+        Detach();
+        _surface = new LiquidGlassSurface(_settings, _window);
+        _root.Children.Insert(0, _surface);
+        PatchLineBackgrounds();
+        Diagnostics.Log($"[LG] 渲染路径已运行时切换，DwmComposite={_settings.DwmComposite}");
+    }
+
     private void Detach()
     {
         if (_surface == null)
@@ -149,6 +172,10 @@ public sealed class LiquidGlassController : IDisposable
                     Detach();
                     RestoreLineBackgrounds();
                 }
+                break;
+            case nameof(GlassSettings.DwmComposite):
+                // 渲染路径切换需要重建玻璃控件：先写零条带清掉载荷最后一帧，再干净地销毁并重建表面。
+                Dispatcher.UIThread.Post(RestartSurface);
                 break;
             case nameof(GlassSettings.CaptureFrameRate):
                 // 仅供旧配置兼容：巡检间隔由控件内部策略决定，该值不参与渲染。

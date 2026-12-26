@@ -340,6 +340,7 @@ public sealed class LiquidGlassSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _settings.PropertyChanged -= OnSettingsChanged;
+        LayoutUpdated -= OnLayoutUpdatedText;
         if (ReferenceEquals(Current, this))
         {
             Current = null;

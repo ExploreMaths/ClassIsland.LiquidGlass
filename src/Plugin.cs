@@ -59,6 +59,7 @@ public class Plugin : PluginBase
 
         // 仅供 CI：把设置页整页离屏渲染成 PNG，方便对照设置项挑图标。
         SettingsShotProbe.StartIfRequested();
+        DwmPickerProbe.StartIfRequested();
 
         // 仅供 CI：关闭弹簧后把主界面宽度瞬间收窄再恢复，录屏对照宿主默认行为。
         SpringDemo.StartIfRequested(Settings);

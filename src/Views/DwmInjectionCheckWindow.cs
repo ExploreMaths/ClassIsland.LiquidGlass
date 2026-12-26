@@ -1,0 +1,387 @@
+using System;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Threading;
+using ClassIsland.LiquidGlass.Models;
+using ClassIsland.LiquidGlass.Services;
+
+namespace ClassIsland.LiquidGlass.Views;
+
+/// <summary>
+/// 选择 DWM 合成器路径时弹出的「注入支持检测」窗口。
+/// 逐项展示检测结果：核心项全部通过才允许点击「启用 DWM 路径」，否则保持原路径不变。
+/// </summary>
+public class DwmInjectionCheckWindow : Window
+{
+    private readonly GlassSettings _settings;
+    private readonly StackPanel _itemsPanel;
+    private readonly Border _summaryBox;
+    private readonly TextBlock _summaryTitle;
+    private readonly TextBlock _summaryDetail;
+    private readonly Button _retryBtn;
+    private readonly Button _cancelBtn;
+    private readonly Button _enableBtn;
+    private readonly Dictionary<string, RowVisuals> _rowVisuals = new();
+    private CancellationTokenSource? _cts;
+    private bool _closed;
+
+    public bool ConfirmedEnable { get; private set; }
+    public bool IsCheckComplete { get; private set; }
+    public DwmInjectionReport? LastReport { get; private set; }
+    public bool EnableButtonEnabled => _enableBtn.IsEnabled;
+    internal GlassSettings ProbeSettings => _settings;
+
+    private sealed class RowVisuals
+    {
+        public required Border Pill { get; init; }
+        public required TextBlock PillText { get; init; }
+        public required TextBlock Detail { get; init; }
+    }
+
+    public DwmInjectionCheckWindow(GlassSettings settings)
+    {
+        _settings = settings;
+        Title = "检测 DWM 注入支持";
+        Width = 640;
+        MinWidth = 640;
+        SizeToContent = SizeToContent.Height;
+        MinHeight = 480;
+        MaxHeight = 880;
+        CanResize = false;
+        WindowStartupLocation = WindowStartupLocation.CenterOwner;
+
+        var itemsPanel = new StackPanel { Spacing = 8 };
+        _itemsPanel = itemsPanel;
+
+        _summaryTitle = new TextBlock
+        {
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _summaryDetail = new TextBlock
+        {
+            FontSize = 12,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+            Opacity = 0.88
+        };
+        _summaryBox = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14, 10),
+            Margin = new Thickness(0, 6, 0, 14),
+            Background = new SolidColorBrush(Color.Parse("#EEF3FA")),
+            Child = new StackPanel
+            {
+                Children = { _summaryTitle, _summaryDetail }
+            }
+        };
+        _summaryTitle.Foreground = new SolidColorBrush(Color.Parse("#1E4E79"));
+        _summaryDetail.Foreground = new SolidColorBrush(Color.Parse("#1E4E79"));
+
+        _retryBtn = new Button { Content = "重新检测", MinWidth = 96, Height = 34 };
+        _retryBtn.Click += (_, _) => _ = RunChecksAsync();
+
+        _cancelBtn = new Button { Content = "取消", MinWidth = 88, Height = 34, Margin = new Thickness(10, 0, 0, 0) };
+        _cancelBtn.Click += (_, _) => Close();
+
+        _enableBtn = new Button
+        {
+            Content = "启用 DWM 路径",
+            MinWidth = 132,
+            Height = 34,
+            Margin = new Thickness(10, 0, 0, 0),
+            IsEnabled = false
+        };
+        _enableBtn.Classes.Add("accent");
+        _enableBtn.Click += (_, _) =>
+        {
+            if (LastReport != null && LastReport.CoreSupported && !LastReport.IsRunning)
+            {
+                ConfirmedEnable = true;
+                Close();
+            }
+        };
+
+        var bottomBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Children = { _retryBtn, _cancelBtn, _enableBtn }
+        };
+
+        var scroll = new ScrollViewer
+        {
+            Content = itemsPanel,
+            MaxHeight = 470,
+            HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto
+        };
+
+        var subtitle = new TextBlock
+        {
+            Text = "切换到 DWM 合成器路径会把玻璃载荷注入到系统桌面合成器 dwm.exe。下面逐项检查本机是否满足注入条件，全部必需项通过后才能启用；不会写入或注入任何代码。",
+            FontSize = 13,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 6, 0, 14)
+        };
+
+        var root = new StackPanel
+        {
+            Margin = new Thickness(22, 20, 22, 20),
+            Children =
+            {
+                new TextBlock { Text = "DWM 注入支持检测", FontSize = 20, FontWeight = FontWeight.SemiBold },
+                subtitle,
+                scroll,
+                _summaryBox,
+                bottomBar
+            }
+        };
+
+        Content = root;
+
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            _cts?.Cancel();
+        };
+
+        foreach (var item in CreateSkeletonItems())
+        {
+            _itemsPanel.Children.Add(BuildRow(item));
+        }
+    }
+
+    private static List<DwmCheckItem> CreateSkeletonItems() => new()
+    {
+        new("os", "系统版本与会话"),
+        new("files", "载荷与脚本文件"),
+        new("dwm", "桌面窗口管理器进程（dwm.exe）"),
+        new("admin", "管理员授权令牌"),
+        new("open", "打开 dwm.exe 与内存操作权限"),
+        new("base", "kernel32.dll 模块基址一致性"),
+        new("hookcfg", "DWM 挂钩符号配置")
+    };
+
+    private Control BuildRow(DwmCheckItem item)
+    {
+        var pillText = new TextBlock
+        {
+            FontSize = 11,
+            FontWeight = FontWeight.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var pill = new Border
+        {
+            Width = 54,
+            Height = 24,
+            CornerRadius = new CornerRadius(12),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 12, 0),
+            Child = pillText
+        };
+
+        var detail = new TextBlock
+        {
+            FontSize = 12,
+            Opacity = 0.78,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 3, 0, 0)
+        };
+        var textStack = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = item.Title, FontSize = 14, FontWeight = FontWeight.Medium },
+                detail
+            }
+        };
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*")
+        };
+        Grid.SetColumn(pill, 0);
+        Grid.SetColumn(textStack, 1);
+        grid.Children.Add(pill);
+        grid.Children.Add(textStack);
+
+        var rowBorder = new Border
+        {
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(12, 9),
+            Background = new SolidColorBrush(Color.FromArgb(14, 128, 128, 128)),
+            Child = grid
+        };
+        _rowVisuals[item.Key] = new RowVisuals { Pill = pill, PillText = pillText, Detail = detail };
+        ApplyRowVisual(item, _rowVisuals[item.Key]);
+        return rowBorder;
+    }
+
+    private static void ApplyRowVisual(DwmCheckItem item, RowVisuals v)
+    {
+        string label;
+        string bg;
+        string fg;
+        switch (item.Status)
+        {
+            case DwmCheckStatus.Pass:
+                label = "通过"; bg = "#DFF3E4"; fg = "#1B5E20";
+                break;
+            case DwmCheckStatus.Fail:
+                label = "未通过"; bg = "#FADBD8"; fg = "#B3261E";
+                break;
+            case DwmCheckStatus.Warn:
+                label = "注意"; bg = "#FFF0C2"; fg = "#8D5B00";
+                break;
+            case DwmCheckStatus.Running:
+                label = "检测中"; bg = "#DCE9FB"; fg = "#1557A0";
+                break;
+            case DwmCheckStatus.Skipped:
+                label = "跳过"; bg = "#EAECEF"; fg = "#555E68";
+                break;
+            default:
+                label = "等待"; bg = "#EAECEF"; fg = "#555E68";
+                break;
+        }
+
+        v.PillText.Text = label;
+        v.Pill.Background = new SolidColorBrush(Color.Parse(bg));
+        v.PillText.Foreground = new SolidColorBrush(Color.Parse(fg));
+        v.Detail.Text = item.Detail;
+    }
+
+    private void ApplyReport(DwmInjectionReport report)
+    {
+        foreach (var item in report.Items)
+        {
+            if (_rowVisuals.TryGetValue(item.Key, out var v))
+            {
+                ApplyRowVisual(item, v);
+            }
+        }
+
+        _summaryTitle.Text = report.SummaryTitle;
+        _summaryDetail.Text = report.SummaryDetail;
+        string bannerBg, bannerFg;
+        if (report.IsRunning)
+        {
+            bannerBg = "#EEF3FA"; bannerFg = "#1E4E79";
+        }
+        else if (!report.CoreSupported)
+        {
+            bannerBg = "#FDECEA"; bannerFg = "#B3261E";
+        }
+        else if (!report.HookConfigReady)
+        {
+            bannerBg = "#FFF6DE"; bannerFg = "#8A5A00";
+        }
+        else
+        {
+            bannerBg = "#E9F5EE"; bannerFg = "#1D6B3C";
+        }
+        _summaryBox.Background = new SolidColorBrush(Color.Parse(bannerBg));
+        _summaryTitle.Foreground = new SolidColorBrush(Color.Parse(bannerFg));
+        _summaryDetail.Foreground = new SolidColorBrush(Color.Parse(bannerFg));
+
+        _enableBtn.IsEnabled = !report.IsRunning && report.CoreSupported;
+        _retryBtn.IsVisible = !report.IsRunning;
+        _retryBtn.IsEnabled = !report.IsRunning;
+        IsCheckComplete = !report.IsRunning;
+    }
+
+    public async Task RunChecksAsync()
+    {
+        _cts?.Cancel();
+        var cts = new CancellationTokenSource();
+        _cts = cts;
+
+        var report = new DwmInjectionReport();
+        foreach (var item in CreateSkeletonItems())
+        {
+            report.Items.Add(item);
+        }
+        LastReport = report;
+        IsCheckComplete = false;
+        ApplyReport(report);
+
+        var progress = new Progress<DwmCheckItem>(updated =>
+        {
+            var target = report.Items.Find(i => i.Key == updated.Key);
+            if (target != null)
+            {
+                target.Status = updated.Status;
+                target.Detail = updated.Detail;
+            }
+            ApplyReport(report);
+        });
+
+        try
+        {
+            await DwmInjectionChecker.RunAsync(progress, cts.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            // Window closed or a new run superseded this one; ignore quietly.
+        }
+
+        if (!ReferenceEquals(_cts, cts))
+        {
+            return;
+        }
+
+        report.IsRunning = false;
+        ApplyReport(report);
+        Diagnostics.Log($"[DwmCheck] 检测完成：CoreSupported={report.CoreSupported}, HookConfig={report.HookConfigReady}");
+    }
+
+    /// <summary>弹出窗口并自动开始检测；返回用户是否确认启用 DWM 路径。</summary>
+    public async Task<bool> OpenForSelectionAsync(Window? owner)
+    {
+        var closedTcs = new TaskCompletionSource<bool>();
+        Closed += (_, _) => closedTcs.TrySetResult(true);
+
+        if (owner != null)
+        {
+            _ = ShowDialog(owner);
+        }
+        else
+        {
+            Show();
+        }
+
+        await RunChecksAsync();
+
+        if (!_closed)
+        {
+            await closedTcs.Task;
+        }
+
+        return ConfirmedEnable;
+    }
+
+    // ---- E2E probe helpers ----
+    public void ConfirmForProbe()
+    {
+        if (EnableButtonEnabled)
+        {
+            ConfirmedEnable = true;
+            Close();
+        }
+    }
+
+    public void CloseForProbe()
+    {
+        Close();
+    }
+}

@@ -33,6 +33,9 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 {
     private readonly GlassSettings _settings;
 
+    private bool _syncingRenderPath;
+    private bool _renderPathDialogOpen;
+
     /// <summary>上一次读到的心跳值：只比较「有没有变化」，避免把陈旧的计数当成在线。</summary>
     private uint _lastReaderTick;
 
@@ -218,6 +221,85 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             ShareLogButton()));
 
         // ── 渲染路径 ────────────────────────────────────────────
+        panel.Children.Add(Group("渲染路径", "\uEC34"));
+
+        var renderPathBox = new ComboBox
+        {
+            Name = "DwmRenderPathBox",
+            Width = 250,
+            ItemsSource = new[] { "插件自绘（DComp · 默认）", "DWM 合成器（注入）" },
+            SelectedIndex = _settings.DwmComposite ? 1 : 0,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        void SyncRenderPathSelection(int idx)
+        {
+            _syncingRenderPath = true;
+            renderPathBox.SelectedIndex = idx;
+            _syncingRenderPath = false;
+        }
+
+        async Task PromptDwmPathAsync()
+        {
+            if (_renderPathDialogOpen) return;
+            _renderPathDialogOpen = true;
+            try
+            {
+                SyncRenderPathSelection(_settings.DwmComposite ? 1 : 0);
+                var owner = TopLevel.GetTopLevel(this) as Window;
+                var win = new DwmInjectionCheckWindow(_settings);
+                var confirmed = await win.OpenForSelectionAsync(owner);
+                if (confirmed && win.LastReport != null && win.LastReport.CoreSupported)
+                {
+                    _settings.DwmComposite = true;
+                    SyncRenderPathSelection(1);
+                    RefreshDwmStatus();
+                    if (win.LastReport.HookConfigReady)
+                    {
+                        // 已通过检测且符号配置就绪：立即触发一次载荷注入，避免等 90 秒心跳宽限回退。
+                        InjectPayload();
+                    }
+                    else
+                    {
+                        ShowTip(renderPathBox, "已启用 DWM 路径，但当前缺少挂钩符号配置（dwm-hook-probe.txt），玻璃可能暂时不显示。请先点下方「注入」或生成匹配本机系统的符号配置。");
+                    }
+                }
+                else
+                {
+                    SyncRenderPathSelection(_settings.DwmComposite ? 1 : 0);
+                }
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Log("[DwmCheck] 弹窗异常：" + ex.GetType().Name + " " + ex.Message);
+                SyncRenderPathSelection(_settings.DwmComposite ? 1 : 0);
+            }
+            finally
+            {
+                _renderPathDialogOpen = false;
+            }
+        }
+
+        var checkBtn = new Button
+        {
+            Content = "检测",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var pathFooter = new StackPanel
+        {
+            Orientation = Avalonia.Layout.Orientation.Horizontal,
+            Spacing = 8,
+            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right
+        };
+        pathFooter.Children.Add(renderPathBox);
+        pathFooter.Children.Add(checkBtn);
+
+        panel.Children.Add(Row("渲染路径",
+            "默认由插件通过 DirectComposition 自绘；DWM 路径把玻璃交给系统合成器 dwm.exe 绘制。" +
+            "选择 DWM 时会先弹出窗口检测本机是否支持注入，检测通过并确认后才切换。" +
+            "载荷无法运行时，90 秒宽限后自动回退自绘。",
+            "\uEC34", pathFooter));
 
         // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
         var injectRow = Row("注入合成器载荷",
@@ -240,18 +322,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         autoInjectRow.IsVisible = _settings.DwmComposite;
         panel.Children.Add(autoInjectRow);
 
-        panel.Children.Add(ToggleRow("由 dwm 合成器绘制（实验）",
-            "开启后不再由插件自己合成玻璃，改为把行矩形与材质参数交给注入 dwm.exe 的载荷，" +
-            "在窗口合成阶段直接画进画面，主界面文字与图标随后叠回玻璃之上。需要先注入载荷；" +
-            "启动后 90 秒内仍未检测到载荷心跳时，自动回退到插件自绘。",
-            "\uEC34",
-            v =>
-            {
-                _settings.DwmComposite = v;
-                injectRow.IsVisible = v;
-                autoInjectRow.IsVisible = v;
-            }, _settings.DwmComposite));
-
         // 载荷心跳：开关打开却看不到玻璃时，这一行能区分「载荷没跑」与「载荷在跑但画错了」。
         var dwmStatus = new TextBlock { FontSize = 12 };
         var dwmStatusRow = Row("合成器载荷状态", "载荷每帧递增一次帧计数；连续两次取到不同的非零值即视为在线。",
@@ -266,11 +336,15 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             if (!_settings.DwmComposite)
             {
                 dwmStatusRow.IsVisible = false;
+                injectRow.IsVisible = false;
+                autoInjectRow.IsVisible = false;
                 statusTimer?.Stop();
                 return;
             }
 
             dwmStatusRow.IsVisible = true;
+            injectRow.IsVisible = true;
+            autoInjectRow.IsVisible = true;
             statusTimer?.Start();
             var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
             var online = tick != 0 && tick != _lastReaderTick;
@@ -278,6 +352,26 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             dwmStatus.Text = online ? "在线" : "离线（载荷未注入或已退出）";
             dwmStatus.Foreground = online ? Brushes.ForestGreen : Brushes.IndianRed;
         }
+
+        renderPathBox.SelectionChanged += (_, _) =>
+        {
+            if (_syncingRenderPath) return;
+            var idx = renderPathBox.SelectedIndex;
+            if (idx == 1 && !_settings.DwmComposite)
+            {
+                // 未通过检测前不改设置：先把下拉框退回原选项，弹窗确认后再正式切换。
+                SyncRenderPathSelection(0);
+                _ = PromptDwmPathAsync();
+            }
+            else if (idx == 0 && _settings.DwmComposite)
+            {
+                _settings.DwmComposite = false;
+                SyncRenderPathSelection(0);
+                RefreshDwmStatus();
+            }
+        };
+
+        checkBtn.Click += (_, _) => _ = PromptDwmPathAsync();
 
         Content = new ScrollViewer
         {
