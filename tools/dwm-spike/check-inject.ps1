@@ -91,6 +91,23 @@ public static class Api {
     [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     public static extern int GetModuleBaseNameW(IntPtr process, IntPtr module, StringBuilder name, int size);
 
+    public static IntPtr OpenProcessChecked(uint access, int pid, out uint err) {
+        IntPtr h = OpenProcess(access, false, pid);
+        err = (h == IntPtr.Zero) ? (uint)Marshal.GetLastWin32Error() : 0;
+        return h;
+    }
+
+    public static bool TestAlloc(IntPtr h, out uint err) {
+        IntPtr mem = VirtualAllocEx(h, IntPtr.Zero, new UIntPtr((uint)128), 0x3000, 0x04);
+        if (mem == IntPtr.Zero) {
+            err = (uint)Marshal.GetLastWin32Error();
+            return false;
+        }
+        VirtualFreeEx(h, mem, UIntPtr.Zero, 0x8000);
+        err = 0;
+        return true;
+    }
+
     public static IntPtr FindModule(IntPtr process, string name, out int count, out bool enumOk) {
         IntPtr[] buffer = new IntPtr[1024];
         int needed = 0;
@@ -139,11 +156,11 @@ $access = [DwmCap.Api]::PROCESS_CREATE_THREAD -bor
           [DwmCap.Api]::PROCESS_VM_READ -bor
           [DwmCap.Api]::PROCESS_QUERY_INFORMATION
 
-$hProcess = [DwmCap.Api]::OpenProcess([uint32]$access, $false, [int]$dwm.Id)
+$openErr = [uint32]0
+$hProcess = [DwmCap.Api]::OpenProcessChecked([uint32]$access, [int]$dwm.Id, [ref]$openErr)
 if ($null -eq $hProcess -or $hProcess -eq [IntPtr]::Zero) {
-    $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
-    $result.openProcessErr = [int]$err
-    $result.errorMessage = "OpenProcess failed, Win32 error $err"
+    $result.openProcessErr = [int]$openErr
+    $result.errorMessage = "OpenProcess failed, Win32 error $openErr"
     Save-Result
     exit 2
 }
@@ -151,13 +168,11 @@ if ($null -eq $hProcess -or $hProcess -eq [IntPtr]::Zero) {
 try {
     $result.openProcessOk = $true
 
-    $mem = [DwmCap.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, [UIntPtr]128, [uint32]0x3000, [uint32]0x04)
-    if ($null -ne $mem -and $mem -ne [IntPtr]::Zero) {
-        $result.allocOk = $true
-        [void][DwmCap.Api]::VirtualFreeEx($hProcess, $mem, [UIntPtr]::Zero, [uint32]0x8000)
-    } else {
-        $result.allocErr = [int][Runtime.InteropServices.Marshal]::GetLastWin32Error()
-        $result.errorMessage = "VirtualAllocEx failed, Win32 error $($result.allocErr)"
+    $allocErr = [uint32]0
+    $result.allocOk = [bool][DwmCap.Api]::TestAlloc($hProcess, [ref]$allocErr)
+    $result.allocErr = [int]$allocErr
+    if (-not $result.allocOk) {
+        $result.errorMessage = "VirtualAllocEx failed, Win32 error $allocErr"
     }
 
     $localKernel32 = [DwmCap.Api]::GetModuleHandleW('kernel32.dll')
