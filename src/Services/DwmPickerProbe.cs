@@ -158,8 +158,7 @@ public static class DwmPickerProbe
             var dwmPidAfter = dwmProcsAfter.Length > 0 ? dwmProcsAfter[0].Id : -1;
             foreach (var pr in dwmProcsAfter) pr.Dispose();
             res.phase2DwmPidUnchanged = dwmPidBefore > 0 && dwmPidAfter == dwmPidBefore;
-            res.details += $"DWM PID: {dwmPidBefore} -> {dwmPidAfter}; readerTick: {res.phase2ReaderTickA} -> {res.phase2ReaderTickB}
-";
+            res.details += $"DWM PID: {dwmPidBefore} -> {dwmPidAfter}; readerTick: {res.phase2ReaderTickA} -> {res.phase2ReaderTickB}" + Environment.NewLine;
 
             var passLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp", "dwm-pass.log");
             res.phase2NoVehException = !File.Exists(passLogPath) ||
