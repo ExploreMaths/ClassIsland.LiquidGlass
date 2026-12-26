@@ -170,6 +170,27 @@ if (-not (Test-Path -LiteralPath $Target)) {
 }
 Write-Step ('载荷：{0}（{1} 字节）' -f $Target, (Get-Item -LiteralPath $Target).Length)
 
+if (-not $DryRun) {
+    # dwm.exe 以虚拟账户 Window Manager\DWM-1 运行，通常不在用户目录（桌面/文档）ACL 允许列表内，
+    # 直接 LoadLibraryW 用户目录下的 DLL 会返回 0。统一暂存到 ProgramData 独立子目录并授 Everyone 只读执行权限；
+    # 每次使用新子目录，避免覆盖已被 dwm.exe 映射占用的 DLL。
+    $stagingRoot = Join-Path $env:ProgramData 'LiquidGlassDwm'
+    $stagingDir = Join-Path $stagingRoot ([Guid]::NewGuid().ToString('N').Substring(0, 12))
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    $null = & icacls $stagingDir /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-1-0:(OI)(CI)RX' 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        $null = & icacls $stagingDir /inheritance:e /grant '*S-1-1-0:(OI)(CI)RX' 2>&1
+    }
+    $stageDll = Join-Path $stagingDir (Split-Path -Leaf $Target)
+    Copy-Item -LiteralPath $Target -Destination $stageDll -Force
+    $hlslSibling = Join-Path (Split-Path -Parent $Target) 'glass.hlsl'
+    if (Test-Path -LiteralPath $hlslSibling) {
+        Copy-Item -LiteralPath $hlslSibling -Destination (Join-Path $stagingDir 'glass.hlsl') -Force
+    }
+    $Target = $stageDll
+    Write-Step ('已将载荷暂存到 DWM 可读目录：{0}' -f $Target)
+}
+
 # ---------------------------------------------------------------- 1. 打开进程并比对基址
 $access = [Spike.Api]::PROCESS_CREATE_THREAD -bor
           [Spike.Api]::PROCESS_VM_OPERATION -bor
