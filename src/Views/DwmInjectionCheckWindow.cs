@@ -84,10 +84,29 @@ public class DwmInjectionCheckWindow : Window
         _summaryTitle.Foreground = new SolidColorBrush(Color.Parse("#1E4E79"));
         _summaryDetail.Foreground = new SolidColorBrush(Color.Parse("#1E4E79"));
 
-        _retryBtn = new Button { Content = "重新检测", MinWidth = 96, Height = 34 };
+        _retryBtn = new Button
+        {
+            Content = "重新检测",
+            MinWidth = 96,
+            Height = 34,
+            Background = Brushes.White,
+            Foreground = new SolidColorBrush(Color.Parse("#1F2937")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#D1D5DB")),
+            BorderThickness = new Thickness(1)
+        };
         _retryBtn.Click += (_, _) => _ = RunChecksAsync();
 
-        _cancelBtn = new Button { Content = "取消", MinWidth = 88, Height = 34, Margin = new Thickness(10, 0, 0, 0) };
+        _cancelBtn = new Button
+        {
+            Content = "取消",
+            MinWidth = 88,
+            Height = 34,
+            Margin = new Thickness(10, 0, 0, 0),
+            Background = Brushes.White,
+            Foreground = new SolidColorBrush(Color.Parse("#1F2937")),
+            BorderBrush = new SolidColorBrush(Color.Parse("#D1D5DB")),
+            BorderThickness = new Thickness(1)
+        };
         _cancelBtn.Click += (_, _) => Close();
 
         _enableBtn = new Button
@@ -96,9 +115,9 @@ public class DwmInjectionCheckWindow : Window
             MinWidth = 132,
             Height = 34,
             Margin = new Thickness(10, 0, 0, 0),
-            IsEnabled = false
+            IsEnabled = false,
+            BorderThickness = new Thickness(0)
         };
-        _enableBtn.Classes.Add("accent");
         _enableBtn.Click += (_, _) =>
         {
             if (LastReport != null && LastReport.CoreSupported && !LastReport.IsRunning)
@@ -300,6 +319,8 @@ public class DwmInjectionCheckWindow : Window
         _summaryDetail.Foreground = new SolidColorBrush(Color.Parse(bannerFg));
 
         _enableBtn.IsEnabled = !report.IsRunning && report.CoreSupported;
+        _enableBtn.Background = new SolidColorBrush(Color.Parse(report.CoreSupported && !report.IsRunning ? "#0067C0" : "#D5DBE5"));
+        _enableBtn.Foreground = new SolidColorBrush(Color.Parse(report.CoreSupported && !report.IsRunning ? "#FFFFFF" : "#5A6572"));
         _retryBtn.IsVisible = !report.IsRunning;
         _retryBtn.IsEnabled = !report.IsRunning;
         IsCheckComplete = !report.IsRunning;
