@@ -2266,7 +2266,7 @@ jobs:
           MSBUILDDISABLENODEREUSE: 1
         run: |
           $ErrorActionPreference = 'Stop'
-          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:BuildInParallel=false
+          dotnet build src/ClassIsland.LiquidGlass.csproj -c Release -p:Platform=x64 --nologo -v q -m:1 -nodeReuse:false -p:UseSharedCompilation=false -p:BuildInParallel=false -p:DebugSymbols=false -p:DebugType=None
           if ($LASTEXITCODE -ne 0) { throw "插件编译失败" }
           $src = "src/bin/x64/Release/net8.0"
           $dst = "out/cipx"
