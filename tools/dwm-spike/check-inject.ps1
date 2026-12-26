@@ -12,6 +12,20 @@ param(
 
 $ErrorActionPreference = 'Continue'
 
+# Hide own console window immediately (covers ShellExecute runas elevation and Windows Terminal hosting).
+try {
+    if (-not ('DwmCap.ConsoleHider' -as [type])) {
+        Add-Type -Namespace DwmCap -Name ConsoleHider -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll")]
+public static extern System.IntPtr GetConsoleWindow();
+[System.Runtime.InteropServices.DllImport("user32.dll")]
+public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+'@
+    }
+    $conHwnd = [DwmCap.ConsoleHider]::GetConsoleWindow()
+    if ($conHwnd -ne [System.IntPtr]::Zero) { [void][DwmCap.ConsoleHider]::ShowWindow($conHwnd, 0) }
+} catch { }
+
 $result = [ordered]@{
     elevated = $false
     dwmFound = $false

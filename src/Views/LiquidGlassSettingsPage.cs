@@ -283,27 +283,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             }
         }
 
-        var checkBtn = new Button
-        {
-            Content = "检测",
-            Padding = new Thickness(10, 0),
-            MinWidth = 0,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        var pathFooter = new StackPanel
-        {
-            Orientation = Avalonia.Layout.Orientation.Horizontal,
-            Spacing = 6,
-            HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right
-        };
-        pathFooter.Children.Add(renderPathBox);
-        pathFooter.Children.Add(checkBtn);
-
         panel.Children.Add(Row("渲染路径",
             "默认由插件自绘（DComp）；DWM 路径由系统合成器 dwm.exe 绘制玻璃。" +
             "选择 DWM 时先检测本机是否支持注入，确认通过后才切换。",
-            "\uEC34", pathFooter));
+            "\uEC34", renderPathBox));
 
         // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
         var injectRow = Row("注入合成器载荷",
@@ -374,8 +357,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 RefreshDwmStatus();
             }
         };
-
-        checkBtn.Click += (_, _) => _ = PromptDwmPathAsync();
 
         Content = new ScrollViewer
         {
@@ -827,8 +808,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var toggle = new ToggleSwitch
         {
             IsChecked = value,
-            OnContent = "",
-            OffContent = "",
+            OnContent = "开",
+            OffContent = "关",
             VerticalAlignment = VerticalAlignment.Center
         };
         toggle.PropertyChanged += (_, e) =>

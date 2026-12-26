@@ -297,15 +297,19 @@ public static class DwmInjectionChecker
         var psi = new ProcessStartInfo
         {
             FileName = GetPowerShellExe(),
-            UseShellExecute = true
+            UseShellExecute = true,
+            WindowStyle = ProcessWindowStyle.Hidden
         };
-        var args = $"-NoProfile -ExecutionPolicy Bypass -File \"{scriptPath}\" -Target \"{targetDll}\" -OutFile \"{outFile}\" -NoSelfElevate";
+        var args = $"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File \"{scriptPath}\" -Target \"{targetDll}\" -OutFile \"{outFile}\" -NoSelfElevate";
         psi.Arguments = args;
 
         if (IsCurrentProcessElevated())
         {
             psi.UseShellExecute = false;
             psi.CreateNoWindow = true;
+            psi.RedirectStandardInput = true;
+            psi.RedirectStandardOutput = true;
+            psi.RedirectStandardError = true;
         }
         else
         {
@@ -319,6 +323,13 @@ public static class DwmInjectionChecker
             if (proc == null)
             {
                 throw new InvalidOperationException("无法启动检测进程。");
+            }
+
+            if (!psi.UseShellExecute)
+            {
+                // 标准句柄重定向到管道，避免 PowerShell 及其子进程分配新控制台窗口；异步排空防缓冲死锁。
+                _ = Task.Run(async () => { try { await proc.StandardOutput.ReadToEndAsync(); } catch { } });
+                _ = Task.Run(async () => { try { await proc.StandardError.ReadToEndAsync(); } catch { } });
             }
 
             using var reg = ct.Register(() => { try { if (!proc.HasExited) proc.Kill(); } catch { } });
