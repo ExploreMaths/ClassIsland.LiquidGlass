@@ -482,8 +482,45 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// 把 dwm 子目录里的载荷注入 dwm.exe。通过 runas 直接以管理员启动 Windows PowerShell 5.1，
     /// 并带 -NoSelfElevate 避免脚本二次提权丢失参数；脚本必须带 UTF-8 BOM 才能被 5.1 正确解析中文。
     /// </summary>
+    private static DateTime _lastInjectScriptUtc = DateTime.MinValue;
+
+    private static bool IsPayloadModuleLoadedInDwm()
+    {
+        try
+        {
+            foreach (var proc in Process.GetProcessesByName("dwm"))
+            {
+                try
+                {
+                    foreach (ProcessModule m in proc.Modules)
+                    {
+                        if (string.Equals(m.ModuleName, "dwm_pass.dll", StringComparison.OrdinalIgnoreCase))
+                            return true;
+                    }
+                }
+                catch { /* 权限不足时交给提权的 dwm-spike.ps1 做权威检查 */ }
+                finally { proc.Dispose(); }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     private static bool InjectPayload()
     {
+        // 15 秒冷却：防止连点「注入」或重复触发在几秒内拉起多个注入脚本同时写远程内存。
+        var nowUtc = DateTime.UtcNow;
+        if ((nowUtc - _lastInjectScriptUtc).TotalSeconds < 15)
+        {
+            Diagnostics.Log("[DWM] 距上次启动注入脚本不足 15 秒，已忽略重复注入请求");
+            return true;
+        }
+        if (IsPayloadModuleLoadedInDwm())
+        {
+            _lastInjectScriptUtc = nowUtc;
+            Diagnostics.Log("[DWM] dwm.exe 中已存在 dwm_pass.dll 模块，跳过重复注入（防止多副本叠钩崩溃）");
+            return true;
+        }
         var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
         if (string.IsNullOrEmpty(dir)) return false;
 
@@ -506,6 +543,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 UseShellExecute = true,
                 Verb = "runas"
             });
+            _lastInjectScriptUtc = DateTime.UtcNow;
             Diagnostics.Log($"[DWM] 已启动载荷注入脚本 pid={p?.Id}");
             return p != null;
         }

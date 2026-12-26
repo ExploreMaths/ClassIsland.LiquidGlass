@@ -159,6 +159,16 @@ if (-not $dwm) {
     throw 'dwm.exe 不存在于当前会话'
 }
 Write-Step ('目标进程：dwm.exe pid={0}' -f $dwm.Id)
+# 快速预检：已加载过载荷则直接跳过，避免多份 DLL 副本叠钩（权限不足时跳过，由 OpenProcess 后的精确检查兜底）。
+if (-not $DryRun) {
+    try {
+        $earlyMod = Get-Process -Id $dwm.Id -Module -ErrorAction Stop | Where-Object { $_.ModuleName -ieq 'dwm_pass.dll' } | Select-Object -First 1
+        if ($earlyMod) {
+            Write-Step ('SKIP_ALREADY_LOADED: 目标 dwm.exe 已加载 dwm_pass.dll（基址 0x{0:X}），跳过重复注入。' -f [int64]$earlyMod.BaseAddress) 'OK'
+            exit 0
+        }
+    } catch { }
+}
 
 if (-not $Target) {
     Write-Step '未指定载荷 DLL（-Target）。' 'ERROR'
@@ -204,6 +214,15 @@ if ($hProcess -eq [IntPtr]::Zero) {
     throw '打开 dwm.exe 失败'
 }
 Write-Step 'OpenProcess 成功'
+# 精确检查：以管理员权限枚举目标模块表，只要已有 dwm_pass.dll 就不再 LoadLibrary 第二份。
+if (-not $DryRun) {
+    $existingDll = [Spike.Api]::FindModule($hProcess, 'dwm_pass.dll')
+    if ($existingDll -ne [IntPtr]::Zero) {
+        Write-Step ('SKIP_ALREADY_LOADED: 目标模块表已存在 dwm_pass.dll（基址 0x{0:X}），跳过重复注入以防叠钩崩溃。' -f [int64]$existingDll) 'OK'
+        [Spike.Api]::CloseHandle($hProcess) | Out-Null
+        exit 0
+    }
+}
 
 $localKernel32 = [Spike.Api]::GetModuleHandleW('kernel32.dll')
 $loadLibrary = [Spike.Api]::GetProcAddress($localKernel32, 'LoadLibraryW')

@@ -6177,6 +6177,17 @@ static unsigned long read_rva_named(const char* name)
 
 static DWORD WINAPI boot(LPVOID)
 {
+    // 进程级单实例保护：若本 dwm.exe 内已有载荷副本完成初始化，重复 LoadLibrary 进来的新副本直接退出，
+    // 不截断日志、不装 MinHook 钩子，防止多份载荷叠钩并发访问 DWM 立即上下文导致合成器崩溃。
+    HANDLE singleMutex = CreateMutexW(nullptr, TRUE, L"Local\\ClassIsland.LiquidGlass.DwmPayload.SingleInstance.v1");
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        if (singleMutex) CloseHandle(singleMutex);
+        return 0;
+    }
+    // 句柄随 dwm.exe 生命周期保持打开（互斥体由进程退出自动释放）。
+    (void)singleMutex;
+
     HMODULE self = nullptr;
     GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                        (LPCSTR)&boot, &self);

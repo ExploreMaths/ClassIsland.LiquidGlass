@@ -45,6 +45,9 @@ public static class DwmPickerProbe
         public bool phase2ComboUpdatedAfterConfirm { get; set; }
         public bool phase2DwmPidUnchanged { get; set; }
         public bool phase2NoVehException { get; set; }
+        public bool phase2DuplicateScriptSkipped { get; set; }
+        public bool phase2DwmPidUnchangedAfterDuplicate { get; set; }
+        public bool phase2NoVehAfterDuplicate { get; set; }
         public uint phase2ReaderTickA { get; set; }
         public uint phase2ReaderTickB { get; set; }
         public bool phase2SwitchedBackOff { get; set; }
@@ -164,6 +167,53 @@ public static class DwmPickerProbe
             res.phase2NoVehException = !File.Exists(passLogPath) ||
                 !ReadSharedText(passLogPath).Contains("VEH 异常");
 
+            // 重复注入安全测试：对已注入的 dwm.exe 再跑一次 dwm-spike.ps1，必须走跳过分支且不引发崩溃或 VEH 异常。
+            try
+            {
+                var asmDir = Path.GetDirectoryName(typeof(DwmPickerProbe).Assembly.Location)!;
+                var spScript = Path.Combine(asmDir, "dwm", "dwm-spike.ps1");
+                var spDll = Path.Combine(asmDir, "dwm", "dwm_pass.dll");
+                if (File.Exists(spScript) && File.Exists(spDll))
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "powershell.exe",
+                        Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{spScript}\" -Target \"{spDll}\" -Keep -NoSelfElevate",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    using var dupProc = System.Diagnostics.Process.Start(psi)!;
+                    var outTask = dupProc.StandardOutput.ReadToEndAsync();
+                    var errTask = dupProc.StandardError.ReadToEndAsync();
+                    var exited = await Task.Run(() => dupProc.WaitForExit(45000));
+                    if (exited)
+                    {
+                        Task.WaitAll(new Task[] { outTask, errTask }, 5000);
+                        var combined = (outTask.IsCompleted ? outTask.Result : "") + "\n" + (errTask.IsCompleted ? errTask.Result : "");
+                        res.phase2DuplicateScriptSkipped = dupProc.ExitCode == 0 && combined.Contains("SKIP_ALREADY_LOADED");
+                        res.details += $"Duplicate script exit={dupProc.ExitCode} skipped={res.phase2DuplicateScriptSkipped}" + Environment.NewLine;
+                    }
+                    else
+                    {
+                        try { dupProc.Kill(true); } catch { }
+                        res.details += "Duplicate script timed out" + Environment.NewLine;
+                    }
+                    await Task.Delay(3000);
+                    var dwmAfterDup = System.Diagnostics.Process.GetProcessesByName("dwm");
+                    var dupPid = dwmAfterDup.Length > 0 ? dwmAfterDup[0].Id : -1;
+                    foreach (var pr in dwmAfterDup) pr.Dispose();
+                    res.phase2DwmPidUnchangedAfterDuplicate = dwmPidBefore > 0 && dupPid == dwmPidBefore;
+                    var passLogDup = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp", "dwm-pass.log");
+                    res.phase2NoVehAfterDuplicate = !File.Exists(passLogDup) || !ReadSharedText(passLogDup).Contains("VEH 异常");
+                }
+            }
+            catch (Exception dupEx)
+            {
+                res.details += "Duplicate check error: " + dupEx.Message + Environment.NewLine;
+            }
+
             res.phase2EnabledAfterConfirm = win2.ProbeSettings.DwmComposite == true;
             res.phase2ComboUpdatedAfterConfirm = combo.SelectedIndex == 1;
 
@@ -189,6 +239,8 @@ public static class DwmPickerProbe
                          res.phase2StayedOffBeforeConfirm && res.phase2EnabledAfterConfirm &&
                          res.phase2ComboUpdatedAfterConfirm && res.phase2SwitchedBackOff &&
                          res.phase2DwmPidUnchanged && res.phase2NoVehException &&
+                         res.phase2DuplicateScriptSkipped && res.phase2DwmPidUnchangedAfterDuplicate &&
+                         res.phase2NoVehAfterDuplicate &&
                          res.surfaceAliveAfterSwitchBack;
         }
         catch (Exception ex)
