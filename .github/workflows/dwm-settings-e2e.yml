@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
   push:
     branches:
-      - feat/dwm-path-settings
+      - dwm
 
 jobs:
   dwm-payload:
@@ -143,24 +143,6 @@ jobs:
           $cfg = 'C:\Windows\Temp\dwm-hook-probe.txt'
           Set-Content -LiteralPath $cfg -Value ("CComposition::PostRender=0x{0}" -f $Matches[1]) -Encoding ascii
           Write-Host ("配置已写入 {0}：{1}" -f $cfg, (Get-Content $cfg -Raw))
-
-      - name: Diagnose check-inject.ps1 directly in shell
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Continue'
-          $dll = (Resolve-Path 'out/dwm-dist/dwm_pass.dll').Path
-          $script = (Resolve-Path 'ci/data/Plugins/ClassIsland.LiquidGlass/dwm/check-inject.ps1').Path
-          Write-Host "=== check-inject via pwsh ==="
-          & pwsh -NoProfile -ExecutionPolicy Bypass -File $script -Target $dll -OutFile "$env:TEMP\chk-pwsh.json" -NoSelfElevate
-          Write-Host "exit=$LASTEXITCODE"
-          if (Test-Path "$env:TEMP\chk-pwsh.json") { Get-Content "$env:TEMP\chk-pwsh.json" -Raw }
-          Write-Host "=== check-inject via Windows PowerShell 5.1 ==="
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $script -Target $dll -OutFile "$env:TEMP\chk-ps51.json" -NoSelfElevate
-          Write-Host "exit=$LASTEXITCODE"
-          if (Test-Path "$env:TEMP\chk-ps51.json") { Get-Content "$env:TEMP\chk-ps51.json" -Raw }
-          Write-Host "=== dwm-spike DryRun comparison ==="
-          & pwsh -NoProfile -ExecutionPolicy Bypass -File 'tools/dwm-spike/dwm-spike.ps1' -Target $dll -DryRun -NoSelfElevate
-          Write-Host "dwm-spike exit=$LASTEXITCODE"
 
       - name: Run DWM path picker E2E probe
         shell: pwsh
