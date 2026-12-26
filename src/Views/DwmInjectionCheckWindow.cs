@@ -199,17 +199,18 @@ public class DwmInjectionCheckWindow : Window
     {
         var statusIcon = new TextBlock
         {
-            FontSize = 16,
+            FontSize = 22,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
         // 字体不写死，绑定宿主的 SymbolThemeFontFamily 资源，与设置页其它图标同一套。
         statusIcon[!TextBlock.FontFamilyProperty] = new DynamicResourceExtension("SymbolThemeFontFamily");
+        // 只要图标本身，不加圆形底色和边框；透明容器仅承载悬停提示。
         var pill = new Border
         {
-            Width = 30,
-            Height = 30,
-            CornerRadius = new CornerRadius(15),
+            Width = 26,
+            Height = 26,
+            Background = Brushes.Transparent,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 12, 0),
             Child = statusIcon
@@ -259,35 +260,31 @@ public class DwmInjectionCheckWindow : Window
     {
         string label;
         string glyph;
-        string bg;
         string fg;
         switch (item.Status)
         {
             case DwmCheckStatus.Pass:
-                label = "通过"; glyph = "\uE73E"; bg = "#DFF3E4"; fg = "#1B8A3A";
+                label = "通过"; glyph = "\uE73E"; fg = "#1B8A3A";
                 break;
             case DwmCheckStatus.Fail:
-                label = "未通过"; glyph = "\uE711"; bg = "#FADBD8"; fg = "#C62828";
+                label = "未通过"; glyph = "\uE711"; fg = "#C62828";
                 break;
             case DwmCheckStatus.Warn:
-                label = "注意"; glyph = "\uE7BA"; bg = "#FFF0C2"; fg = "#B26A00";
+                label = "注意"; glyph = "\uE7BA"; fg = "#B26A00";
                 break;
             case DwmCheckStatus.Running:
-                label = "检测中"; glyph = "\uE72C"; bg = "#DCE9FB"; fg = "#1557A0";
+                label = "检测中"; glyph = "\uE72C"; fg = "#1557A0";
                 break;
             case DwmCheckStatus.Skipped:
-                label = "跳过"; glyph = "\uE946"; bg = "#EAECEF"; fg = "#6B7280";
+                label = "跳过"; glyph = "\uE946"; fg = "#6B7280";
                 break;
             default:
-                label = "等待"; glyph = "\uE946"; bg = "#EEF0F2"; fg = "#8A939E";
+                label = "等待"; glyph = "\uE946"; fg = "#8A939E";
                 break;
         }
 
         v.StatusIcon.Text = glyph;
         v.StatusIcon.Foreground = new SolidColorBrush(Color.Parse(fg));
-        v.Pill.Background = new SolidColorBrush(Color.Parse(bg));
-        v.Pill.BorderBrush = new SolidColorBrush(Color.Parse(fg)) { Opacity = 0.25 };
-        v.Pill.BorderThickness = new Thickness(1);
         ToolTip.SetTip(v.Pill, label);
         AutomationProperties.SetName(v.StatusIcon, label);
         v.Detail.Text = item.Detail;
