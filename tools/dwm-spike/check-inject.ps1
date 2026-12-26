@@ -6,9 +6,9 @@ param(
 )
 
 # Read-only capability check for DWM payload injection.
-# Performs OpenProcess + VirtualAllocEx (immediately freed) + module base comparison ONLY.
-# Never writes DLL paths and never calls CreateRemoteThread.
-# Pure ASCII by design: Windows PowerShell 5.1 mis-decodes UTF-8-no-BOM non-ASCII scripts.
+# Uses OpenProcess + VirtualAllocEx (immediately freed) + module base comparison ONLY.
+# Never calls WriteProcessMemory or CreateRemoteThread.
+# Pure ASCII on purpose: Windows PowerShell 5.1 mis-decodes UTF-8-no-BOM non-ASCII scripts.
 
 $ErrorActionPreference = 'Continue'
 
@@ -22,6 +22,8 @@ $result = [ordered]@{
     kernel32Match = $false
     localKernel32 = '0x0'
     remoteKernel32 = '0x0'
+    moduleEnumOk = $false
+    moduleCount = 0
     allocOk = $false
     allocErr = 0
     errorMessage = ''
@@ -51,6 +53,70 @@ if (-not $result.elevated) {
     exit 2
 }
 
+# Same proven P/Invoke declarations as dwm-spike.ps1 (namespace-qualified type guard).
+if (-not ('DwmCap.Api' -as [type])) {
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+
+namespace DwmCap {
+
+public static class Api {
+    public const uint PROCESS_CREATE_THREAD     = 0x0002;
+    public const uint PROCESS_VM_OPERATION      = 0x0008;
+    public const uint PROCESS_VM_READ           = 0x0010;
+    public const uint PROCESS_VM_WRITE          = 0x0020;
+    public const uint PROCESS_QUERY_INFORMATION = 0x0400;
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern IntPtr VirtualAllocEx(IntPtr h, IntPtr addr, UIntPtr size, uint type, uint protect);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool VirtualFreeEx(IntPtr h, IntPtr addr, UIntPtr size, uint type);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    public static extern bool CloseHandle(IntPtr h);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern IntPtr GetModuleHandleW(string name);
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    public static extern bool EnumProcessModules(IntPtr process, IntPtr[] modules, int size, out int needed);
+
+    [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    public static extern int GetModuleBaseNameW(IntPtr process, IntPtr module, StringBuilder name, int size);
+
+    public static IntPtr FindModule(IntPtr process, string name, out int count, out bool enumOk) {
+        IntPtr[] buffer = new IntPtr[1024];
+        int needed = 0;
+        enumOk = EnumProcessModules(process, buffer, buffer.Length * IntPtr.Size, out needed);
+        count = 0;
+        if (!enumOk) return IntPtr.Zero;
+        count = needed / IntPtr.Size;
+        if (count > buffer.Length) count = buffer.Length;
+        StringBuilder sb = new StringBuilder(260);
+        for (int i = 0; i < count; i++) {
+            sb.Length = 0;
+            if (GetModuleBaseNameW(process, buffer[i], sb, sb.Capacity) == 0) continue;
+            if (string.Equals(sb.ToString(), name, StringComparison.OrdinalIgnoreCase)) return buffer[i];
+        }
+        return IntPtr.Zero;
+    }
+}
+}
+'@ -ErrorAction Stop
+    } catch {
+        $result.errorMessage = 'Add-Type failed: ' + $_.Exception.Message
+        Save-Result
+        exit 2
+    }
+}
+
 $curSession = (Get-Process -Id $PID).SessionId
 $allDwm = @(Get-Process -Name dwm -ErrorAction SilentlyContinue)
 $sessionDwm = @($allDwm | Where-Object { $_.SessionId -eq $curSession })
@@ -67,44 +133,14 @@ $result.dwmFound = $true
 $result.dwmPid = [int]$dwm.Id
 $result.dwmSessionId = [int]$dwm.SessionId
 
-$src = @"
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
+$access = [DwmCap.Api]::PROCESS_CREATE_THREAD -bor
+          [DwmCap.Api]::PROCESS_VM_OPERATION -bor
+          [DwmCap.Api]::PROCESS_VM_WRITE -bor
+          [DwmCap.Api]::PROCESS_VM_READ -bor
+          [DwmCap.Api]::PROCESS_QUERY_INFORMATION
 
-public static class DwmCapNative {
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr OpenProcess(uint access, bool inheritHandle, uint processId);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool CloseHandle(IntPtr hObject);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern IntPtr VirtualAllocEx(IntPtr hProcess, IntPtr lpAddress, UIntPtr dwSize, uint flAllocationType, uint flProtect);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool VirtualFreeEx(IntPtr hProcess, IntPtr lpAddress, UIntPtr dwSize, uint dwFreeType);
-
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern IntPtr GetModuleHandleW(string lpModuleName);
-
-    [DllImport("psapi.dll", SetLastError = true)]
-    public static extern bool EnumProcessModules(IntPtr hProcess, [Out] IntPtr[] lphModule, uint cb, out uint lpcbNeeded);
-
-    [DllImport("psapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    public static extern uint GetModuleBaseNameW(IntPtr hProcess, IntPtr hModule, StringBuilder lpBaseName, uint nSize);
-}
-"@
-
-try {
-    Add-Type -TypeDefinition $src -ErrorAction Stop
-} catch {
-    # Type may already exist if invoked in-process
-}
-
-$rights = 0x0002 -bor 0x0008 -bor 0x0020 -bor 0x0010 -bor 0x0400
-$h = [DwmCapNative]::OpenProcess([uint32]$rights, $false, [uint32]$dwm.Id)
-if ($h -eq [IntPtr]::Zero) {
+$hProcess = [DwmCap.Api]::OpenProcess([uint32]$access, $false, [int]$dwm.Id)
+if ($null -eq $hProcess -or $hProcess -eq [IntPtr]::Zero) {
     $err = [Runtime.InteropServices.Marshal]::GetLastWin32Error()
     $result.openProcessErr = [int]$err
     $result.errorMessage = "OpenProcess failed, Win32 error $err"
@@ -115,36 +151,27 @@ if ($h -eq [IntPtr]::Zero) {
 try {
     $result.openProcessOk = $true
 
-    $mem = [DwmCapNative]::VirtualAllocEx($h, [IntPtr]::Zero, [UIntPtr]128, [uint32]0x3000, [uint32]0x04)
-    if ($mem -ne [IntPtr]::Zero) {
+    $mem = [DwmCap.Api]::VirtualAllocEx($hProcess, [IntPtr]::Zero, [UIntPtr]128, [uint32]0x3000, [uint32]0x04)
+    if ($null -ne $mem -and $mem -ne [IntPtr]::Zero) {
         $result.allocOk = $true
-        [void][DwmCapNative]::VirtualFreeEx($h, $mem, [UIntPtr]::Zero, [uint32]0x8000)
+        [void][DwmCap.Api]::VirtualFreeEx($hProcess, $mem, [UIntPtr]::Zero, [uint32]0x8000)
     } else {
         $result.allocErr = [int][Runtime.InteropServices.Marshal]::GetLastWin32Error()
         $result.errorMessage = "VirtualAllocEx failed, Win32 error $($result.allocErr)"
     }
 
-    $local = [DwmCapNative]::GetModuleHandleW('kernel32.dll')
-    $result.localKernel32 = ('0x{0:X}' -f $local.ToInt64())
+    $localKernel32 = [DwmCap.Api]::GetModuleHandleW('kernel32.dll')
+    $result.localKernel32 = ('0x{0:X}' -f $localKernel32.ToInt64())
 
-    $modules = New-Object IntPtr[] 1024
-    $needed = [uint32]0
-    if ([DwmCapNative]::EnumProcessModules($h, $modules, [uint32]($modules.Length * 8), [ref]$needed)) {
-        $count = [Math]::Min([int]($needed / 8), $modules.Length)
-        for ($i = 0; $i -lt $count; $i++) {
-            $sb = New-Object System.Text.StringBuilder 512
-            [void][DwmCapNative]::GetModuleBaseNameW($h, $modules[$i], $sb, 512)
-            if ($sb.ToString() -ieq 'kernel32.dll') {
-                $result.remoteKernel32 = ('0x{0:X}' -f $modules[$i].ToInt64())
-                $result.kernel32Match = ($modules[$i] -eq $local)
-                break
-            }
-        }
-    } else {
-        $result.errorMessage = "EnumProcessModules failed, Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
-    }
+    $modCount = 0
+    $enumOk = $false
+    $remoteKernel32 = [DwmCap.Api]::FindModule($hProcess, 'kernel32.dll', [ref]$modCount, [ref]$enumOk)
+    $result.moduleCount = $modCount
+    $result.moduleEnumOk = [bool]$enumOk
+    $result.remoteKernel32 = ('0x{0:X}' -f $remoteKernel32.ToInt64())
+    $result.kernel32Match = ($null -ne $remoteKernel32 -and $remoteKernel32 -ne [IntPtr]::Zero -and $remoteKernel32 -eq $localKernel32)
 } finally {
-    [void][DwmCapNative]::CloseHandle($h)
+    [void][DwmCap.Api]::CloseHandle($hProcess)
 }
 
 $ok = $result.openProcessOk -and $result.allocOk -and $result.kernel32Match

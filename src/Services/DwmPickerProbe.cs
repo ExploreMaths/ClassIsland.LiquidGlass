@@ -145,11 +145,11 @@ public static class DwmPickerProbe
 
             if (win1.LastReport != null)
             {
-                res.details += "P1: " + string.Join("; ", win1.LastReport.Items.Select(i => i.Title + "=" + i.Status)) + "\n";
+                res.details += "P1: " + string.Join("; ", win1.LastReport.Items.Select(i => i.Title + "=" + i.Status + "(" + i.Detail + ")")) + "\n";
             }
             if (win2.LastReport != null)
             {
-                res.details += "P2: " + string.Join("; ", win2.LastReport.Items.Select(i => i.Title + "=" + i.Status));
+                res.details += "P2: " + string.Join("; ", win2.LastReport.Items.Select(i => i.Title + "=" + i.Status + "(" + i.Detail + ")"));
             }
 
             res.passed = res.phase1WindowOpened && res.phase1UnsupportedRejected && res.phase1StayedOff &&

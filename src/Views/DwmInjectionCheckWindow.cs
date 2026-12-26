@@ -68,8 +68,7 @@ public class DwmInjectionCheckWindow : Window
         {
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 4, 0, 0),
-            Opacity = 0.88
+            Margin = new Thickness(0, 4, 0, 0)
         };
         _summaryBox = new Border
         {
@@ -128,24 +127,28 @@ public class DwmInjectionCheckWindow : Window
         {
             Text = "切换到 DWM 合成器路径会把玻璃载荷注入到系统桌面合成器 dwm.exe。下面逐项检查本机是否满足注入条件，全部必需项通过后才能启用；不会写入或注入任何代码。",
             FontSize = 13,
-            Opacity = 0.78,
+            Foreground = new SolidColorBrush(Color.Parse("#4B5563")),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 6, 0, 14)
         };
 
-        var root = new StackPanel
+        var rootPanel = new StackPanel
         {
-            Margin = new Thickness(22, 20, 22, 20),
             Children =
             {
-                new TextBlock { Text = "DWM 注入支持检测", FontSize = 20, FontWeight = FontWeight.SemiBold },
+                new TextBlock { Text = "DWM 注入支持检测", FontSize = 20, FontWeight = FontWeight.SemiBold, Foreground = new SolidColorBrush(Color.Parse("#111827")) },
                 subtitle,
                 scroll,
                 _summaryBox,
                 bottomBar
             }
         };
-
+        var root = new Border
+        {
+            Background = new SolidColorBrush(Color.Parse("#F5F6F8")),
+            Padding = new Thickness(22, 20, 22, 20),
+            Child = rootPanel
+        };
         Content = root;
 
         Closed += (_, _) =>
@@ -193,7 +196,7 @@ public class DwmInjectionCheckWindow : Window
         var detail = new TextBlock
         {
             FontSize = 12,
-            Opacity = 0.78,
+            Foreground = new SolidColorBrush(Color.Parse("#4B5563")),
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 3, 0, 0)
         };
@@ -202,7 +205,7 @@ public class DwmInjectionCheckWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Children =
             {
-                new TextBlock { Text = item.Title, FontSize = 14, FontWeight = FontWeight.Medium },
+                new TextBlock { Text = item.Title, FontSize = 14, FontWeight = FontWeight.Medium, Foreground = new SolidColorBrush(Color.Parse("#111827")) },
                 detail
             }
         };
@@ -220,7 +223,9 @@ public class DwmInjectionCheckWindow : Window
         {
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(12, 9),
-            Background = new SolidColorBrush(Color.FromArgb(14, 128, 128, 128)),
+            BorderBrush = new SolidColorBrush(Color.Parse("#E5E7EB")),
+            BorderThickness = new Thickness(1),
+            Background = Brushes.White,
             Child = grid
         };
         _rowVisuals[item.Key] = new RowVisuals { Pill = pill, PillText = pillText, Detail = detail };

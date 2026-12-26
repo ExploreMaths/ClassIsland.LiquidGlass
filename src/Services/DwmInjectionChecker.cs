@@ -401,7 +401,7 @@ public static class DwmInjectionChecker
             else
             {
                 bas.Status = DwmCheckStatus.Fail;
-                bas.Detail = $"基址不一致（本机 {lBase}，目标 {rBase}），无法直接远程加载载荷。";
+                bas.Detail = $"基址不一致（本机 {lBase}，目标 {rBase}，枚举模块数={GetInt(root, "moduleCount")}）。无法直接远程加载载荷。";
             }
             Report(bas);
         }
