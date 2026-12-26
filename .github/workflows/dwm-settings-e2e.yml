@@ -187,6 +187,7 @@ jobs:
           New-Item -ItemType Directory -Force $diagDir | Out-Null
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" $diagDir -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:TEMP\dwm-spike.log" $diagDir -Force -ErrorAction SilentlyContinue
+          Copy-Item "C:\Windows\Temp\dwm-pass.log" $diagDir -Force -ErrorAction SilentlyContinue
           Start-Sleep -Seconds 4
           $ciProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'ClassIsland*' })
           $hostAlive = $ciProcs.Count -gt 0

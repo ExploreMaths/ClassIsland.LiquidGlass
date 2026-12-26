@@ -43,6 +43,10 @@ public static class DwmPickerProbe
         public bool phase2StayedOffBeforeConfirm { get; set; }
         public bool phase2EnabledAfterConfirm { get; set; }
         public bool phase2ComboUpdatedAfterConfirm { get; set; }
+        public bool phase2DwmPidUnchanged { get; set; }
+        public bool phase2NoVehException { get; set; }
+        public uint phase2ReaderTickA { get; set; }
+        public uint phase2ReaderTickB { get; set; }
         public bool phase2SwitchedBackOff { get; set; }
         public bool surfaceAliveAfterSwitchBack { get; set; }
         public string details { get; set; } = "";
@@ -127,13 +131,39 @@ public static class DwmPickerProbe
             res.phase2StayedOffBeforeConfirm = win2.ProbeSettings.DwmComposite == false;
             CaptureWindowContent(win2, Path.Combine(_outDir!, "dwm-check-supported.png"));
 
+            var dwmProcsBefore = System.Diagnostics.Process.GetProcessesByName("dwm");
+            var dwmPidBefore = dwmProcsBefore.Length > 0 ? dwmProcsBefore[0].Id : -1;
+            foreach (var pr in dwmProcsBefore) pr.Dispose();
+
             win2.ConfirmForProbe();
             for (var i = 0; i < 30; i++)
             {
                 await Task.Delay(300);
                 if (win2.ProbeSettings.DwmComposite == true) break;
             }
-            await Task.Delay(1500);
+            // 载荷远程注入需 ~1-2 秒，且 DWM 在桌面静止时可能不触发 PostRender；
+            // 持续轻移检测窗口 6 秒迫使 DWM 合成出帧，验证载荷画帧且 dwm.exe 全程不崩溃重启。
+            var basePos = win2.Position;
+            for (var i = 0; i < 30; i++)
+            {
+                win2.Position = new PixelPoint(basePos.X + (i % 2 == 0 ? 8 : 0), basePos.Y + (i % 4 == 0 ? 4 : 0));
+                await Task.Delay(200);
+            }
+            res.phase2ReaderTickA = DwmParamsWriter.ReadReaderTick();
+            await Task.Delay(800);
+            res.phase2ReaderTickB = DwmParamsWriter.ReadReaderTick();
+            win2.Position = basePos;
+
+            var dwmProcsAfter = System.Diagnostics.Process.GetProcessesByName("dwm");
+            var dwmPidAfter = dwmProcsAfter.Length > 0 ? dwmProcsAfter[0].Id : -1;
+            foreach (var pr in dwmProcsAfter) pr.Dispose();
+            res.phase2DwmPidUnchanged = dwmPidBefore > 0 && dwmPidAfter == dwmPidBefore;
+            res.details += $"DWM PID: {dwmPidBefore} -> {dwmPidAfter}; readerTick: {res.phase2ReaderTickA} -> {res.phase2ReaderTickB}
+";
+
+            var passLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Temp", "dwm-pass.log");
+            res.phase2NoVehException = !File.Exists(passLogPath) ||
+                !ReadSharedText(passLogPath).Contains("VEH 异常");
 
             res.phase2EnabledAfterConfirm = win2.ProbeSettings.DwmComposite == true;
             res.phase2ComboUpdatedAfterConfirm = combo.SelectedIndex == 1;
@@ -159,6 +189,7 @@ public static class DwmPickerProbe
                          res.phase2WindowOpened && res.phase2CoreSupported && res.phase2EnableEnabled &&
                          res.phase2StayedOffBeforeConfirm && res.phase2EnabledAfterConfirm &&
                          res.phase2ComboUpdatedAfterConfirm && res.phase2SwitchedBackOff &&
+                         res.phase2DwmPidUnchanged && res.phase2NoVehException &&
                          res.surfaceAliveAfterSwitchBack;
         }
         catch (Exception ex)
@@ -179,6 +210,20 @@ public static class DwmPickerProbe
             {
                 Diagnostics.Log("[DwmPickerProbe] 写结果失败：" + ex.Message);
             }
+        }
+    }
+
+    private static string ReadSharedText(string path)
+    {
+        try
+        {
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sr = new StreamReader(fs, System.Text.Encoding.UTF8);
+            return sr.ReadToEnd();
+        }
+        catch
+        {
+            return string.Empty;
         }
     }
 

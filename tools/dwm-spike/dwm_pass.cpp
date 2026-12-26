@@ -276,7 +276,7 @@ static volatile LONG g_ctxTid = 0;
 // DWM 的立即上下文（g_ctx）不是线程安全的：dcomp 表面呈现线程、D2D 或其它回调线程
 // 与合成线程并发对它下发 Copy/Flush/Map 会破坏 Intel 驱动的用户态命令流（igd10um64xe 内 C0000005），
 // 导致 dwm.exe 崩溃重启（屏幕黑一下 + 夜间模式颜色矩阵丢失）。
-// 所有触碰 g_ctx 的载荷函数必须先经过 on_ctx_thread() 门禁，回读一律非阻塞且带 g_inPayload 保护。
+// 所有触碰 g_ctx 的载荷函数必须先经过 on_ctx_thread() 门禁，回读一律在单线程内串行且带 g_inPayload 保护。
 static bool on_ctx_thread()
 {
     const LONG ctid = InterlockedCompareExchange(&g_ctxTid, 0, 0);
@@ -943,7 +943,8 @@ static bool read_band_pixel(ID3D11Texture2D* tex, unsigned char out[4])
     __try
     {
         g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
-        hr = g_ctx->Map(stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+        g_ctx->Flush();
+        hr = g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
         if (SUCCEEDED(hr))
         {
             const unsigned char* row = (const unsigned char*)m.pData;
@@ -956,7 +957,12 @@ static bool read_band_pixel(ID3D11Texture2D* tex, unsigned char out[4])
     {
         InterlockedExchange(&g_inPayload, prevIn);
     }
-    if (!ok) logf("回读映射未完成（非阻塞跳过）hr=0x%08lX", (unsigned long)hr);
+    if (!ok)
+    {
+        static volatile LONG failLogs = 0;
+        if (InterlockedIncrement(&failLogs) <= 8)
+            logf("回读映射失败 hr=0x%08lX", (unsigned long)hr);
+    }
     stage->Release();
     return ok;
 }
@@ -982,7 +988,8 @@ static bool read_pixel_at(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char ou
     __try
     {
         g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
-        if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        g_ctx->Flush();
+        if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m)))
         {
             const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
             out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
@@ -1033,7 +1040,8 @@ static bool read_pixel_fast(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char 
     __try
     {
         g_ctx->CopySubresourceRegion(stg, 0, 0, 0, 0, tex, 0, &box);
-        if (SUCCEEDED(g_ctx->Map(stg, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        g_ctx->Flush();
+        if (SUCCEEDED(g_ctx->Map(stg, 0, D3D11_MAP_READ, 0, &m)))
         {
             const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
             out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
@@ -4847,6 +4855,10 @@ static void glass_watch_state(const char* tag, int id)
 {
     if (!on_ctx_thread()) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    static ULONGLONG lastWatchMs = 0;
+    const ULONGLONG nowMs = GetTickCount64();
+    if (nowMs - lastWatchMs < 25) return;
+    lastWatchMs = nowMs;
     const int st = glass_probe_state();
     if (st < 0) return;
     static volatile LONG lastSt = -1;
@@ -5447,9 +5459,12 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     // 诊断·重绘定位：上一帧玻璃画完后在探测点留下的像素，如果在某次钩子命中时已经变了，
     // 说明渲染目标是在这次钩子之前（或在它的函数体内）被合成器重写成干净画面的。
     // 每个绘制周期只探测一次：发现变化后清掉 probeValid，等下一次绘制重新记录。
+    static ULONGLONG lastDiscProbeMs = 0;
     if (on_ctx_thread() && InterlockedCompareExchange(&g_inPayload, 0, 0) == 0 &&
-        g_pipe.probeValid && g_rtTex && g_pipe.cleanValid)
+        g_pipe.probeValid && g_rtTex && g_pipe.cleanValid &&
+        GetTickCount64() - lastDiscProbeMs >= 25)
     {
+        lastDiscProbeMs = GetTickCount64();
         unsigned char nowPx[4] = {};
         if (read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx))
         {
