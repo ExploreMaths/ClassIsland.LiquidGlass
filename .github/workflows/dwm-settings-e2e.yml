@@ -166,6 +166,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $tStart = Get-Date
           $exe = (Get-ChildItem ci -Recurse -Filter ClassIsland.exe | Select-Object -First 1).FullName
           $outDir = (Resolve-Path out).Path + "\dwm-picker"
           New-Item -ItemType Directory -Force $outDir | Out-Null
@@ -185,17 +186,27 @@ jobs:
           New-Item -ItemType Directory -Force $diagDir | Out-Null
           Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" $diagDir -Force -ErrorAction SilentlyContinue
           Copy-Item "$env:TEMP\dwm-spike.log" $diagDir -Force -ErrorAction SilentlyContinue
-          $hostAlive = @(Get-Process -Name ClassIsland -ErrorAction SilentlyContinue).Count -gt 0
+          Start-Sleep -Seconds 4
+          $ciProcs = @(Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'ClassIsland*' })
+          $hostAlive = $ciProcs.Count -gt 0
           $dwmAlive = @(Get-Process -Name dwm -ErrorAction SilentlyContinue).Count -gt 0
-          Write-Host ("宿主存活={0}，dwm.exe 存活={1}" -f $hostAlive, $dwmAlive)
+          $exitInfo = "launcherHasExited=$($p.HasExited)"
+          if ($p.HasExited) { $exitInfo += " launcherExitCode=$($p.ExitCode)" }
+          Write-Host ("宿主存活={0}（进程数 {1}），dwm.exe 存活={2}，{3}" -f $hostAlive, $ciProcs.Count, $dwmAlive, $exitInfo)
+          # 抓取应用程序事件日志中的崩溃/错误记录
+          $evts = Get-WinEvent -FilterHashtable @{LogName='Application'; StartTime=$tStart} -ErrorAction SilentlyContinue | Where-Object { $_.LevelDisplayName -in @('Error','错误') -or $_.Message -match 'ClassIsland' }
+          $evFile = Join-Path $diagDir 'crash-events.txt'
+          if ($evts) { $evts | Format-List Id,ProviderName,TimeCreated,Message | Out-File $evFile -Encoding utf8 } else { "no error events" | Out-File $evFile -Encoding utf8 }
+          # 再同步复制一次最新诊断日志（覆盖此前的拷贝）
+          Copy-Item "$env:LOCALAPPDATA\ClassIsland\liquidglass-diag-*.log" $diagDir -Force -ErrorAction SilentlyContinue
           if (-not (Test-Path $jsonPath)) {
-            throw "dwm-picker-result.json 未在超时前生成（宿主存活=$hostAlive）"
+            throw "dwm-picker-result.json 未在超时前生成（宿主存活=$hostAlive，$exitInfo）"
           }
           $raw = Get-Content $jsonPath -Raw -Encoding utf8
           Write-Host $raw
           $j = $raw | ConvertFrom-Json
           if (-not $j.passed) { throw "DWM picker 探针断言未全部通过：$raw" }
-          if (-not $hostAlive -or -not $dwmAlive) { throw "切换后宿主或 dwm.exe 异常退出" }
+          if (-not $hostAlive -or -not $dwmAlive) { throw "切换后宿主或 dwm.exe 异常退出（宿主存活=$hostAlive，$exitInfo）" }
 
       - name: Upload DWM picker screenshots and results
         if: always()
