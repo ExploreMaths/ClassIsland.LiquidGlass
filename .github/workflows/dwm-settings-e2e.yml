@@ -70,7 +70,6 @@ jobs:
   # 轻量验证：设置页渲染路径选择 DWM -> 弹出注入支持检测窗口 -> 不通过拒绝启用 / 通过确认后启用并切回 DComp。
   # 与跑像素差的长 E2E 并行，不干扰原有判据。
   dwm-path-settings-check:
-    if: github.event_name == 'workflow_dispatch'
     needs: dwm-payload
     runs-on: windows-latest
     timeout-minutes: 18
