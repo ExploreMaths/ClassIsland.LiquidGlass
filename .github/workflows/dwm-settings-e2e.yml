@@ -3,6 +3,9 @@ name: DWM Settings E2E
 # 手动触发：验证设置页 DWM 路径选择与注入支持检测弹窗。
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - feat/dwm-path-settings
 
 jobs:
   dwm-payload:
