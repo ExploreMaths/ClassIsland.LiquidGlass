@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     解析 dwmcore.dll 的公开符号，输出合成/呈现相关函数名与 RVA。

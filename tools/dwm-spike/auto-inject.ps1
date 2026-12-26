@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     注册或移除「登录时自动注入合成器载荷」的计划任务。

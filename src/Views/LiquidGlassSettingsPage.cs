@@ -226,8 +226,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var renderPathBox = new ComboBox
         {
             Name = "DwmRenderPathBox",
-            Width = 250,
-            ItemsSource = new[] { "插件自绘（DComp · 默认）", "DWM 合成器（注入）" },
+            Width = 190,
+            ItemsSource = new[] { "插件自绘（DComp）", "DWM 合成器（注入）" },
             SelectedIndex = _settings.DwmComposite ? 1 : 0,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -257,7 +257,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                     if (win.LastReport.HookConfigReady)
                     {
                         // 已通过检测且符号配置就绪：立即触发一次载荷注入，避免等 90 秒心跳宽限回退。
-                        InjectPayload();
+                        if (!InjectPayload())
+                        {
+                            ShowTip(renderPathBox, "已启用 DWM 路径，但自动注入未能启动（可能取消了管理员授权）。请点下方「注入」重试。");
+                        }
                     }
                     else
                     {
@@ -283,22 +286,23 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var checkBtn = new Button
         {
             Content = "检测",
+            Padding = new Thickness(10, 0),
+            MinWidth = 0,
             VerticalAlignment = VerticalAlignment.Center
         };
 
         var pathFooter = new StackPanel
         {
             Orientation = Avalonia.Layout.Orientation.Horizontal,
-            Spacing = 8,
+            Spacing = 6,
             HorizontalAlignment = Avalonia.Layout.HorizontalAlignment.Right
         };
         pathFooter.Children.Add(renderPathBox);
         pathFooter.Children.Add(checkBtn);
 
         panel.Children.Add(Row("渲染路径",
-            "默认由插件通过 DirectComposition 自绘；DWM 路径把玻璃交给系统合成器 dwm.exe 绘制。" +
-            "选择 DWM 时会先弹出窗口检测本机是否支持注入，检测通过并确认后才切换。" +
-            "载荷无法运行时，90 秒宽限后自动回退自绘。",
+            "默认由插件自绘（DComp）；DWM 路径由系统合成器 dwm.exe 绘制玻璃。" +
+            "选择 DWM 时先检测本机是否支持注入，确认通过后才切换。",
             "\uEC34", pathFooter));
 
         // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
@@ -494,31 +498,41 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>
-    /// 把 dwm 子目录里的载荷注入 dwm.exe。注入脚本自带提权逻辑，这里用 runas 直接以管理员启动，
-    /// 避免脚本再重启一次；用户取消 UAC 时静默返回，原因见 %TEMP%\dwm-spike.log。
+    /// 把 dwm 子目录里的载荷注入 dwm.exe。通过 runas 直接以管理员启动 Windows PowerShell 5.1，
+    /// 并带 -NoSelfElevate 避免脚本二次提权丢失参数；脚本必须带 UTF-8 BOM 才能被 5.1 正确解析中文。
     /// </summary>
-    private static void InjectPayload()
+    private static bool InjectPayload()
     {
         var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
-        if (string.IsNullOrEmpty(dir)) return;
+        if (string.IsNullOrEmpty(dir)) return false;
 
         var dll = Path.Combine(dir, "dwm", "dwm_pass.dll");
         var script = Path.Combine(dir, "dwm", "dwm-spike.ps1");
-        if (!File.Exists(dll) || !File.Exists(script)) return;
+        if (!File.Exists(dll) || !File.Exists(script))
+        {
+            Diagnostics.Log($"[DWM] 载荷或注入脚本缺失：dll={File.Exists(dll)} script={File.Exists(script)}");
+            return false;
+        }
 
+        var sys = Environment.SystemDirectory;
+        var ps5 = Path.Combine(sys, "WindowsPowerShell", "v1.0", "powershell.exe");
         try
         {
-            Process.Start(new ProcessStartInfo
+            var p = Process.Start(new ProcessStartInfo
             {
-                FileName = "powershell.exe",
-                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Target \"{dll}\" -Keep",
+                FileName = File.Exists(ps5) ? ps5 : "powershell.exe",
+                Arguments = $"-NoProfile -ExecutionPolicy Bypass -File \"{script}\" -Target \"{dll}\" -Keep -NoSelfElevate",
                 UseShellExecute = true,
                 Verb = "runas"
             });
+            Diagnostics.Log($"[DWM] 已启动载荷注入脚本 pid={p?.Id}");
+            return p != null;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // 取消 UAC 或找不到 PowerShell 时无需处理，日志里有更具体的原因。
+            // 用户取消 UAC 时 Start 抛 Win32Exception；记录日志并在 UI 提示，不再静默吞掉。
+            Diagnostics.Log($"[DWM] 启动载荷注入失败：{ex.GetType().Name} {ex.Message}");
+            return false;
         }
     }
 

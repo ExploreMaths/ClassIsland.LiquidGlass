@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
 .SYNOPSIS
     DWM 注入可行性探针。
@@ -147,6 +147,7 @@ if (-not (Test-Elevated)) {
         $exe = (Get-Process -Id $PID).Path
         $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $PSCommandPath)
         if ($Target) { $argList += @('-Target', $Target) }
+        if ($Keep) { $argList += '-Keep' }
         Start-Process -FilePath $exe -Verb RunAs -ArgumentList $argList | Out-Null
         return
     }

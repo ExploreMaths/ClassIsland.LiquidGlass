@@ -13,15 +13,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: 校验注入脚本语法
-        shell: pwsh
+      - name: 用 Windows PowerShell 5.1 校验注入脚本编码与语法
+        shell: powershell
         run: |
           $ErrorActionPreference = 'Stop'
           Get-ChildItem -LiteralPath tools\dwm-spike -Filter *.ps1 -File | ForEach-Object {
-            # 只做语法解析，不执行；脚本里含提权与注册计划任务，跑起来会破坏运行器状态。
-            $null = [scriptblock]::Create((Get-Content -LiteralPath $_.FullName -Raw))
-            Write-Host ("语法通过：{0}" -f $_.Name)
+            $bytes = [System.IO.File]::ReadAllBytes($_.FullName)
+            $hasNonAscii = ($bytes | Where-Object { $_ -ge 128 } | Select-Object -First 1) -ne $null
+            $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+            if ($hasNonAscii -and -not $hasBom) {
+              throw "$($_.Name) 含非 ASCII 字符但缺少 UTF-8 BOM，Windows PowerShell 5.1 在中文系统会按 GBK 误解析"
+            }
+            # 用 PS 5.1 自带 Parser 按文件实际编码解析，能捕获无 BOM 中文脚本的解析错误。
+            $tokens = $null
+            $errors = $null
+            $null = [System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors -and $errors.Count -gt 0) {
+              throw "$($_.Name) 在 Windows PowerShell 5.1 下语法解析失败：$($errors[0].Message)"
+            }
+            Write-Host ("PS5.1 语法通过：{0}（BOM={1}）" -f $_.Name, $hasBom)
           }
+
+      - name: 用 Windows PowerShell 5.1 干跑 dwm-spike.ps1
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # DryRun 不做远程注入，仅验证脚本在 PS 5.1 下能完整跑完前置检查与 OpenProcess（Target 只需存在）。
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\dwm-spike\dwm-spike.ps1 -Target (Resolve-Path tools\dwm-spike\dwm-spike.ps1).Path -DryRun -NoSelfElevate
+          if ($LASTEXITCODE -ne 0) { throw "dwm-spike.ps1 在 Windows PowerShell 5.1 下 DryRun 失败，退出码 $LASTEXITCODE" }
 
       - name: 编译合成器载荷
         shell: pwsh
