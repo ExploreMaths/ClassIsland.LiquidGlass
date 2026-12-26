@@ -273,6 +273,16 @@ static volatile LONG g_hookHits[96] = {};
 static void* g_rtvVt = nullptr;
 static volatile LONG g_ctxTid = 0;
 
+// DWM 的立即上下文（g_ctx）不是线程安全的：dcomp 表面呈现线程、D2D 或其它回调线程
+// 与合成线程并发对它下发 Copy/Flush/Map 会破坏 Intel 驱动的用户态命令流（igd10um64xe 内 C0000005），
+// 导致 dwm.exe 崩溃重启（屏幕黑一下 + 夜间模式颜色矩阵丢失）。
+// 所有触碰 g_ctx 的载荷函数必须先经过 on_ctx_thread() 门禁，回读一律非阻塞且带 g_inPayload 保护。
+static bool on_ctx_thread()
+{
+    const LONG ctid = InterlockedCompareExchange(&g_ctxTid, 0, 0);
+    return ctid != 0 && GetCurrentThreadId() == (DWORD)ctid;
+}
+
 // 上下文捕获跳板与各自保存的原实现地址（方案与汇编中的 g_ctxOrigNN 对应）。
 void DwmCtxThunk12(void);
 void DwmCtxThunk13(void);
@@ -899,6 +909,7 @@ static bool prepare(ID3D11RenderTargetView* bound)
 /// 从指定纹理回读取色带中心 4×4 的左上像素（BGRA）。
 static bool read_band_pixel(ID3D11Texture2D* tex, unsigned char out[4])
 {
+    if (!tex || !g_ctx || !g_dev || !on_ctx_thread()) return false;
     D3D11_TEXTURE2D_DESC sd = g_rtDesc;
     sd.Width = 4;
     sd.Height = 4;
@@ -926,28 +937,34 @@ static bool read_band_pixel(ID3D11Texture2D* tex, unsigned char out[4])
     box.right = box.left + 4;
     box.bottom = box.top + 4;
     box.back = 1;
-    g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
-    g_ctx->Flush();
-
     D3D11_MAPPED_SUBRESOURCE m = {};
-    hr = g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m);
-    if (FAILED(hr))
+    bool ok = false;
+    const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+    __try
     {
-        logf("回读映射失败 hr=0x%08lX", (unsigned long)hr);
-        stage->Release();
-        return false;
+        g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
+        hr = g_ctx->Map(stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m);
+        if (SUCCEEDED(hr))
+        {
+            const unsigned char* row = (const unsigned char*)m.pData;
+            out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
+            g_ctx->Unmap(stage, 0);
+            ok = true;
+        }
     }
-
-    const unsigned char* row = (const unsigned char*)m.pData;
-    out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
-    g_ctx->Unmap(stage, 0);
+    __finally
+    {
+        InterlockedExchange(&g_inPayload, prevIn);
+    }
+    if (!ok) logf("回读映射未完成（非阻塞跳过）hr=0x%08lX", (unsigned long)hr);
     stage->Release();
-    return true;
+    return ok;
 }
 
 /// 回读指定纹理内某一点的 BGRA 四字节，用于确认自绘制后目标纹理本身确实发生变化。
 static bool read_pixel_at(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char out[4])
 {
+    if (!tex || !g_ctx || !g_dev || !on_ctx_thread()) return false;
     D3D11_TEXTURE2D_DESC sd = {};
     tex->GetDesc(&sd);
     if (x < 2 || y < 2 || x + 2 > sd.Width || y + 2 > sd.Height) return false;
@@ -959,16 +976,23 @@ static bool read_pixel_at(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char ou
     D3D11_BOX box = {};
     box.left = x - 2; box.top = y - 2; box.front = 0;
     box.right = box.left + 4; box.bottom = box.top + 4; box.back = 1;
-    g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
-    g_ctx->Flush();
     D3D11_MAPPED_SUBRESOURCE m = {};
     bool ok = false;
-    if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, 0, &m)))
+    const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+    __try
     {
-        const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
-        out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
-        g_ctx->Unmap(stage, 0);
-        ok = true;
+        g_ctx->CopySubresourceRegion(stage, 0, 0, 0, 0, tex, 0, &box);
+        if (SUCCEEDED(g_ctx->Map(stage, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
+            out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
+            g_ctx->Unmap(stage, 0);
+            ok = true;
+        }
+    }
+    __finally
+    {
+        InterlockedExchange(&g_inPayload, prevIn);
     }
     stage->Release();
     return ok;
@@ -981,7 +1005,7 @@ static bool read_pixel_fast(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char 
     static ID3D11Texture2D* stg = nullptr;
     static ID3D11Device* stgDev = nullptr;
     static DXGI_FORMAT stgFmt = DXGI_FORMAT_UNKNOWN;
-    if (!tex || !g_ctx || !g_dev) return false;
+    if (!tex || !g_ctx || !g_dev || !on_ctx_thread()) return false;
     D3D11_TEXTURE2D_DESC sd = {};
     tex->GetDesc(&sd);
     if (x < 2 || y < 2 || x + 2 > sd.Width || y + 2 > sd.Height) return false;
@@ -1003,16 +1027,23 @@ static bool read_pixel_fast(ID3D11Texture2D* tex, UINT x, UINT y, unsigned char 
     D3D11_BOX box = {};
     box.left = x - 2; box.top = y - 2; box.front = 0;
     box.right = box.left + 4; box.bottom = box.top + 4; box.back = 1;
-    g_ctx->CopySubresourceRegion(stg, 0, 0, 0, 0, tex, 0, &box);
-    g_ctx->Flush();
     D3D11_MAPPED_SUBRESOURCE m = {};
     bool ok = false;
-    if (SUCCEEDED(g_ctx->Map(stg, 0, D3D11_MAP_READ, 0, &m)))
+    const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+    __try
     {
-        const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
-        out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
-        g_ctx->Unmap(stg, 0);
-        ok = true;
+        g_ctx->CopySubresourceRegion(stg, 0, 0, 0, 0, tex, 0, &box);
+        if (SUCCEEDED(g_ctx->Map(stg, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)))
+        {
+            const unsigned char* row = (const unsigned char*)m.pData + 2 * m.RowPitch + 2 * 4;
+            out[0] = row[0]; out[1] = row[1]; out[2] = row[2]; out[3] = row[3];
+            g_ctx->Unmap(stg, 0);
+            ok = true;
+        }
+    }
+    __finally
+    {
+        InterlockedExchange(&g_inPayload, prevIn);
     }
     return ok;
 }
@@ -2467,6 +2498,7 @@ static void glass_slot_take_active(int idx)
 /// 当成桌面背景采样，逐帧自我叠加形成反馈漂移。
 static bool glass_publish_to_target(ID3D11Texture2D* dst)
 {
+    if (!on_ctx_thread()) return false;
     if (!dst || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return false;
     if (!g_pipe.probeValid) return false;   // 当前状态已作废（如刚回贴校验失败），不把过期玻璃投给别的缓冲
     if (dst == g_rtTex) return true;   // 当前目标就是玻璃的产地，状态本来就一致
@@ -2848,6 +2880,7 @@ static void glass_register_target(ID3D11Texture2D* tex, const D3D11_TEXTURE2D_DE
 /// 以 PostRender 时刻上下文真正绑定的渲染目标为准跟随：复用 glass_switch_target 的校验与登记。
 static void glass_follow_bound_target()
 {
+    if (!on_ctx_thread()) return;
     if (!g_ctx || !g_rtTex) return;
     // 只在最近 1 秒内没有任何真实绑定事件（挂钩槽位绑定、交换链后备缓冲投送）时才兜底跟随上下文绑定。
     // 真实绑定事件持续出现时，上下文上的绑定可能只是卸载/切换阶段留下的残留（翻转窗关闭后尤其明显：
@@ -2905,6 +2938,7 @@ static void glass_follow_bound_target()
 /// 但也不能丢弃：存回旧目标的槽位，新目标若以前画过就把它的状态取回来。
 static void glass_apply_pending_target(void)
 {
+    if (!on_ctx_thread()) return;   // 非合成线程不消费待切换登记，留给上下文线程处理
     if (InterlockedCompareExchange(&g_hasPendingTarget, 0, 0) == 0) return;
     ID3D11Texture2D* tex = nullptr;
     D3D11_TEXTURE2D_DESC desc = {};
@@ -3025,6 +3059,7 @@ static void glass_reader_tick()
 /// 每帧在合成器内部绘制玻璃。参数来自宿主共享内存，缺失时用默认布置。
 static bool glass_pipe_frame()
 {
+    if (!on_ctx_thread()) return false;
     if (!g_ctx || !g_rtTex || !g_dev) return false;
     if (!glass_pipe_ensure()) return false;
 
@@ -3883,6 +3918,7 @@ extern "C" void DwmPassTick(void* self)
 
     if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
     if (!g_ctx) return;
+    if (!on_ctx_thread()) return;
     if (glass_device_gone()) return;
 
     // 换壁纸时 DWM 会重建呈现资源：新目标可能没有经过挂钩的绑定槽位（或绑定早于挂钩生效），
@@ -4110,6 +4146,7 @@ extern "C" void DwmPassTick(void* self)
             InterlockedExchange(&g_inPayload, 0);
         }
     }
+    STAGE("idle");
 }
 
 /// CDDisplayRenderTarget::RenderAndPresent 的入口回调：只做目标发现，
@@ -4741,6 +4778,7 @@ static void probe_backbuffer(void* self)
 /// 调用方负责 g_inPayload 保护与状态恢复。返回成功拷贝的条带数。
 static UINT glass_restore_bands_to_rt()
 {
+    if (!on_ctx_thread()) return 0;
     const UINT W = g_rtDesc.Width, H = g_rtDesc.Height;
     UINT n = 0;
     if (!g_rtTex || !g_pipe.probeValid) return 0;
@@ -4796,6 +4834,7 @@ static UINT glass_restore_bands_to_rt()
 /// 返回 1=玻璃完好，0=已被重绘，-1=无法判定。
 static int glass_probe_state()
 {
+    if (!on_ctx_thread()) return -1;
     if (!g_rtTex || !g_pipe.probeValid) return -1;
     unsigned char px[4] = {};
     if (!read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, px)) return -1;
@@ -4806,6 +4845,7 @@ static int glass_probe_state()
 /// 诊断：观察「画进去的玻璃像素」在后续各钩子处是否还活着（只记录状态变化点）。
 static void glass_watch_state(const char* tag, int id)
 {
+    if (!on_ctx_thread()) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
     const int st = glass_probe_state();
     if (st < 0) return;
@@ -4843,6 +4883,7 @@ extern "C" void DwmAfterLegacyPresentTick(void* self)
     const LONG c = InterlockedIncrement(&calls);
     glass_trace_push(110);
     try_hook_dxgi_present(self);
+    if (!on_ctx_thread()) return;
     glass_watch_state("LegacyPresent返回后", 110);
     if (c <= 2) log_stack("LegacyPresent 返回后 栈", 18);
     if (c <= 2) log_raw_stack("110返回");
@@ -5211,6 +5252,7 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     glass_watch_state("RenderAndPresent返回后", 108);
     if (c <= 2) log_stack("RenderAndPresent 返回后 栈", 18);
     InterlockedExchange(&g_inLegacyPresent, 0);
+    if (!on_ctx_thread()) return;
     if (c <= 4 || c % 240 == 0)
         logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
@@ -5254,6 +5296,9 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
              (void*)g_rtTex, (void*)g_pipe.out, (unsigned)g_pipe.lastUsed);
         glass_trace_dump("dcomp 表面呈现时序列");
     }
+    // dcomp 表面呈现回调跑在独立 dcomp 线程（实测 tid=18012，合成线程 12916）：
+    // 非合成上下文线程直接返回，绝不探测或回拷 g_ctx。
+    if (!on_ctx_thread()) return;
     // 诊断：dcomp 线程做表面呈现时，自持目标（交换链 bb0）此刻是「玻璃帧」还是「干净桌面」。
     // 若此刻已是干净桌面，说明这一帧在到 dcomp 之前就被重写/换成了另一份内容（我们画在 121/123 的像素没进去）。
     if (callNo > 4 && (callNo % 32) == 0 && g_ready && g_rtTex)
@@ -5402,7 +5447,8 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     // 诊断·重绘定位：上一帧玻璃画完后在探测点留下的像素，如果在某次钩子命中时已经变了，
     // 说明渲染目标是在这次钩子之前（或在它的函数体内）被合成器重写成干净画面的。
     // 每个绘制周期只探测一次：发现变化后清掉 probeValid，等下一次绘制重新记录。
-    if (g_pipe.probeValid && g_rtTex && g_pipe.cleanValid)
+    if (on_ctx_thread() && InterlockedCompareExchange(&g_inPayload, 0, 0) == 0 &&
+        g_pipe.probeValid && g_rtTex && g_pipe.cleanValid)
     {
         unsigned char nowPx[4] = {};
         if (read_pixel_fast(g_rtTex, g_pipe.probeX, g_pipe.probeY, nowPx))
