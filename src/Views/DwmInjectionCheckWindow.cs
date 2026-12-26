@@ -5,6 +5,8 @@ using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
+using Avalonia.Controls.Presenters;
+using Avalonia.Controls.Templates;
 using Avalonia.Layout;
 using Avalonia.Markup.Xaml.MarkupExtensions;
 using Avalonia.Media;
@@ -36,6 +38,7 @@ public class DwmInjectionCheckWindow : Window
     public bool IsCheckComplete { get; private set; }
     public DwmInjectionReport? LastReport { get; private set; }
     public bool EnableButtonEnabled => _enableBtn.IsEnabled;
+    public bool EnableButtonVisible => _enableBtn.IsEffectivelyVisible;
     internal GlassSettings ProbeSettings => _settings;
 
     private sealed class RowVisuals
@@ -118,8 +121,32 @@ public class DwmInjectionCheckWindow : Window
             Height = 34,
             Margin = new Thickness(10, 0, 0, 0),
             IsEnabled = false,
-            BorderThickness = new Thickness(0)
+            BorderThickness = new Thickness(1)
         };
+        // FluentAvalonia 的 :disabled 模板会把禁用按钮背景/文字刷成透明，导致「启用」按钮看不见。
+        // 用自有简单模板渲染按钮边框、背景与文字，保证不支持注入时按钮仍清晰可见（仅不可点）。
+        _enableBtn.Template = new FuncControlTemplate<Button>((btn, _) =>
+        {
+            var root = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                VerticalAlignment = VerticalAlignment.Stretch,
+                Child = new ContentPresenter
+                {
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            root.Bind(Border.BackgroundProperty, btn.GetObservable(Button.BackgroundProperty));
+            root.Bind(Border.BorderBrushProperty, btn.GetObservable(Button.BorderBrushProperty));
+            root.Bind(Border.BorderThicknessProperty, btn.GetObservable(Button.BorderThicknessProperty));
+            if (root.Child is ContentPresenter cp)
+            {
+                cp.Bind(ContentPresenter.ContentProperty, btn.GetObservable(Button.ContentProperty));
+            }
+            return root;
+        });
         _enableBtn.Click += (_, _) =>
         {
             if (LastReport != null && LastReport.CoreSupported && !LastReport.IsRunning)
@@ -323,9 +350,17 @@ public class DwmInjectionCheckWindow : Window
         _summaryTitle.Foreground = new SolidColorBrush(Color.Parse(bannerFg));
         _summaryDetail.Foreground = new SolidColorBrush(Color.Parse(bannerFg));
 
-        _enableBtn.IsEnabled = !report.IsRunning && report.CoreSupported;
-        _enableBtn.Background = new SolidColorBrush(Color.Parse(report.CoreSupported && !report.IsRunning ? "#0067C0" : "#D5DBE5"));
-        _enableBtn.Foreground = new SolidColorBrush(Color.Parse(report.CoreSupported && !report.IsRunning ? "#FFFFFF" : "#5A6572"));
+        var canEnable = !report.IsRunning && report.CoreSupported;
+        _enableBtn.IsEnabled = canEnable;
+        _enableBtn.Background = new SolidColorBrush(Color.Parse(canEnable ? "#0067C0" : "#E4E8F0"));
+        _enableBtn.BorderBrush = new SolidColorBrush(Color.Parse(canEnable ? "#0067C0" : "#B8C2D1"));
+        _enableBtn.Foreground = new SolidColorBrush(Color.Parse(canEnable ? "#FFFFFF" : "#4B5563"));
+        _enableBtn.Opacity = 1.0;
+        ToolTip.SetTip(_enableBtn, report.IsRunning
+            ? "正在检测…"
+            : canEnable
+                ? "检测通过，点击启用 DWM 合成器路径"
+                : "存在未通过的必需项，当前环境不支持直接注入，无法启用");
         _retryBtn.IsVisible = !report.IsRunning;
         _retryBtn.IsEnabled = !report.IsRunning;
         IsCheckComplete = !report.IsRunning;

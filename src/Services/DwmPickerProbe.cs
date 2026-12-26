@@ -35,6 +35,7 @@ public static class DwmPickerProbe
         public bool phase1StayedOff { get; set; }
         public bool phase1ComboReverted { get; set; }
         public bool phase1EnableDisabled { get; set; }
+        public bool phase1EnableButtonVisible { get; set; }
         public bool phase2WindowOpened { get; set; }
         public bool phase2CoreSupported { get; set; }
         public bool phase2HookConfigReady { get; set; }
@@ -106,6 +107,7 @@ public static class DwmPickerProbe
             res.phase1StayedOff = win1.ProbeSettings.DwmComposite == false;
             res.phase1ComboReverted = combo.SelectedIndex == 0;
             res.phase1EnableDisabled = !win1.EnableButtonEnabled;
+            res.phase1EnableButtonVisible = win1.EnableButtonVisible;
             CaptureWindowContent(win1, Path.Combine(_outDir!, "dwm-check-unsupported.png"));
             win1.CloseForProbe();
             await Task.Delay(500);
@@ -153,7 +155,7 @@ public static class DwmPickerProbe
             }
 
             res.passed = res.phase1WindowOpened && res.phase1UnsupportedRejected && res.phase1StayedOff &&
-                         res.phase1ComboReverted && res.phase1EnableDisabled &&
+                         res.phase1ComboReverted && res.phase1EnableDisabled && res.phase1EnableButtonVisible &&
                          res.phase2WindowOpened && res.phase2CoreSupported && res.phase2EnableEnabled &&
                          res.phase2StayedOffBeforeConfirm && res.phase2EnabledAfterConfirm &&
                          res.phase2ComboUpdatedAfterConfirm && res.phase2SwitchedBackOff &&
