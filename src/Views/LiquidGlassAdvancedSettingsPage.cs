@@ -65,36 +65,27 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
     }
 
     /// <summary>
-    /// 渲染路径对比表：三列（对比项 / GPU 合成 / CPU 软件渲染），表头浅底加粗，
-    /// 单元格之间用卡片描边色分隔，整体一张圆角卡片。
+    /// 渲染路径对比表：左侧一列为对比项，GPU 合成 / CPU 软件渲染两列用对勾、叉或简短数值表示，
+    /// 表头浅底加粗，单元格之间用卡片描边色分隔，整体一张圆角卡片。
     /// </summary>
     private static Control RenderPathCompareTable()
     {
+        // 单元格内容："✓"/"✗" 渲染为彩色图标，其余按简短文本（数值/占位）居中显示。
         var rows = new (string Label, string Gpu, string Cpu)[]
         {
-            ("合成方式",
-                "DirectComposition 独立分层窗口，由 GPU 合成上屏",
-                "Magnification API 抓屏后由 CPU 逐像素合成，直接画在主界面窗口内"),
-            ("CPU 占用",
-                "显卡合成，几乎不占 CPU",
-                "较高：逐帧 CPU 计算，实测每帧约 10–16 ms（约 1200dp 宽）"),
-            ("截屏 / 录屏",
-                "玻璃被排除在捕获之外，截屏、录屏里只显示玻璃背后的内容",
-                "玻璃随主界面一起被截屏、录屏拍到，适合截图分享、录屏与直播"),
-            ("画面效果",
-                "完整的 DirectComposition 着色器",
-                "按同一套着色器逻辑逐项移植，观感基本一致"),
-            ("流畅度",
-                "与显示器刷新节拍对齐，帧率最稳",
-                "受 CPU 负载影响，高负载时可能掉帧"),
-            ("推荐场景",
-                "日常使用（默认）",
-                "需要把玻璃效果展示给别人看时"),
+            ("截屏 / 录屏可见", "✗", "✓"),
+            ("独立分层窗口", "✓", "✗"),
+            ("与刷新节拍对齐", "✓", "✗"),
+            ("帧率不受 CPU 负载影响", "✓", "✗"),
+            ("每帧耗时（1200dp 宽）", "—", "10–16 ms"),
         };
+
+        var okBrush = new SolidColorBrush(Color.Parse("#0F7B0F"));
+        var failBrush = new SolidColorBrush(Color.Parse("#C42B1C"));
 
         var grid = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*,*")
+            ColumnDefinitions = new ColumnDefinitions("*,*,*")
         };
         for (var i = 0; i <= rows.Length; i++)
         {
@@ -103,24 +94,37 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
 
         void AddCell(int r, int c, string text, bool header)
         {
-            var body = new TextBlock
+            Control body;
+            var center = c > 0;
+            if (!header && text is "✓" or "✗")
             {
-                Text = text,
-                TextWrapping = TextWrapping.Wrap,
-                FontSize = 13,
-                LineHeight = 20,
-                FontWeight = header || c == 0 ? FontWeight.SemiBold : FontWeight.Normal,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            if (!header && c > 0)
+                var icon = LiquidGlassSettingsPage.GlyphIcon(text == "✓" ? "\uE73E" : "\uE711");
+                icon.FontSize = 13;
+                icon.Foreground = text == "✓" ? okBrush : failBrush;
+                body = icon;
+            }
+            else
             {
-                body.Opacity = 0.92;
+                body = new TextBlock
+                {
+                    Text = text,
+                    TextWrapping = TextWrapping.NoWrap,
+                    FontSize = 13,
+                    LineHeight = 20,
+                    FontWeight = header || c == 0 ? FontWeight.SemiBold : FontWeight.Normal,
+                    HorizontalAlignment = center ? HorizontalAlignment.Center : HorizontalAlignment.Left,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                if (!header && c > 0)
+                {
+                    ((TextBlock)body).Opacity = 0.92;
+                }
             }
 
             var cell = new Border
             {
                 Child = body,
-                Padding = new Thickness(12, 8, 12, 8),
+                Padding = new Thickness(12, 7, 12, 7),
                 // 只画内部的分隔线：最后一列不画右边，最后一行不画底边，外框交给外层 Border。
                 BorderThickness = new Thickness(0, 0, c < 2 ? 1 : 0, r < rows.Length ? 1 : 0)
             };
@@ -135,7 +139,8 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
             grid.Children.Add(cell);
         }
 
-        AddCell(0, 0, "对比项", true);
+        // 左上角表头留空，只保留两列渲染路径名称。
+        AddCell(0, 0, "", true);
         AddCell(0, 1, "GPU 合成（DComp）", true);
         AddCell(0, 2, "CPU 软件渲染", true);
         for (var i = 0; i < rows.Length; i++)
