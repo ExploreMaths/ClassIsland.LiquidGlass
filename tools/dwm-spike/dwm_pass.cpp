@@ -4215,6 +4215,8 @@ static void log_raw_stack(const char* tag)
         int cnt = 0;
         for (int i = 0; i < 400 && off < (int)sizeof(buf) - 48; i++)
         {
+            // 到栈顶未提交页/保护页边界即停止，避免把本可由 SEH 恢复的越界读当成 VEH 异常记录。
+            if (!readable(sp + i, sizeof(ULONG_PTR))) break;
             ULONG_PTR v = sp[i];
             unsigned long rva = 0;
             const char* m = which_module((void*)v, &rva);
