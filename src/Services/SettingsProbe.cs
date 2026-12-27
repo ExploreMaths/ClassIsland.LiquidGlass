@@ -387,6 +387,42 @@ public static class SettingsProbe
             Verify = () => _surfaceVersion()
         });
 
+        var weatherModeOrig = _settings.WeatherIconColorMode;
+        Restore.Add(() => _settings.WeatherIconColorMode = weatherModeOrig);
+        var weatherSelfResult = (string?)"not-run";
+        Steps.Add(new Step
+        {
+            Name = "天气图标反色/跟随管线自检（Issue #11）",
+            Apply = () =>
+            {
+                weatherSelfResult = LiquidGlassSurface.Current?.ProbeWeatherIconPipelineSelfTest()
+                    ?? "未取到玻璃控件";
+            },
+            Settle = 2,
+            Verify = () => weatherSelfResult
+        });
+        Steps.Add(new Step
+        {
+            Name = "天气图标颜色模式实时生效（Issue #11）",
+            Apply = () =>
+            {
+                _settings.WeatherIconColorMode = weatherModeOrig == "follow" ? "invert" : "follow";
+            },
+            Settle = 2,
+            Verify = () =>
+            {
+                var s = LiquidGlassSurface.Current;
+                if (s == null) return "玻璃控件不存在";
+                var mode = _settings.WeatherIconColorMode;
+                var err = s.ProbeSyncAndVerifyWeatherIcons();
+                if (err != null) return err;
+                if (s.ProbeLastWeatherMode != mode) return $"天气图标模式未同步：{s.ProbeLastWeatherMode} != {mode}";
+                _settings.WeatherIconColorMode = weatherModeOrig;
+                s.SyncWeatherIconsProbeNow();
+                return s.ProbeLastWeatherMode == weatherModeOrig ? null : "恢复默认天气配色失败";
+            }
+        });
+
         // 启用开关会销毁并重建玻璃窗口，放在最后，且留出足够的重建时间。
         var enabled = _settings.Enabled;
         Restore.Add(() => _settings.Enabled = enabled);

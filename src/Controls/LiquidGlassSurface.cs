@@ -330,6 +330,7 @@ public sealed class LiquidGlassSurface : Control
         _timer = null;
         RestoreForeground();
         RestorePatchedText();
+        RestorePatchedWeatherIcons();
 
         base.OnDetachedFromVisualTree(e);
     }
@@ -1631,8 +1632,254 @@ public sealed class LiquidGlassSurface : Control
         scope.ClearValue(TextElement.ForegroundProperty);
     }
 
+
+    // ================= 天气图标颜色模式（Issue #11） =================
+
+    private sealed class WeatherIconPatch
+    {
+        public required WeakReference<Control> Target { get; init; }
+        public required IBrush? Original { get; set; }
+        public required IBrush? Applied { get; set; }
+    }
+
+    private readonly List<WeatherIconPatch> _patchedWeatherIcons = new();
+    private readonly Dictionary<Type, System.Reflection.PropertyInfo?> _weatherFgPropCache = new();
+    private string _lastWeatherIconSyncKey = "";
+    private int _probeLastWeatherIconFound;
+    private string _probeLastWeatherMode = "default";
+
+    /// <summary>最近一次同步发现的天气图标控件数量（供 E2E 探针读取）。</summary>
+    public int ProbeLastWeatherIconFound => _probeLastWeatherIconFound;
+    public string ProbeLastWeatherMode => _probeLastWeatherMode;
+
+    private System.Reflection.PropertyInfo? GetWeatherForegroundProperty(Type type)
+    {
+        if (_weatherFgPropCache.TryGetValue(type, out var cached)) return cached;
+        System.Reflection.PropertyInfo? prop = null;
+        try
+        {
+            var p = type.GetProperty("Foreground");
+            if (p != null && p.CanRead && p.CanWrite && typeof(IBrush).IsAssignableFrom(p.PropertyType))
+            {
+                prop = p;
+            }
+        }
+        catch { }
+        _weatherFgPropCache[type] = prop;
+        return prop;
+    }
+
+    private static Color ResolveWeatherIconColor(string mode, double level)
+    {
+        bool wantWhite = level >= 0.5;
+        return mode switch
+        {
+            "follow" => wantWhite ? Colors.White : Colors.Black,
+            "invert" => wantWhite ? Colors.Black : Colors.White,
+            "white" => Colors.White,
+            "black" => Colors.Black,
+            _ => wantWhite ? Colors.White : Colors.Black
+        };
+    }
+
+    private void SetWeatherControlBrush(Control ctrl, System.Reflection.PropertyInfo prop, IBrush brush)
+    {
+        prop.SetValue(ctrl, brush);
+        TextElement.SetForeground(ctrl, brush);
+    }
+
+    private void SyncWeatherIconForeground()
+    {
+        var mode = _settings.WeatherIconColorMode;
+        if (mode == "default")
+        {
+            if (_patchedWeatherIcons.Count > 0)
+            {
+                RestorePatchedWeatherIcons();
+                Diagnostics.Log("[WEATHER-ICON] 已恢复默认宿主配色");
+            }
+            _probeLastWeatherMode = mode;
+            return;
+        }
+
+        // 非固定色模式需等待首个背景亮度采样，避免启动瞬间用错误档位闪色
+        if (mode != "white" && mode != "black" && _appliedGray < 0)
+        {
+            return;
+        }
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        var color = ResolveWeatherIconColor(mode, _appliedGray);
+        var brush = new SolidColorBrush(color);
+        var containers = top.GetVisualDescendants().OfType<Control>()
+            .Where(c => c.GetType().Name == "WeatherPackIconControl")
+            .ToList();
+        var icons = CollectWeatherIconControls(containers);
+
+        int changed = 0;
+        foreach (var ctrl in icons)
+        {
+            var prop = GetWeatherForegroundProperty(ctrl.GetType());
+            if (prop == null) continue;
+            var cur = prop.GetValue(ctrl) as IBrush;
+
+            var entry = _patchedWeatherIcons.FirstOrDefault(e =>
+                e.Target.TryGetTarget(out var t) && ReferenceEquals(t, ctrl));
+            if (entry == null)
+            {
+                entry = new WeatherIconPatch
+                {
+                    Target = new WeakReference<Control>(ctrl),
+                    Original = cur ?? TextElement.GetForeground(ctrl),
+                    Applied = null
+                };
+                _patchedWeatherIcons.Add(entry);
+            }
+            else if (entry.Applied != null && !ReferenceEquals(cur, entry.Applied))
+            {
+                entry.Original = cur;
+            }
+
+            if (cur is ISolidColorBrush sb && sb.Color == color && ReferenceEquals(cur, entry.Applied))
+            {
+                continue;
+            }
+
+            SetWeatherControlBrush(ctrl, prop, brush);
+            entry.Applied = brush;
+            changed++;
+        }
+
+        if (_patchedWeatherIcons.Count > 160)
+        {
+            _patchedWeatherIcons.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
+        _probeLastWeatherIconFound = icons.Count;
+        _probeLastWeatherMode = mode;
+        string key = $"{mode}|{color}|{icons.Count}";
+        if (key != _lastWeatherIconSyncKey)
+        {
+            _lastWeatherIconSyncKey = key;
+            Diagnostics.Log($"[WEATHER-ICON] 模式={mode} 目标色=#{color.R:X2}{color.G:X2}{color.B:X2} 图标控件={icons.Count} 本次改写={changed} 容器={containers.Count}");
+        }
+    }
+
+    private static List<Control> CollectWeatherIconControls(List<Control> containers)
+    {
+        var list = new List<Control>();
+        foreach (var container in containers)
+        {
+            foreach (var d in container.GetVisualDescendants())
+            {
+                if (d is Control c)
+                {
+                    list.Add(c);
+                }
+            }
+        }
+        return list.Distinct().ToList();
+    }
+
+    private void RestorePatchedWeatherIcons()
+    {
+        foreach (var entry in _patchedWeatherIcons)
+        {
+            if (!entry.Target.TryGetTarget(out var ctrl)) continue;
+            try
+            {
+                var prop = GetWeatherForegroundProperty(ctrl.GetType());
+                if (prop != null && entry.Original != null)
+                {
+                    SetWeatherControlBrush(ctrl, prop, entry.Original);
+                }
+                else
+                {
+                    ctrl.ClearValue(TextElement.ForegroundProperty);
+                }
+            }
+            catch { }
+        }
+        _patchedWeatherIcons.Clear();
+    }
+
+    public void SyncWeatherIconsProbeNow() => SyncWeatherIconForeground();
+
+    /// <summary>E2E 探针：立即在当前可视树上跑一次天气图标颜色同步并校验所有找到图标颜色已到位。</summary>
+    public string? ProbeSyncAndVerifyWeatherIcons()
+    {
+        SyncWeatherIconForeground();
+        string mode = _settings.WeatherIconColorMode;
+        if (mode == "default") return null;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return "无窗口";
+        var containers = top.GetVisualDescendants().OfType<Control>()
+            .Where(c => c.GetType().Name == "WeatherPackIconControl").ToList();
+        var icons = CollectWeatherIconControls(containers);
+        var expected = ResolveWeatherIconColor(mode, _appliedGray);
+        int checkedCount = 0;
+        foreach (var ctrl in icons)
+        {
+            var prop = GetWeatherForegroundProperty(ctrl.GetType());
+            if (prop == null) continue;
+            if (prop.GetValue(ctrl) is ISolidColorBrush sb)
+            {
+                checkedCount++;
+                if (sb.Color != expected)
+                    return $"图标 {ctrl.GetType().Name} 颜色为 #{sb.Color.R:X2}{sb.Color.G:X2}{sb.Color.B:X2}，期望 #{expected.R:X2}{expected.G:X2}{expected.B:X2}";
+            }
+        }
+        _probeLastWeatherIconFound = checkedCount;
+        return null;
+    }
+
+    /// <summary>
+    /// E2E 探针（确定性、不依赖实时天气数据）：用真实 Avalonia 控件验证四种模式在亮/暗档位下的
+    /// 目标色计算、LocalValue 覆盖父容器 TextElement.Foreground 继承色、以及恢复原画刷。
+    /// </summary>
+    public string? ProbeWeatherIconPipelineSelfTest()
+    {
+        var parent = new StackPanel();
+        TextElement.SetForeground(parent, new SolidColorBrush(Colors.Crimson));
+        var child = new TextBlock { Text = "w", Foreground = new SolidColorBrush(Colors.Gray) };
+        parent.Children.Add(child);
+        var prop = GetWeatherForegroundProperty(child.GetType());
+        if (prop == null) return "TextBlock.Foreground 属性不可用";
+
+        var orig = (IBrush?)prop.GetValue(child);
+        try
+        {
+            foreach (string mode in new[] { "follow", "invert", "white", "black" })
+            {
+                foreach (double level in new[] { 0.9, 0.1 })
+                {
+                    var target = ResolveWeatherIconColor(mode, level);
+                    var brush = new SolidColorBrush(target);
+                    SetWeatherControlBrush(child, prop, brush);
+                    var got = (prop.GetValue(child) as ISolidColorBrush)?.Color;
+                    if (got != target)
+                        return $"自检失败：mode={mode} level={level} 得 {got} 期望 {target}";
+                    if (child.Foreground is not ISolidColorBrush fb || fb.Color != target)
+                        return $"自检失败：TextElement 前景未同步 mode={mode}";
+                }
+            }
+
+            SetWeatherControlBrush(child, prop, orig!);
+            if (!ReferenceEquals(prop.GetValue(child), orig))
+                return "恢复原画刷失败（引用不一致）";
+            return null;
+        }
+        finally
+        {
+            SetWeatherControlBrush(child, prop, orig!);
+        }
+    }
+
     private void SyncTextForeground()
     {
+        SyncWeatherIconForeground();
         if (!_settings.ActiveAdaptiveForeground)
         {
             RestorePatchedText();

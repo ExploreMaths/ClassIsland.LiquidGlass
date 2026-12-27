@@ -41,6 +41,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _adaptiveForeground = true;
     private string _adaptiveTextTransition = "instant";
     private string _adaptiveBackgroundTransition = "smooth";
+    private string _weatherIconColorMode = "default";
     private string _logShareRoute = "auto";
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
@@ -353,6 +354,17 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 天气图标颜色模式（Issue #11）：default=保持宿主配色；follow=跟随玻璃文字白/黑档位；
+    /// invert=与文字反色（文字白时图标黑、文字黑时图标白）；white/black=固定纯白/纯黑。
+    /// 只作用于天气主图标（WeatherPackIconControl）内部图形/文字，不影响其他组件。
+    /// </summary>
+    public string WeatherIconColorMode
+    {
+        get => _weatherIconColorMode;
+        set => Set(ref _weatherIconColorMode, NormalizeWeatherIconMode(value));
+    }
+
+    /// <summary>
     /// 日志上传路线：auto 按网络可达性依次尝试各匿名通道，
     /// 或固定为 filebin、qu.ax、gofile 之一。上传弹窗每次打开保留上次选择。
     /// </summary>
@@ -371,6 +383,9 @@ public class GlassSettings : INotifyPropertyChanged
 
     private static string NormalizeTransition(string? value) =>
         string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
+
+    private static string NormalizeWeatherIconMode(string? value) =>
+        value is "follow" or "invert" or "white" or "black" ? value : "default";
 
     private static string NormalizeLogRoute(string? value) =>
         value is "filebin" or "qu.ax" or "gofile" ? value : "auto";

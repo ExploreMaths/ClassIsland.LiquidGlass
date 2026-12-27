@@ -126,6 +126,13 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             backgroundTransitionBox);
         panel.Children.Add(backgroundTransitionRow);
 
+        panel.Children.Add(Row("天气图标颜色",
+            "调整课表天气主图标的配色：「跟随文字颜色」可解决白字模式下天气图标看不清的问题，也可单独设「与文字反色」或固定纯白/纯黑。默认保持宿主原配色（如雨天蓝色）。",
+            "\uE753",
+            Choice(new[] { "default", "follow", "invert", "white", "black" },
+                new[] { "默认（宿主配色）", "跟随文字颜色", "与文字反色", "始终纯白", "始终纯黑" },
+                v => _settings.WeatherIconColorMode = v, _settings.WeatherIconColorMode)));
+
         var customSection = BuildCustomSection();
         panel.Children.Add(customSection);
 
