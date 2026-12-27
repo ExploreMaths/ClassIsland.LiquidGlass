@@ -13,6 +13,7 @@
 #include <dxgi1_2.h>
 #include <d2d1_1.h>
 #include <d3dcommon.h>
+#include <d3dcompiler.h>
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
@@ -58,7 +59,6 @@ static ID3D11DeviceContext* g_ctx = nullptr;
 static ID3D11Texture2D* g_rtTex = nullptr;      // always our private clean texture (blurSrc)
 static D3D11_TEXTURE2D_DESC g_rtDesc = {};
 static bool on_ctx_thread() { return true; }
-static volatile LONG g_inPayload = 0;
 static volatile LONG g_inPayload = 0; // called only from D2D EndDraw on DWM render thread
 
 
@@ -788,6 +788,7 @@ static void restore_state(ID3D11DeviceContext* c, ImState* st)
     if (st->rs) st->rs->Release();
 }
 #pragma pack(push, 1)
+#define GLASS_PARAMS_NAME L"Local\\ClassIsland.LiquidGlass.DwmParams"
 struct GlassBandParam
 {
     LONG X, Y, W, H;      // 屏幕像素坐标
@@ -2126,9 +2127,12 @@ static bool seen_from_d2d(ID3D11Texture2D* tex)
 
 // Pre-created test stripe texture (pure CopySubresourceRegion source)
 static ID3D11Texture2D* g_stripeTex = nullptr;
+static ID3D11Device* g_stripeDev = nullptr;
 static bool ensure_stripe_tex(ID3D11Device* dev)
 {
-    if (g_stripeTex) return true;
+    if (g_stripeTex && g_stripeDev == dev) return true;
+    if (g_stripeTex) { g_stripeTex->Release(); g_stripeTex = nullptr; }
+    g_stripeDev = dev;
     unsigned char pixels[256 * 256 * 4];
     for (int y = 0; y < 256; y++) {
         for (int x = 0; x < 256; x++) {
@@ -2151,7 +2155,7 @@ static bool ensure_stripe_tex(ID3D11Device* dev)
 static bool get_d2d_target(ID2D1DeviceContext* self, ID3D11Texture2D** outTex, ID3D11DeviceContext** outCtx, D3D11_TEXTURE2D_DESC* outDesc)
 {
     *outTex = nullptr; *outCtx = nullptr;
-    ID2D1Bitmap* bmp = nullptr;
+    ID2D1Image* bmp = nullptr;
     self->GetTarget(&bmp);
     if (!bmp) return false;
     ID2D1Bitmap1* bmp1 = nullptr;
@@ -2165,7 +2169,7 @@ static bool get_d2d_target(ID2D1DeviceContext* self, ID3D11Texture2D** outTex, I
             {
                 (*outTex)->GetDesc(outDesc);
                 ID3D11Device* dev = nullptr;
-                if (SUCCEEDED((*outTex)->GetDevice(&dev)) && dev)
+                (*outTex)->GetDevice(&dev); if (dev)
                 {
                     dev->GetImmediateContext(outCtx);
                     dev->Release();
@@ -2185,7 +2189,16 @@ static void pure_copy_box(ID3D11DeviceContext* ctx, ID3D11Texture2D* dst, UINT d
 {
     D3D11_BOX b = {};
     b.left = 0; b.top = 0; b.right = w; b.bottom = h; b.front = 0; b.back = 1;
+    IDXGIKeyedMutex* km = nullptr;
+    bool locked = false;
+    if (SUCCEEDED(dst->QueryInterface(__uuidof(IDXGIKeyedMutex), (void**)&km)) && km)
+    {
+        if (SUCCEEDED(km->AcquireSync(0, 0))) locked = true;
+        else { km->Release(); return; }
+    }
     ctx->CopySubresourceRegion(dst, 0, dx, dy, 0, src, 0, &b);
+    if (locked) km->ReleaseSync(0);
+    if (km) km->Release();
 }
 
 static void draw_on_d2d_target(ID2D1DeviceContext* self, ID3D11Texture2D* tex, ID3D11DeviceContext* ctx, const D3D11_TEXTURE2D_DESC& d)
@@ -2193,8 +2206,13 @@ static void draw_on_d2d_target(ID2D1DeviceContext* self, ID3D11Texture2D* tex, I
     if (!g_cfg.target || !(g_cfg.target & 1)) return;
     if (g_cfg.mode == 1)
     {
-        if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !ensure_stripe_tex(g_dev)) return;
-        if (d.Width < 300 || d.Height < 300) return;
+        if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || d.Width < 300 || d.Height < 300) return;
+        ID3D11Device* realDev = nullptr;
+        ctx->GetDevice(&realDev);
+        if (!realDev) return;
+        bool stOk = ensure_stripe_tex(realDev);
+        realDev->Release();
+        if (!stOk) return;
         pure_copy_box(ctx, tex, d.Width - 280, d.Height - 280, g_stripeTex, 256, 256);
         static LONG stripeLogs = 0;
         if (InterlockedIncrement(&stripeLogs) <= 6)
@@ -2225,10 +2243,9 @@ static void draw_on_d2d_target(ID2D1DeviceContext* self, ID3D11Texture2D* tex, I
             }
             if (haveParams && g_params.Active != 0 && g_pipe.lastUsed != 0xFFFFFFFF)
             {
+                GlassParamsBlock orig = g_params;
                 if (orig.ScreenW != d.Width || orig.ScreenH != d.Height) { g_params.ScreenX = 0; g_params.ScreenY = 0; }
                 g_params.ScreenW = d.Width; g_params.ScreenH = d.Height;
-                // Convert band screen coords to target-local coords
-                GlassParamsBlock orig = g_params;
                 for (UINT i = 0; i < g_params.BandCount && i < 8; i++) { /* keep screen coords; glass_pipe_frame subtracts ScreenX/Y */ }
                 if (glass_pipe_frame(g_rtTex))
                 {
@@ -2258,10 +2275,12 @@ static void draw_on_present_bb(IDXGISwapChain* sc, ID3D11Texture2D* bb, const D3
     if (g_cfg.target != 2 && g_cfg.target != 3) return;
     if (g_cfg.mode == 1)
     {
-        if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || !ensure_stripe_tex(g_dev)) return;
-        if (d.Width < 300 || d.Height < 300) return;
+        if (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM || d.Width < 300 || d.Height < 300) return;
         ID3D11Device* dev = nullptr; bb->GetDevice(&dev);
-        ID3D11DeviceContext* ctx = nullptr; if (dev) dev->GetImmediateContext(&ctx);
+        if (!dev) return;
+        bool stOk = ensure_stripe_tex(dev);
+        if (!stOk) { dev->Release(); return; }
+        ID3D11DeviceContext* ctx = nullptr; dev->GetImmediateContext(&ctx);
         if (ctx) {
             pure_copy_box(ctx, bb, d.Width - 560, d.Height - 280, g_stripeTex, 256, 256);
             static LONG pbStripeLogs = 0;
@@ -2322,6 +2341,7 @@ static HRESULT STDMETHODCALLTYPE hkEndDraw(ID2D1DeviceContext* self, UINT64* t1,
             logf("D2D EndDraw 目标 self=%p tex=%p ctx=%p %ux%u fmt=%u bind=0x%X 累计命中=%ld/%ld 同纹理End=%ld/Pres=%ld",
                  (void*)self, (void*)tex, (void*)ctx, d.Width, d.Height, d.Format, d.BindFlags, (long)oc, (long)ec, eh, ph);
         }
+        read_cfg();
         if (g_cfg.mode != 0) draw_on_d2d_target(self, tex, ctx, d);
         ctx->Release();
         tex->Release();
@@ -2339,7 +2359,7 @@ static HRESULT STDMETHODCALLTYPE hkPresent(IDXGISwapChain* sc, UINT sync, UINT f
     if (t_inHook || InterlockedCompareExchange(&g_unloading, 0, 0) != 0) return fpPresent(sc, sync, flags);
     t_inHook = true;
     ID3D11Texture2D* bb = nullptr;
-    if (SUCCEEDED(sc->GetBackBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
+    if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb)
     {
         D3D11_TEXTURE2D_DESC d = {};
         bb->GetDesc(&d);

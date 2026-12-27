@@ -22,7 +22,7 @@ if (-not $isAdmin) {
     $args = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$scriptPath`" -Action $Action -ResultFile `"$outFile`""
     if ($DllPath) { $args += " -DllPath `"$DllPath`"" }
     if ($DwmPid -ne 0) { $args += " -DwmPid $DwmPid" }
-    $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb runas -ArgumentList $args -PassThru -Wait -WindowStyle Hidden
+    $p = Start-Process -FilePath 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe' -Verb runas -ArgumentList $args -PassThru -Wait -WindowStyle Hidden
     if (Test-Path $outFile) {
         $txt = [IO.File]::ReadAllText($outFile)
         Remove-Item $outFile -Force -ErrorAction SilentlyContinue
