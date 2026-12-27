@@ -813,13 +813,6 @@ static void hook_context_slots(ID3D11DeviceContext* ctx)
         logf("槽位 %d 已挂接 %p（跳板 %p，启用 %d）", it.slot, fn, *it.tramp, (int)st);
     }
 
-    void* fnSrv = nullptr;
-    if (safe_read_ptr((const char*)vt + 8 * 8, &fnSrv) && fnSrv)
-    {
-        MH_STATUS cs = MH_CreateHook(fnSrv, (LPVOID)&DwmPSSetSRVThunk, (LPVOID*)&g_pssetSrvOrig);
-        MH_STATUS es = cs == MH_OK ? MH_EnableHook(fnSrv) : cs;
-        logf("PSSetShaderResources(槽8) 挂钩 目标=%p 创建=%d 启用=%d", fnSrv, (int)cs, (int)es);
-    }
 }
 
 /// DWM 在换壁纸等时机可能重建呈现用的 D3D11 设备：新设备的上下文实现地址与旧设备不同，
@@ -924,6 +917,17 @@ static HRESULT STDMETHODCALLTYPE DwmOpenShared1Thunk(void* self, HANDLE hRes, RE
 static void hook_open_shared_on_dev()
 {
     if (!g_dev || !g_texVt) return;
+    if (g_ctx)
+    {
+        void** vtc = *(void***)g_ctx;
+        void* fnSrv = nullptr;
+        if (safe_read_ptr((const char*)vtc + 8 * 8, &fnSrv) && fnSrv)
+        {
+            MH_STATUS cs = MH_CreateHook(fnSrv, (LPVOID)&DwmPSSetSRVThunk, (LPVOID*)&g_pssetSrvOrig);
+            MH_STATUS es = cs == MH_OK ? MH_EnableHook(fnSrv) : cs;
+            logf("PSSetShaderResources(槽8) 挂钩 目标=%p 创建=%d 启用=%d", fnSrv, (int)cs, (int)es);
+        }
+    }
     void* fn28 = nullptr;
     if (safe_read_ptr((const char*)g_texVt + 28 * 8, &fn28) && fn28)
     {
