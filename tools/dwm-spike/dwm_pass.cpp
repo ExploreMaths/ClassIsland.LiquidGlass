@@ -6421,6 +6421,19 @@ static bool verify_real_swapchain(void* q, void** outVt)
                 typedef long (__stdcall *PFN_GetDev)(void*, REFIID, void**);
                 void* outBuf[4] = { (void*)0x1111222233334444ULL, (void*)0x5555666677778888ULL, nullptr, nullptr };
                 long hr = ((PFN_GetDev)fnGetDev)(q, __uuidof(ID3D11Device), outBuf);
+                static int gdLogN = 0;
+                if (gdLogN < 40)
+                {
+                    unsigned long vtr = 0; which_module(vt, &vtr);
+                    unsigned long omr = 0; const char* omod = outBuf[0] ? which_module(outBuf[0], &omr) : nullptr;
+                    void* ovt = nullptr; void* ofn7 = nullptr; unsigned long of7r = 0;
+                    fast_read_ptr(outBuf[0], &ovt);
+                    if (ovt) { fast_read_ptr((char*)ovt + 7*8, &ofn7); which_module(ofn7, &of7r); }
+                    unsigned long ovrva = 0; const char* ovtm = ovt ? which_module(ovt, &ovrva) : nullptr;
+                    logf("GetDevice探针 q=%p vt=dxgi+0x%lX hr=0x%08lX out=%p outVt=%s+0x%lX outFn7=%s+0x%lX",
+                         q, vtr, (unsigned long)hr, outBuf[0], ovtm ? ovtm : "?", ovrva, ofn7 ? "mod" : "?", of7r);
+                    gdLogN++;
+                }
                 if (hr == 0 && (uintptr_t)outBuf[0] > 0x10000 && outBuf[0] != (void*)0x1111222233334444ULL)
                 {
                     void* devVt = nullptr;
@@ -6461,6 +6474,14 @@ static bool verify_real_swapchain(void* q, void** outVt)
         if (outVt) *outVt = vt;
         return true;
     }
+    static int rejLogN = 0;
+    if (rejLogN < 40)
+    {
+        void* vtR = nullptr; fast_read_ptr(q, &vtR);
+        unsigned long vrR = 0; which_module(vtR, &vrR);
+        logf("候选未通过交换链验证：q=%p vt=dxgi+0x%lX gdvOk=%d（已拒绝总数=%d）", q, vrR, vtable_in_dxgi(q, nullptr) ? 1 : 0, g_rejectedCandN + 1);
+        rejLogN++;
+    }
     if (g_rejectedCandN < 512) g_rejectedCand[g_rejectedCandN++] = q;
     return false;
 }
@@ -6474,28 +6495,31 @@ static void stamp_real_swapchain_present_bb(void* selfObj, int id)
     if ((DWORD)(nowMs - lastMsArr[id]) < 14) return;
     lastMsArr[id] = nowMs;
 
-    void* cands[96]; ULONG_PTR candOff[96]; int candLvl[96]; int candN = 0;
-    for (ULONG_PTR off = 0x08; off < 0x800 && candN < 96; off += 8)
+    void* cands[512]; ULONG_PTR candOff[512]; int candLvl[512]; int candN = 0;
+    for (ULONG_PTR off = 0x08; off < 0x1200 && candN < 512; off += 8)
     {
         void* q = nullptr;
         if (!fast_read_ptr((const char*)selfObj + off, &q) || !q) continue;
-        if (vtable_in_dxgi(q, nullptr)) { cands[candN] = q; candOff[candN] = off; candLvl[candN] = 1; candN++; }
+        if (vtable_in_dxgi(q, nullptr) && !cache_has(cands, candN, q)) { cands[candN] = q; candOff[candN] = off; candLvl[candN] = 1; candN++; }
     }
-    for (ULONG_PTR off1 = 0x08; off1 < 0x600; off1 += 8)
+    for (ULONG_PTR off1 = 0x08; off1 < 0x800; off1 += 8)
     {
         void* s1 = nullptr;
         if (!fast_read_ptr((const char*)selfObj + off1, &s1) || !s1) continue;
         if ((uintptr_t)s1 < 0x100000000ULL || (uintptr_t)s1 > 0x7FFFFFFFFFFFULL || ((uintptr_t)s1 & 7) != 0) continue;
         MEMORY_BASIC_INFORMATION mbi = {};
         if (VirtualQuery(s1, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD | PAGE_READONLY))) continue;
-        for (ULONG_PTR off2 = 0x00; off2 < 0x400 && candN < 96; off2 += 8)
+        for (ULONG_PTR off2 = 0x00; off2 < 0x400 && candN < 512; off2 += 8)
         {
             void* q = nullptr;
             if (!fast_read_ptr((const char*)s1 + off2, &q) || !q) continue;
-            if (vtable_in_dxgi(q, nullptr)) { cands[candN] = q; candOff[candN] = (off1 << 16) | off2; candLvl[candN] = 2; candN++; }
+            if (vtable_in_dxgi(q, nullptr) && !cache_has(cands, candN, q)) { cands[candN] = q; candOff[candN] = (off1 << 16) | off2; candLvl[candN] = 2; candN++; }
         }
     }
 
+    static int candSummaryN = 0;
+    if (id == 15 && (candSummaryN < 10 || candSummaryN % 200 == 0)) logf("id=15 候选扫描统计：去重后 dxgi 虚表候选共 %d 个，已验证交换链缓存 %d 个", candN, g_verifiedScN);
+    if (id == 15) candSummaryN++;
     const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
     int scHit = 0;
     for (int i = 0; i < candN; i++)
