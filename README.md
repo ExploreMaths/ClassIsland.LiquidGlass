@@ -98,6 +98,15 @@ data/
 
 前四档预设下，自定义参数不参与计算，数值保留；切换回「自定义」后立即生效。
 
+## 渲染路径
+
+设置侧边栏「液态玻璃 → 高级」页可以选择玻璃的渲染路径，切换后即时生效：
+
+- **GPU 合成（默认）**：DirectComposition 独立分层窗口，由 GPU 合成上屏，几乎不占 CPU，帧率与显示器刷新节拍对齐；玻璃被排除在系统截屏、录屏之外，截图里只显示玻璃背后的内容。
+- **CPU 软件渲染**：Magnification API 抓屏后在主界面窗口内由 CPU 逐像素合成，折射、色散、模糊、边光等效果与 GPU 路径同一套着色器逻辑；玻璃会随主界面一起被截屏、录屏拍到，适合截图分享、录屏与直播。实测每帧约 10–16 ms（约 1200dp 宽），CPU 占用较高，高负载时可能掉帧。
+
+「高级」页顶部有一张两种路径的对比表；诊断日志的查看与上传入口也在「高级」页。
+
 ## 参数
 
 配置文件位于 `data/Config/Plugins/classisland.liquidglass/GlassSettings.json`。
@@ -107,6 +116,7 @@ data/
 - `Preset`（默认 `adaptive`）：材质预设，
 - 可选 `transparent`、`surface`、`adaptive`、`adaptivefull`、`custom`
 - `ForceTransparentBackground`（默认 `true`）：将主界面行背景置为透明
+- `RenderPath`（默认 `dcomp`）：渲染路径，`dcomp` 为 GPU 合成、`cpu` 为 CPU 软件渲染
 - `WobbleEnabled`（默认 `true`）：是否启用弹簧形变；关闭后玻璃宽度即时贴合布局，不再形变回弹
 - `WobbleStrength`（默认 1）：弹簧形变幅度
 - `WobbleFrequency`（默认 2.5）：弹簧刚度，单位 Hz

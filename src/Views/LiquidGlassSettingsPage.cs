@@ -208,17 +208,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "\uF37D",
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
-        panel.Children.Add(Row("诊断日志",
-            "记录窗口排除、抓取失败与背景变化。显示异常时请附上此文件。",
-            "\uE74F",
-            LogButton()));
-
-        panel.Children.Add(Row("把日志传到云端",
-            "选择日期范围上传，返回短链接，凭链接可在任意设备下载。上传后文件对持有链接者可见。",
-            "\uE898",
-            ShareLogButton()));
-
-        // ── 渲染路径 ────────────────────────────────────────────
+        // 诊断日志（查看 / 上传）与渲染路径选择已移到「高级」子页。
 
         Content = new ScrollViewer
         {
@@ -562,7 +552,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>官方设置页里的分组小标题（图标 + 文字）。</summary>
-    private static IconText Group(string text, string glyph) => new()
+    internal static IconText Group(string text, string glyph) => new()
     {
         Glyph = glyph,
         Text = text,
@@ -570,7 +560,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     };
 
     /// <summary>一张设置卡片：标题 + 说明 + 右侧控件。</summary>
-    private static SettingsExpander Row(string header, string description, string glyph, Control footer) => new()
+    internal static SettingsExpander Row(string header, string description, string glyph, Control footer) => new()
     {
         Header = header,
         Description = description,
@@ -602,7 +592,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>打开诊断日志所在位置，并在资源管理器中选中文件。</summary>
-    private static Button LogButton()
+    internal static Button LogButton()
     {
         var button = new Button
         {
@@ -614,14 +604,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>「上传日志」按钮。</summary>
-    private Button ShareLogButton()
+    internal static Button ShareLogButton(GlassSettings settings)
     {
         var button = new Button
         {
             Content = "上传日志",
             VerticalAlignment = VerticalAlignment.Center
         };
-        button.Click += (_, _) => ShowLogUpload(button);
+        button.Click += (_, _) => ShowLogUpload(settings, button);
         return button;
     }
 
@@ -629,7 +619,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// 上传弹窗：先选日期范围（最多三天）与是否带上宿主日志，再点上传；
     /// 完成后内容换成「日志已上传」、链接与确定按钮。
     /// </summary>
-    private void ShowLogUpload(Control anchor)
+    internal static void ShowLogUpload(GlassSettings settings, Control anchor)
     {
         var days = ClassIsland.LiquidGlass.Diagnostics.AvailableDays().ToList();
         if (days.Count == 0)
@@ -694,14 +684,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             Width = 160,
             ItemsSource = new[] { "自动（依次尝试）", "filebin.net", "qu.ax", "gofile.io" },
-            SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, _settings.LogShareRoute)),
+            SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, settings.LogShareRoute)),
             HorizontalAlignment = HorizontalAlignment.Center
         };
         routeBox.SelectionChanged += (_, _) =>
         {
             if (routeBox.SelectedIndex >= 0)
             {
-                _settings.LogShareRoute = routeKeys[routeBox.SelectedIndex];
+                settings.LogShareRoute = routeKeys[routeBox.SelectedIndex];
             }
         };
         var routePanel = new StackPanel
@@ -782,7 +772,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             var to = days[toBox.SelectedIndex];
             var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip(
                 from, to, hostCheck.IsChecked == true);
-            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip, _settings.LogShareRoute).ConfigureAwait(true);
+            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip, settings.LogShareRoute).ConfigureAwait(true);
 
             if (!result.Ok || string.IsNullOrEmpty(result.Url))
             {
@@ -883,7 +873,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// 主题资源（Segoe Fluent Icons，缺字体时按资源里的回退链退到 Segoe MDL2 Assets），和 ClassIsland 自身图标同一套。
     /// 之前手写 "Segoe Fluent Icons" 时，缺该字体的机器上 U+E8C8 会回退成别的字体里的「30 FPS」。
     /// </summary>
-    private static TextBlock GlyphIcon(string glyph)
+    internal static TextBlock GlyphIcon(string glyph)
     {
         var icon = new TextBlock
         {
@@ -957,7 +947,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
     }
 
-    private static ComboBox Choice(string[] keys, string[] labels, Action<string> set, string value)
+    internal static ComboBox Choice(string[] keys, string[] labels, Action<string> set, string value)
     {
         var combo = new ComboBox
         {

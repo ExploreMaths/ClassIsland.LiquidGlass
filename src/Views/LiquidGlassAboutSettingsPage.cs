@@ -106,7 +106,7 @@ public class LiquidGlassAboutSettingsPage : SettingsPageBase
             "查看所有 Release 版本与对应改动。",
             "查看版本", RepoUrl + "/releases", "\uE895"));
         panel.Children.Add(LinkRow("问题反馈与功能建议",
-            "遇到问题请附上「基本」页导出的诊断日志，提交到 Issues。",
+            "遇到问题请附上「高级」页导出的诊断日志，提交到 Issues。",
             "反馈问题", RepoUrl + "/issues", "\uE8BD"));
 
         // ── 许可与致谢 ──

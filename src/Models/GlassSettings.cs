@@ -46,6 +46,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
     private bool _edgeRefraction = true;
+    private string _renderPath = "dcomp";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -227,6 +228,23 @@ public class GlassSettings : INotifyPropertyChanged
         get => _excludeWindowFromCapture;
         set => Set(ref _excludeWindowFromCapture, value);
     }
+
+    /// <summary>
+    /// 渲染路径：dcomp = DirectComposition 分层窗口（默认，GPU 合成）；
+    /// cpu = 进程内 CPU 软件渲染（玻璃画在窗口内部，可被系统截图/录屏拍到）。
+    /// </summary>
+    public string RenderPath
+    {
+        get => _renderPath;
+        set => Set(ref _renderPath, NormalizeRenderPath(value));
+    }
+
+    /// <summary>当前是否使用 CPU 软件渲染路径。</summary>
+    [JsonIgnore]
+    public bool IsCpuRenderPath => string.Equals(_renderPath, "cpu", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeRenderPath(string? value) =>
+        string.Equals(value?.Trim(), "cpu", StringComparison.OrdinalIgnoreCase) ? "cpu" : "dcomp";
 
     /// <summary>是否由插件直接把主界面行背景设为透明（不依赖主题包）。</summary>
     public bool ForceTransparentBackground

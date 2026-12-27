@@ -1,3 +1,4 @@
+using ClassIsland.LiquidGlass.Rendering.Cpu;
 using ClassIsland.LiquidGlass.Rendering.Dcomp;
 using System;
 using System.Collections.Generic;
@@ -100,6 +101,18 @@ public sealed class LiquidGlassSurface : Control
 
     private List<GlassRect> _rects = new();
     private PanelRect _panel;
+
+    // CPU 软件渲染路径（RenderPath == "cpu"）：玻璃画在窗口内部的 WriteableBitmap 上。
+    private CpuGlassRenderer? _cpu;
+    private WriteableBitmap? _cpuBitmap;
+    private Rect _cpuDest;
+    private int _cpuBitmapW;
+    private int _cpuBitmapH;
+    private double _cpuPendingLuminance = -1;
+    private DateTime _cpuRetryAt = DateTime.MinValue;
+    private int _cpuVersion;
+    private int _lastCpuBandCount;
+    private DateTime _lastCpuErrorLog = DateTime.MinValue;
 
 
     /// <summary>窗口物理比例（GetWindowRect ÷ TopLevel.Bounds）。TopLevel.RenderScaling
@@ -325,6 +338,9 @@ public sealed class LiquidGlassSurface : Control
         }
         _backdrop?.Dispose();
         _backdrop = null;
+        _cpu?.Dispose();
+        _cpu = null;
+        _cpuBitmap = null;
         _backdropTried = false;
         _timer?.Stop();
         _timer = null;
@@ -336,7 +352,34 @@ public sealed class LiquidGlassSurface : Control
 
     private void OnSettingsChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
+        if (e.PropertyName == nameof(GlassSettings.RenderPath))
+        {
+            SwitchRenderPath();
+        }
+
         MarkDirty();
+    }
+
+    /// <summary>切换渲染路径（dcomp ↔ cpu）：拆掉旧路径的资源，按新路径重新初始化。</summary>
+    private void SwitchRenderPath()
+    {
+        _backdrop?.Dispose();
+        _backdrop = null;
+        _cpu?.Dispose();
+        _cpu = null;
+        _cpuBitmap = null;
+        _cpuBitmapW = 0;
+        _cpuBitmapH = 0;
+        _cpuPendingLuminance = -1;
+        _cpuVersion = 0;
+        _lastCpuBandCount = 0;
+        _cpuRetryAt = DateTime.MinValue;
+        _backdropTried = false;
+        _rects = new List<GlassRect>();
+        LastCompositionError = null;
+        Diagnostics.Log($"[INIT] 渲染路径切换为 {(_settings.IsCpuRenderPath ? "cpu" : "dcomp")}");
+        StartDcomp();
+        InvalidateVisual();
     }
 
     /// <summary>标记玻璃需要重画并递增版本号（DComp 下几何与参数变化会直接转发至帧循环，此处仅保持一致）。</summary>
@@ -444,6 +487,8 @@ public sealed class LiquidGlassSurface : Control
         var dt = Math.Min(0.05, (now - _lastTick).TotalSeconds);
         _lastTick = now;
 
+        var cpuPath = _settings.IsCpuRenderPath;
+
         if (IsInEditMode())
         {
             if (_rects.Count > 0)
@@ -453,24 +498,44 @@ public sealed class LiquidGlassSurface : Control
             }
             // 编辑模式同样收起独立玻璃窗口：原先只清 _rects 不隐藏窗口，玻璃会残留在编辑器后方。
             _backdrop?.Hide();
+            ClearCpuFrame();
             return;
         }
 
-        // 2.0 仅有 DirectComposition 一条渲染路径：无 backdrop 时不绘制玻璃，
-        // 失败原因记录于 LastCompositionError，并在设置页显示。
-        if (_backdrop == null)
+        if (cpuPath)
         {
-            SetTickInterval(false, idle: true);
-            return;
-        }
+            // CPU 渲染器初始化失败（如 Magnification 暂不可用）时每 3 秒重试一次。
+            if (_cpu == null)
+            {
+                if (now >= _cpuRetryAt)
+                {
+                    StartCpu();
+                }
 
-        if (_backdrop != null && _backdrop.HasStopped)
+                if (_cpu == null)
+                {
+                    SetTickInterval(false, idle: true);
+                    return;
+                }
+            }
+        }
+        else
         {
-            Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
-            _backdrop.Dispose();
-            _backdrop = null;
-            SetTickInterval(false, idle: true);
-            return;
+            // 无 backdrop 时不绘制玻璃，失败原因记录于 LastCompositionError，并在设置页显示。
+            if (_backdrop == null)
+            {
+                SetTickInterval(false, idle: true);
+                return;
+            }
+
+            if (_backdrop.HasStopped)
+            {
+                Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
+                _backdrop.Dispose();
+                _backdrop = null;
+                SetTickInterval(false, idle: true);
+                return;
+            }
         }
 
         if (!IsHostVisible())
@@ -480,9 +545,18 @@ public sealed class LiquidGlassSurface : Control
                 _rects = new List<GlassRect>();
                 InvalidateVisual();
             }
-            _backdrop.Hide();
+            _backdrop?.Hide();
+            ClearCpuFrame();
             SetTickInterval(false, idle: true);
             return;
+        }
+
+        // CPU 路径：上一拍渲染时采到的亮度在本拍开头生效（对应 DComp 的 Luminance 回调）。
+        if (cpuPath && _cpuPendingLuminance >= 0)
+        {
+            _luminanceTarget = (float)_cpuPendingLuminance;
+            _cpuPendingLuminance = -1;
+            StepAdaptiveForeground(0);
         }
 
         var rects = MeasureRects();
@@ -492,7 +566,8 @@ public sealed class LiquidGlassSurface : Control
             if (_rects.Count > 0)
             {
                 _rects = rects;
-                _backdrop.Hide();
+                _backdrop?.Hide();
+                ClearCpuFrame();
                 Diagnostics.Log("[DRAW] 无可见行，隐藏玻璃");
             }
 
@@ -500,9 +575,13 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // 自适应预设的模糊与饱和度均来源于亮度。DComp 路径没有旧抓屏管线，
-        // 必须主动将亮度送入 StepAdaptive*，否则 _dynBlur 始终保持初值。
-        _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+        // 自适应预设的模糊与饱和度均来源于亮度，必须主动把亮度送入 StepAdaptive*，
+        // 否则 _dynBlur 始终保持初值。
+        if (_backdrop != null)
+        {
+            _backdrop.SettingsAdaptive = _settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground;
+        }
+
         SyncNotificationForeground();
         StepForegroundFreeze();
         if (_settings.ActiveAdaptiveBackground || _settings.ActiveAdaptiveForeground)
@@ -542,12 +621,12 @@ public sealed class LiquidGlassSurface : Control
 
         _rects = rects;
 
-        var ver = ForwardToBackdrop(rects);
+        var ver = cpuPath ? ForwardToCpu(rects) : ForwardToBackdrop(rects);
         if (ver > 0)
         {
             _submittedParamVersion = ver;
         }
-        // 新参数已提交至帧循环：将版本号记录到挂起的文字反色请求，待其上屏后生效。
+        // 新参数已提交：将版本号记录到挂起的文字反色请求，待其上屏后生效。
         if (_pendingGray >= 0 && _pendingAckVersion <= 0 && ver > 0)
         {
             _pendingAckVersion = ver;
@@ -581,9 +660,14 @@ public sealed class LiquidGlassSurface : Control
 
         // 存在挂起的文字反色时按 8ms 执行，以缩短等待 Present 回执的窗口。
         // idle：无可见行时的低频巡检，仅用于等待行重新出现。
+        var cpuPath = _settings != null && _settings.IsCpuRenderPath;
         var want = _pendingGray >= 0
             ? 8.0
-            : idle
+            // CPU 路径没有独立合成器：每一拍 tick 就是新的一帧，必须按抓取帧率持续驱动，
+            // 否则玻璃会停在提交时的旧画面。隐藏/无行时降为 60ms 巡检等待恢复。
+            : cpuPath
+                ? (idle && _rects.Count == 0 ? 60.0 : 1000.0 / Math.Clamp(_settings!.CaptureFrameRate, 1, 120))
+                : idle
                 // 自适应前景需在背景变暗或变亮后尽快切换档位：空闲巡检不可延长至 250ms，
                 // 否则采样点稀疏，倒计时结束后文字要等两三拍才反色。
                 ? (_settings.ActiveAdaptiveForeground ? 60.0 : 250.0)
@@ -670,6 +754,16 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>显隐属性变化当拍立即同步玻璃窗口，不等下一次 60~250ms 的空闲巡检。</summary>
     private void SyncBackdropVisibilityNow()
     {
+        if (_settings.IsCpuRenderPath)
+        {
+            if (!IsHostVisible())
+            {
+                _rects = new List<GlassRect>();
+                ClearCpuFrame();
+            }
+            return;
+        }
+
         if (_backdrop == null)
         {
             return;
@@ -1058,8 +1152,15 @@ public sealed class LiquidGlassSurface : Control
     public override void Render(DrawingContext context)
     {
         base.Render(context);
-        // 2.0 起玻璃全部由 DirectComposition 分层窗口绘制，此处保持全透明，
-        // 使下层背景窗口透出；旧的 Skia 烘焙贴图路径已移除。
+        // DComp 路径：玻璃由独立分层窗口绘制，此处保持全透明。
+        // CPU 路径：把软件合成的玻璃位图（预乘 BGRA）一次性画进本控件（像素对齐）。
+        if (_settings != null && _settings.IsCpuRenderPath && _cpuBitmap != null && _cpuDest.Width > 0)
+        {
+            using (context.PushRenderOptions(new RenderOptions { BitmapInterpolationMode = BitmapInterpolationMode.None }))
+            {
+                context.DrawImage(_cpuBitmap, _cpuDest);
+            }
+        }
     }
 
     /// <summary>
@@ -2343,16 +2444,18 @@ public sealed class LiquidGlassSurface : Control
     public double ProbeTickIntervalMs => _timer?.Interval.TotalMilliseconds ?? 0;
 
     /// <summary>玻璃当前是否有可见行在绘制，E2E 设置探针据此验证启用开关。</summary>
-    public bool ProbeGlassActive => _backdrop != null && _rects.Count > 0;
+    public bool ProbeGlassActive => (_backdrop != null || _cpu != null) && _rects.Count > 0;
 
     /// <summary>玻璃窗口是否已建立（不要求当前有可见行）。</summary>
-    public bool ProbeBackdropAttached => _backdrop != null;
+    public bool ProbeBackdropAttached => _backdrop != null || _cpu != null;
 
     /// <summary>玻璃窗口在 Win32 中当前是否真实可见（E2E 验证隐藏主界面时不残留）。</summary>
-    public bool ProbeBackdropWindowVisible => _backdrop != null && _backdrop.ProbeWindowVisible;
+    public bool ProbeBackdropWindowVisible => _backdrop != null
+        ? _backdrop.ProbeWindowVisible
+        : (_cpuBitmap != null && _rects.Count > 0);
 
     /// <summary>已提交给帧循环并画入渲染缓冲的玻璃带数（E2E 核对单行隐藏后渲染端同步去掉该行带）。</summary>
-    public int ProbeBackdropBandCount => _backdrop?.ProbeBandCount ?? 0;
+    public int ProbeBackdropBandCount => _backdrop != null ? _backdrop.ProbeBandCount : _lastCpuBandCount;
 
     /// <summary>主界面行列表当前已实现的行容器。</summary>
     public List<Control> ProbeRowContainers =>
@@ -2386,7 +2489,48 @@ public sealed class LiquidGlassSurface : Control
 
         _backdropTried = true;
 
+        if (_settings.IsCpuRenderPath)
+        {
+            StartCpu();
+            return;
+        }
+
         StartBackdrop();
+    }
+
+    /// <summary>
+    /// 创建 CPU 软件渲染器（Magnification 抓屏 + 进程内着色器移植）。
+    /// </summary>
+    private void StartCpu()
+    {
+        if (_cpu != null)
+        {
+            return;
+        }
+
+        try
+        {
+            var renderer = new CpuGlassRenderer(_window);
+            if (renderer.IsReady)
+            {
+                _cpu = renderer;
+                LastCompositionError = null;
+                Diagnostics.Log("[INIT] 玻璃已启用（CPU 渲染路径）");
+            }
+            else
+            {
+                LastCompositionError = renderer.Error ?? "CPU 渲染器初始化失败";
+                Diagnostics.Log("[ERR] CPU 渲染路径初始化失败 " + LastCompositionError);
+                renderer.Dispose();
+                _cpuRetryAt = DateTime.UtcNow.AddSeconds(3);
+            }
+        }
+        catch (Exception ex)
+        {
+            LastCompositionError = ex.GetType().Name + " " + ex.Message;
+            Diagnostics.Log("[ERR] CPU 初始化异常 " + LastCompositionError);
+            _cpuRetryAt = DateTime.UtcNow.AddSeconds(3);
+        }
     }
 
     /// <summary>
@@ -2484,64 +2628,12 @@ public sealed class LiquidGlassSurface : Control
     {
         try
         {
-            if (!TryGetScreenRect(out var px))
+            if (!TryBuildFrame(rects, out var pxI, out var bands, out var bstyle))
             {
                 return 0;
             }
 
-            var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
-            var style = BuildStyle();
-            // 弹簧会将玻璃拉出布局边界（过冲）至多一两成，投影本应露出形状之外。
-            // 交换链与窗口按 32 DIP 外扩，多余区域清为全透明，否则过冲部分将被裁切。
-            var margin = (int)Math.Ceiling(SpringMarginDip * scale);
-            var pxI = new System.Drawing.Rectangle(
-                (int)Math.Round(px.X) - margin, (int)Math.Round(px.Y) - margin,
-                (int)Math.Round(px.Width) + margin * 2, (int)Math.Round(px.Height) + margin * 2);
-
-            // 控件本身大于玻璃带：上游为玻璃预留 32 DIP 的投影边距，
-            // 实际需绘制的仅为每条玻璃带（rects 坐标为控件局部坐标，单位 DIP）。
-            // 仅供 E2E 诊断：将行透明度强制为指定值，以便从 50% 混叠中分离「折射后的画面」。
-            var forceAlpha = float.TryParse(Environment.GetEnvironmentVariable("LG_FORCE_ALPHA"), out var fa)
-                ? Math.Clamp(fa, 0f, 1f)
-                : (float?)null;
-            var bands = new List<GlassLayer>(rects.Count);
-            foreach (var r in rects)
-            {
-                if (r.Width < 2 || r.Height < 2) continue;
-                // 玻璃带坐标随窗口外扩相同数值，以保持与控件本地的相对位置。
-                bands.Add(new GlassLayer(
-                    new System.Drawing.Rectangle(
-                        (int)Math.Round(r.X * scale) + margin, (int)Math.Round(r.Y * scale) + margin,
-                        (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
-                    r.Radius * scale,
-                    forceAlpha ?? r.Opacity));
-            }
-
-            if (bands.Count == 0) return 0;
-
-            if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
-            {
-                var sb = new System.Text.StringBuilder();
-                foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}；");
-                Diagnostics.Log($"[GEOM] 控件={Bounds.Width:F0}×{Bounds.Height:F0} 像素={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 带={sb.ToString().TrimEnd('；')}");
-            }
-
-            return _backdrop!.Update(pxI, bands, new BackdropStyle(
-                CornerRadius: rects[0].Radius * scale,
-                RefractionHeight: style.RefractionHeight * scale,
-                RefractionAmount: style.RefractionAmount * scale,
-                BlurRadius: style.BlurRadius * scale,
-                Saturation: style.Saturation,
-                Brightness: style.Brightness,
-                Contrast: style.Contrast,
-                SurfaceOpacity: style.SurfaceOpacity,
-                HighlightOpacity: style.HighlightOpacity,
-                InnerShadowOpacity: style.InnerShadowOpacity,
-                ChromaticAberration: style.ChromaticAberration,
-                DepthEffect: style.DepthEffect,
-                Scale: scale,
-                ShadowRadius: style.ShadowRadius * scale,
-                HighlightStyle: style.HighlightStyle));
+            return _backdrop!.Update(pxI, bands, bstyle);
         }
         catch (Exception ex)
         {
@@ -2549,6 +2641,168 @@ public sealed class LiquidGlassSurface : Control
         }
 
         return 0;
+    }
+
+    /// <summary>
+    /// CPU 路径：把同一份玻璃带 + 参数交给软件渲染器，拿到位图后画进控件自身。
+    /// 返回递增的版本号（> 0 表示已提交）。
+    /// </summary>
+    private int ForwardToCpu(List<GlassRect> rects)
+    {
+        try
+        {
+            if (_cpu == null)
+            {
+                return 0;
+            }
+
+            if (!TryBuildFrame(rects, out var pxI, out var bands, out var bstyle))
+            {
+                return 0;
+            }
+
+            if (!_cpu.Render(pxI.X, pxI.Y, pxI.Width, pxI.Height, bands.ToArray(), bstyle, out var luminance))
+            {
+                return 0;
+            }
+
+            UpdateCpuBitmap(_cpu.Pixels, pxI.Width, pxI.Height);
+            if (luminance >= 0)
+            {
+                _cpuPendingLuminance = luminance;
+            }
+
+            _lastCpuBandCount = bands.Count;
+            InvalidateVisual();
+            return ++_cpuVersion;
+        }
+        catch (Exception ex)
+        {
+            if ((DateTime.UtcNow - _lastCpuErrorLog).TotalSeconds > 5)
+            {
+                _lastCpuErrorLog = DateTime.UtcNow;
+                Diagnostics.Log("[ERR] CPU 渲染 " + ex.GetType().Name + " " + ex.Message);
+            }
+        }
+
+        return 0;
+    }
+
+    /// <summary>把软件渲染出的预乘 BGRA 位图拷进 WriteableBitmap（尺寸不变时复用同一张）。</summary>
+    private void UpdateCpuBitmap(byte[] pixels, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || pixels.Length < width * height * 4)
+        {
+            return;
+        }
+
+        if (_cpuBitmap == null || _cpuBitmapW != width || _cpuBitmapH != height)
+        {
+            _cpuBitmap = new WriteableBitmap(new PixelSize(width, height), new Vector(96, 96),
+                Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Premul);
+            _cpuBitmapW = width;
+            _cpuBitmapH = height;
+        }
+
+        using (var fb = _cpuBitmap.Lock())
+        {
+            var rowBytes = width * 4;
+            for (var y = 0; y < height; y++)
+            {
+                System.Runtime.InteropServices.Marshal.Copy(pixels, y * rowBytes,
+                    IntPtr.Add(fb.Address, y * fb.RowBytes), rowBytes);
+            }
+        }
+
+        // 位图左上角对应控件局部坐标 (-margin/scale, -margin/scale)（与 DComp 的窗口外扩一致）。
+        var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
+        var margin = (int)Math.Ceiling(SpringMarginDip * scale);
+        _cpuDest = new Rect(-margin / scale, -margin / scale, width / scale, height / scale);
+    }
+
+    /// <summary>收起 CPU 玻璃画面（不可见/编辑模式/无可见行时）。</summary>
+    private void ClearCpuFrame()
+    {
+        _cpuPendingLuminance = -1;
+        _lastCpuBandCount = 0;
+        if (_cpuBitmap == null)
+        {
+            return;
+        }
+
+        _cpuBitmap = null;
+        _cpuBitmapW = 0;
+        _cpuBitmapH = 0;
+        InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 组装一帧玻璃的像素矩形、玻璃带与材质参数（DComp 与 CPU 两条路径共用）。
+    /// </summary>
+    private bool TryBuildFrame(List<GlassRect> rects, out System.Drawing.Rectangle pxI,
+        out List<GlassLayer> bands, out BackdropStyle bstyle)
+    {
+        pxI = default;
+        bands = new List<GlassLayer>();
+        bstyle = default;
+        if (!TryGetScreenRect(out var px))
+        {
+            return false;
+        }
+
+        var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
+        var style = BuildStyle();
+        // 弹簧会将玻璃拉出布局边界（过冲）至多一两成，投影本应露出形状之外。
+        // 交换链与窗口按 32 DIP 外扩，多余区域清为全透明，否则过冲部分将被裁切。
+        var margin = (int)Math.Ceiling(SpringMarginDip * scale);
+        pxI = new System.Drawing.Rectangle(
+            (int)Math.Round(px.X) - margin, (int)Math.Round(px.Y) - margin,
+            (int)Math.Round(px.Width) + margin * 2, (int)Math.Round(px.Height) + margin * 2);
+
+        // 控件本身大于玻璃带：上游为玻璃预留 32 DIP 的投影边距，
+        // 实际需绘制的仅为每条玻璃带（rects 坐标为控件局部坐标，单位 DIP）。
+        // 仅供 E2E 诊断：将行透明度强制为指定值，以便从 50% 混叠中分离「折射后的画面」。
+        var forceAlpha = float.TryParse(Environment.GetEnvironmentVariable("LG_FORCE_ALPHA"), out var fa)
+            ? Math.Clamp(fa, 0f, 1f)
+            : (float?)null;
+        foreach (var r in rects)
+        {
+            if (r.Width < 2 || r.Height < 2) continue;
+            // 玻璃带坐标随窗口外扩相同数值，以保持与控件本地的相对位置。
+            bands.Add(new GlassLayer(
+                new System.Drawing.Rectangle(
+                    (int)Math.Round(r.X * scale) + margin, (int)Math.Round(r.Y * scale) + margin,
+                    (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
+                r.Radius * scale,
+                forceAlpha ?? r.Opacity));
+        }
+
+        if (bands.Count == 0) return false;
+
+        if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
+        {
+            var sb = new System.Text.StringBuilder();
+            foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}；");
+            Diagnostics.Log($"[GEOM] 控件={Bounds.Width:F0}×{Bounds.Height:F0} 像素={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 带={sb.ToString().TrimEnd('；')}");
+        }
+
+        bstyle = new BackdropStyle(
+            CornerRadius: rects[0].Radius * scale,
+            RefractionHeight: style.RefractionHeight * scale,
+            RefractionAmount: style.RefractionAmount * scale,
+            BlurRadius: style.BlurRadius * scale,
+            Saturation: style.Saturation,
+            Brightness: style.Brightness,
+            Contrast: style.Contrast,
+            SurfaceOpacity: style.SurfaceOpacity,
+            HighlightOpacity: style.HighlightOpacity,
+            InnerShadowOpacity: style.InnerShadowOpacity,
+            ChromaticAberration: style.ChromaticAberration,
+            DepthEffect: style.DepthEffect,
+            Scale: scale,
+            ShadowRadius: style.ShadowRadius * scale,
+            HighlightStyle: style.HighlightStyle);
+        return true;
     }
 
     private bool TryGetScreenRect(out Avalonia.Rect rect)

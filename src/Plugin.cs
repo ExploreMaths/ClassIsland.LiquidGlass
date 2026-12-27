@@ -55,10 +55,11 @@ public class Plugin : PluginBase
 
         services.AddSingleton(Settings);
         services.AddSingleton<LiquidGlassController>();
-        // 侧边栏下拉分组：点击「液态玻璃」展开「基本」「关于」两个子菜单（与 ExtraIsland / SystemTools 一致）。
+        // 侧边栏下拉分组：点击「液态玻璃」展开「基本」「高级」「关于」三个子菜单（与 ExtraIsland / SystemTools 一致）。
         // 「基本」保留原设置页 id，既有 classisland://app/settings/classisland.liquidglass.settings 深链接继续直达。
         services.AddSettingsPageGroup("classisland.liquidglass", "\uEE69", "液态玻璃")
             .AddSettingsPage<LiquidGlassSettingsPage>()
+            .AddSettingsPage<LiquidGlassAdvancedSettingsPage>()
             .AddSettingsPage<LiquidGlassAboutSettingsPage>();
 
         // 仅供 CI：把设置页整页离屏渲染成 PNG，方便对照设置项挑图标。

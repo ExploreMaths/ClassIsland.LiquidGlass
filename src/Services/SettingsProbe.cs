@@ -215,7 +215,7 @@ public static class SettingsProbe
         string? splitNavErr = null;
         Steps.Add(new Step
         {
-            Name = "设置侧边栏分组「液态玻璃」与两个子页注册",
+            Name = "设置侧边栏分组「液态玻璃」与三个子页注册",
             Apply = () => { },
             Settle = 1,
             Verify = () =>
@@ -226,9 +226,12 @@ public static class SettingsProbe
                     return "未找到分组注册 classisland.liquidglass";
                 if (grp.Name != "液态玻璃") return $"分组名称异常：{grp.Name}";
                 var basic = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.settings");
+                var advanced = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.advanced");
                 var about = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.about");
                 if (basic == null || basic.Name != "基本" || basic.GroupId != "classisland.liquidglass")
                     return "「基本」子页注册信息异常";
+                if (advanced == null || advanced.Name != "高级" || advanced.GroupId != "classisland.liquidglass")
+                    return "「高级」子页注册信息异常";
                 if (about == null || about.Name != "关于" || about.GroupId != "classisland.liquidglass")
                     return "「关于」子页注册信息异常";
                 return null;
@@ -236,7 +239,7 @@ public static class SettingsProbe
         });
         Steps.Add(new Step
         {
-            Name = "关于子页导航渲染与侧边栏下拉两项菜单",
+            Name = "关于子页导航渲染与侧边栏下拉三项菜单",
             Apply = () =>
             {
                 splitNavErr = null;
@@ -277,10 +280,35 @@ public static class SettingsProbe
                 var childNames = parentItem.MenuItems
                     .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>()
                     .Select(x => x.Content as string).ToList();
-                if (parentItem.MenuItems.Count != 2 || childNames.Count != 2
-                    || childNames[0] != "基本" || childNames[1] != "关于")
+                if (parentItem.MenuItems.Count != 3 || childNames.Count != 3
+                    || childNames[0] != "基本" || childNames[1] != "高级" || childNames[2] != "关于")
                     return $"下拉子菜单不符：共 {parentItem.MenuItems.Count} 项 [{string.Join(", ", childNames)}]";
                 return null;
+            }
+        });
+        Steps.Add(new Step
+        {
+            Name = "高级子页导航渲染（渲染路径对比表 + 下拉 + 日志入口）",
+            Apply = () =>
+            {
+                splitNavErr = null;
+                try
+                {
+                    ClassIsland.Shared.IAppHost.GetService<ClassIsland.Core.Abstractions.Services.IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.advanced"));
+                }
+                catch (Exception ex) { splitNavErr = ex.Message; }
+            },
+            Settle = 8,
+            Verify = () =>
+            {
+                if (splitNavErr != null) return "导航异常：" + splitNavErr;
+                var lifetime = Avalonia.Application.Current?.ApplicationLifetime as
+                    Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+                if (lifetime == null) return "非桌面生命周期";
+                bool found = lifetime.Windows.Any(w =>
+                    w.GetVisualDescendants().OfType<LiquidGlassAdvancedSettingsPage>().Any());
+                return found ? null : "切到高级子页后未在可视树中找到 LiquidGlassAdvancedSettingsPage";
             }
         });
         Steps.Add(new Step
