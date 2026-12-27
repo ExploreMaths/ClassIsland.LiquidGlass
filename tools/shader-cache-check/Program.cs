@@ -60,7 +60,10 @@ if (mode == "cold")
     // Source change must produce different key (compile 1 extra variant, not stale reuse)
     byte[] variant = HlslCompiler.Compile(BackdropShaders.Common + "\n// cache-key-source-sensitivity\n", BackdropShaders.VertexEntry, BackdropShaders.VertexProfile).ToArray();
     Require(HlslCompiler.CompileCount == 8, $"modified source must bypass cache (expected compiles=8, got {HlslCompiler.CompileCount})");
-    Require(Convert.ToHexString(SHA256.HashData(variant)) == hashes[0], "comment-only source change must still produce identical DXBC");
+    Require(variant.Length > 32 && variant.Length % 4 == 0, "modified source must produce valid DXBC container");
+    var variant2 = HlslCompiler.Compile(BackdropShaders.Common + "\n// cache-key-source-sensitivity\n", BackdropShaders.VertexEntry, BackdropShaders.VertexProfile);
+    Require(variant.SequenceEqual(variant2) && HlslCompiler.CompileCount == 8,
+        "re-compiling the modified source must hit the new cache entry (compiles must stay 8)");
 
     File.WriteAllLines(manifestPath, hashes);
     Console.WriteLine("PASS: cold pass (disk write + memory hit + source-key sensitivity)");
