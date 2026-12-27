@@ -6024,7 +6024,13 @@ static void safe_dump_present_obj_fields(int id, void* self, ULONG_PTR arg2, ULO
 
 static void glass_stamp_open_and_srv_pools(const char* tag)
 {
-    if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (idForRate == 6 || idForRate == 47)
+    {
+        static DWORD lastTLog[64] = {};
+        if (GetTickCount() - lastTLog[idForRate] > 5000) { lastTLog[idForRate] = GetTickCount(); logf("钩子线程核对 id=%d tid=%lu ctxTid=%ld on_ctx=%d", idForRate, GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_ctxTid,0,0), on_ctx_thread() ? 1 : 0); }
+    }
+    if (!on_ctx_thread() || !g_ctx) return;
+    if (!g_pipe.out || g_pipe.lastUsed == 0) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0 || glass_device_gone()) return;
     static DWORD s_lastMs = 0;
     const DWORD nowMs = GetTickCount();
@@ -6074,6 +6080,48 @@ static void glass_stamp_open_and_srv_pools(const char* tag)
     }
 }
 
+static ID3D11Texture2D* g_beaconTex = nullptr;
+static bool ensure_beacon_tex()
+{
+    if (g_beaconTex) return true;
+    if (!g_dev) return false;
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = 2560; td.Height = 180; td.MipLevels = 1; td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    ID3D11Texture2D* t = nullptr;
+    if (FAILED(g_dev->CreateTexture2D(&td, nullptr, &t)) || !t) return false;
+    unsigned char* px = new unsigned char[2560 * 180 * 4];
+    for (int i = 0; i < 2560 * 180; i++) { px[i*4+0] = 255; px[i*4+1] = 255; px[i*4+2] = 0; px[i*4+3] = 255; } // pure cyan BGRA
+    D3D11_BOX b = {0, 0, 0, 2560, 180, 1};
+    g_ctx->UpdateSubresource(t, 0, &b, px, 2560 * 4, 0);
+    delete[] px;
+    g_beaconTex = t;
+    return true;
+}
+static bool stamp_beacon_to(ID3D11Texture2D* dst)
+{
+    if (!dst || dst == g_cleanMasterTex || glass_is_own_texture(dst)) return false;
+    if (!ensure_beacon_tex() || !g_ctx) return false;
+    D3D11_TEXTURE2D_DESC d = {};
+    dst->GetDesc(&d);
+    if (d.Usage != D3D11_USAGE_DEFAULT || d.SampleDesc.Count != 1 || (d.MiscFlags & 0x200)) return false;
+    if (d.Width < 1280 || d.Height < 180 || (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM && d.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return false;
+    UINT cw = d.Width < 2000 ? d.Width : 2000;
+    D3D11_BOX b = {0, 0, 0, cw, 180, 1};
+    __try { g_ctx->CopySubresourceRegion(dst, 0, 0, 0, 0, g_beaconTex, 0, &b); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+    static void* bLogged[96] = {};
+    static int bLoggedN = 0;
+    for (int k = 0; k < bLoggedN; k++) if (bLogged[k] == (void*)dst) return true;
+    if (bLoggedN < 96)
+    {
+        bLogged[bLoggedN++] = (void*)dst;
+        logf("信标青色块已贴目标 #%d：tex=%p %ux%u bind=0x%x misc=0x%x（同主画布=%d）", bLoggedN, (void*)dst, d.Width, d.Height, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, dst == g_cleanMasterTex ? 1 : 0);
+    }
+    return true;
+}
+
 static void stamp_strict_vpool(const char* tag, int idForRate)
 {
     if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
@@ -6085,6 +6133,17 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
     lastMsArr[ri] = nowMs;
 
     InterlockedExchange(&g_inPayload, 1);
+    static bool dumpedPools = false;
+    if (!dumpedPools)
+    {
+        dumpedPools = true;
+        for (LONG i = 0; i < g_vPoolN && i < 64; i++) if (g_vPool[i].tex)
+        {
+            D3D11_TEXTURE2D_DESC d = {}; g_vPool[i].tex->GetDesc(&d);
+            logf("g_vPool[%ld] tex=%p %ux%u fmt=%u usage=%u bind=0x%x misc=0x%x", (long)i, (void*)g_vPool[i].tex, d.Width, d.Height, (unsigned)d.Format, (unsigned)d.Usage, (unsigned)d.BindFlags, (unsigned)d.MiscFlags);
+        }
+        logf("条带几何 lastUsed=%u first=(%ld,%ld %ldx%ld)", (unsigned)g_pipe.lastUsed, (long)g_pipe.lastX[0], (long)g_pipe.lastY[0], (long)g_pipe.lastW[0], (long)g_pipe.lastH[0]);
+    }
     int nStamp = 0;
     static void* loggedTexs[64] = {};
     static int loggedTexN = 0;
@@ -6108,7 +6167,8 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
             {
                 if (t != g_cleanMasterTex)
                 {
-                    __try { if (glass_stamp_out_to(t)) { nStamp++; logTarget(t); } }
+                    __try { if (glass_stamp_out_to(t)) { nStamp++; logTarget(t); }
+                    stamp_beacon_to(t); }
                     __except (EXCEPTION_EXECUTE_HANDLER) {}
                 }
                 t->Release();
@@ -6121,7 +6181,8 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
             {
                 if (t != g_cleanMasterTex)
                 {
-                    __try { if (glass_stamp_out_to(t)) { nStamp++; logTarget(t); } }
+                    __try { if (glass_stamp_out_to(t)) { nStamp++; logTarget(t); }
+                    stamp_beacon_to(t); }
                     __except (EXCEPTION_EXECUTE_HANDLER) {}
                 }
                 t->Release();
@@ -6129,12 +6190,14 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
         }
         if (g_lastScreenBbTex && g_lastScreenBbTex != g_cleanMasterTex)
         {
-            __try { if (glass_stamp_out_to(g_lastScreenBbTex)) { nStamp++; logTarget(g_lastScreenBbTex); } }
+            __try { if (glass_stamp_out_to(g_lastScreenBbTex)) { nStamp++; logTarget(g_lastScreenBbTex); }
+            stamp_beacon_to(g_lastScreenBbTex); }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
         if (g_rtTex && g_rtTex != g_cleanMasterTex)
         {
-            __try { if (glass_stamp_out_to(g_rtTex)) { nStamp++; logTarget(g_rtTex); } }
+            __try { if (glass_stamp_out_to(g_rtTex)) { nStamp++; logTarget(g_rtTex); }
+            stamp_beacon_to(g_rtTex); }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
     }
