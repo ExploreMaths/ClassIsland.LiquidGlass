@@ -569,6 +569,9 @@ static void* g_slotBindCtx = nullptr;
 // 每次登记目标切换时的命中序列：定位换壁纸后 DWM 是在帧内哪个阶段绑定新/旧目标的。
 static void log_target_switch_context(const char* tag, void* tex, UINT w, UINT h);
 
+static UINT screen_metrics_width();
+static UINT screen_metrics_height();
+
 extern "C" void DwmCtxTick(void* self, int slot)
 {
     if (!self || slot < 0 || slot >= 64) return;
@@ -614,7 +617,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
             {
                 D3D11_TEXTURE2D_DESC md = {};
                 mst->GetDesc(&md);
-                const UINT scrW = (UINT)GetSystemMetrics(SM_CXSCREEN), scrH = (UINT)GetSystemMetrics(SM_CYSCREEN);
+                const UINT scrW = screen_metrics_width(), scrH = screen_metrics_height();
                 if (scrW > 0 && scrH > 0 && md.Width == scrW && md.Height >= scrH && md.Height <= scrH + 64 &&
                     (md.Format == DXGI_FORMAT_B8G8R8A8_UNORM || md.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
                     md.SampleDesc.Count == 1)
@@ -708,7 +711,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
             {
                 D3D11_TEXTURE2D_DESC bd = {};
                 bTex->GetDesc(&bd);
-                const UINT scrW = (UINT)GetSystemMetrics(SM_CXSCREEN), scrH = (UINT)GetSystemMetrics(SM_CYSCREEN);
+                const UINT scrW = screen_metrics_width(), scrH = screen_metrics_height();
                 if (scrW > 0 && bd.Width == scrW && bd.Height == scrH && bd.SampleDesc.Count == 1 &&
                     (bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || bd.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
                     bTex != g_cleanMasterTex)
@@ -5591,7 +5594,7 @@ static void glass_pre_present_draw()
     ID3D11Texture2D* master = g_cleanMasterTex;
     D3D11_TEXTURE2D_DESC bd = {};
     bb->GetDesc(&bd);
-    const UINT sw = (UINT)GetSystemMetrics(SM_CXSCREEN), sh = (UINT)GetSystemMetrics(SM_CYSCREEN);
+    const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
     if (bd.Width != sw || bd.Height != sh || bd.SampleDesc.Count != 1) return;
     if (bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM && bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return;
 
