@@ -232,6 +232,12 @@ public sealed class LiquidGlassSurface : Control
         base.OnAttachedToVisualTree(e);
 
         _itemsControl ??= FindItemsControl();
+        _rootGrid = _window.FindControl<Grid>("GridRoot");
+        _window.PropertyChanged += OnHostWindowPropertyChanged;
+        if (_rootGrid != null)
+        {
+            _rootGrid.PropertyChanged += OnHostRootPropertyChanged;
+        }
         LineGlassInjector.Attach(_window, _itemsControl);
         LineGlassProbe.StartIfRequested(_window);
 
@@ -307,6 +313,11 @@ public sealed class LiquidGlassSurface : Control
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _window.PropertyChanged -= OnHostWindowPropertyChanged;
+        if (_rootGrid != null)
+        {
+            _rootGrid.PropertyChanged -= OnHostRootPropertyChanged;
+        }
         _settings.PropertyChanged -= OnSettingsChanged;
         if (ReferenceEquals(Current, this))
         {
@@ -440,6 +451,8 @@ public sealed class LiquidGlassSurface : Control
                 _rects = new List<GlassRect>();
                 InvalidateVisual();
             }
+            // 编辑模式同样收起独立玻璃窗口：原先只清 _rects 不隐藏窗口，玻璃会残留在编辑器后方。
+            _backdrop?.Hide();
             return;
         }
 
@@ -456,6 +469,18 @@ public sealed class LiquidGlassSurface : Control
             Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
             _backdrop.Dispose();
             _backdrop = null;
+            SetTickInterval(false, idle: true);
+            return;
+        }
+
+        if (!IsHostVisible())
+        {
+            if (_rects.Count > 0)
+            {
+                _rects = new List<GlassRect>();
+                InvalidateVisual();
+            }
+            _backdrop.Hide();
             SetTickInterval(false, idle: true);
             return;
         }
@@ -569,6 +594,94 @@ public sealed class LiquidGlassSurface : Control
         {
             _timer.Interval = TimeSpan.FromMilliseconds(want);
         }
+    }
+
+    private Grid? _rootGrid;
+
+    /// <summary>
+    /// 主界面是否真正对用户可见。ClassIsland 的「隐藏主界面 / 上课自动隐藏 / 隐藏规则」
+    /// 不是隐藏原生窗口，而是把 GridRoot 的 IsVisible 置为 false（原生窗口仍在桌面透明驻留）；
+    /// 原生 Window.Hide、最小化、窗口不透明度归 0 同样要求玻璃渲染层一并收起。
+    /// </summary>
+    private bool IsHostVisible()
+    {
+        try
+        {
+            if (!_window.IsVisible || !IsEffectivelyVisible)
+            {
+                return false;
+            }
+
+            _rootGrid ??= _window.FindControl<Grid>("GridRoot");
+            if (_rootGrid != null && !_rootGrid.IsVisible)
+            {
+                return false;
+            }
+
+            if (_itemsControl != null && !_itemsControl.IsEffectivelyVisible)
+            {
+                return false;
+            }
+
+            if (_window.Opacity < 0.01)
+            {
+                return false;
+            }
+
+            var hwnd = _window.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
+            if (hwnd != IntPtr.Zero && (!Win32.IsWindowVisible(hwnd) || Win32.IsIconic(hwnd)))
+            {
+                return false;
+            }
+
+            return true;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
+    {
+        base.OnPropertyChanged(change);
+        if (change.Property == IsVisibleProperty)
+        {
+            SyncBackdropVisibilityNow();
+        }
+    }
+
+    private void OnHostWindowPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty || e.Property == OpacityProperty)
+        {
+            SyncBackdropVisibilityNow();
+        }
+    }
+
+    private void OnHostRootPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs e)
+    {
+        if (e.Property == IsVisibleProperty)
+        {
+            SyncBackdropVisibilityNow();
+        }
+    }
+
+    /// <summary>显隐属性变化当拍立即同步玻璃窗口，不等下一次 60~250ms 的空闲巡检。</summary>
+    private void SyncBackdropVisibilityNow()
+    {
+        if (_backdrop == null)
+        {
+            return;
+        }
+
+        if (!IsHostVisible())
+        {
+            _rects = new List<GlassRect>();
+            _backdrop.Hide();
+        }
+        // 恢复可见不在这里立即 ShowWindow：由下一拍 MeasureRects 提交最新几何后，
+        // 帧循环画完并 Present 新帧再显示窗口，避免闪出隐藏前的旧帧。
     }
 
     private ItemsControl? FindItemsControl()
@@ -2229,6 +2342,9 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>玻璃窗口是否已建立（不要求当前有可见行）。</summary>
     public bool ProbeBackdropAttached => _backdrop != null;
+
+    /// <summary>玻璃窗口在 Win32 中当前是否真实可见（E2E 验证隐藏主界面时不残留）。</summary>
+    public bool ProbeBackdropWindowVisible => _backdrop != null && _backdrop.ProbeWindowVisible;
 
     /// <summary>设置对象，E2E 设置探针直接改写它来模拟用户操作。</summary>
     public GlassSettings Settings => _settings;

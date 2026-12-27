@@ -50,6 +50,8 @@ internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, 
 internal sealed class BackdropWindow : IDisposable
 {
     private const int WS_POPUP = unchecked((int)0x80000000);
+    private const int SW_HIDE = 0;
+    private const int SW_SHOWNA = 8;
     private const int WS_EX_TOPMOST = 0x00000008;
     private const int WS_EX_TRANSPARENT = 0x00000020;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -180,6 +182,7 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr param);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -309,6 +312,9 @@ internal sealed class BackdropWindow : IDisposable
     private GlassLayer[] _bands = Array.Empty<GlassLayer>();
     private bool _dirty = true;
     private volatile bool _stop;
+    // 玻璃窗口期望的可见性（随主界面/玻璃带显隐）与实际已提交的 Win32 可见状态。
+    private volatile bool _visible = true;
+    private volatile bool _winShown = true;
 
     // 参数版本与已上屏版本：Update 每次修改参数即自增；Present 成功后将「本帧所用版本」
     // 回写至 PresentedVersion，UI 线程据此将文字反色与同一帧上屏对齐（严格同帧）。
@@ -603,6 +609,8 @@ internal sealed class BackdropWindow : IDisposable
         int version;
         lock (_gate)
         {
+            var wasHidden = !_visible;
+            _visible = true;
             var bandsChanged = bands.Count != _bands.Length;
             if (!bandsChanged)
             {
@@ -612,7 +620,7 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
-            if (rectPx != _rect || parameters != _params || bandsChanged)
+            if (rectPx != _rect || parameters != _params || bandsChanged || wasHidden)
             {
                 _rect = rectPx;
                 _params = parameters;
@@ -629,20 +637,59 @@ internal sealed class BackdropWindow : IDisposable
         return version;
     }
 
-    /// <summary>主界面没有任何可见的玻璃行：把已提交的玻璃带清空，窗口保持透明。</summary>
+    /// <summary>主界面没有任何可见的玻璃行或主界面已隐藏：清空玻璃带并立即隐藏玻璃窗口。</summary>
     public void Hide()
     {
+        SetVisible(false);
+    }
+
+    /// <summary>玻璃窗口用于 E2E 判定的实际 Win32 可见状态。</summary>
+    public bool ProbeWindowVisible => _hwnd != IntPtr.Zero && IsWindowVisible(_hwnd);
+
+    /// <summary>
+    /// 同步玻璃窗口的可见状态。隐藏时立即 SW_HIDE（不等下一次抓帧或合成节拍），
+    /// 彻底避免文字已隐藏而玻璃残留；恢复时先标记重画，由帧循环画完并 Present 新帧后再显示窗口，
+    /// 防止一上屏就是交换链里的旧帧或黑缓冲。
+    /// </summary>
+    public void SetVisible(bool visible)
+    {
+        bool changed;
         lock (_gate)
         {
-            if (_bands.Length == 0)
+            changed = _visible != visible;
+            _visible = visible;
+            if (!visible)
             {
-                return;
+                _bands = Array.Empty<GlassLayer>();
+                _dirty = true;
+                _shadowDirty = true;
+            }
+            else if (changed)
+            {
+                _dirty = true;
+                _shadowDirty = true;
+            }
+        }
+
+        if (!visible)
+        {
+            if (_winShown && _hwnd != IntPtr.Zero)
+            {
+                ShowWindow(_hwnd, SW_HIDE);
+                _winShown = false;
             }
 
-            _bands = Array.Empty<GlassLayer>();
-            _dirty = true;
-            _shadowDirty = true;
-            _paramVersion++;
+            if (changed)
+            {
+                Diagnostics.Log("[DRAW] 主界面隐藏：玻璃窗口已同步隐藏");
+            }
+
+            return;
+        }
+
+        if (changed)
+        {
+            Diagnostics.Log("[DRAW] 主界面恢复可见：重画后恢复玻璃窗口");
         }
 
         _wake.Set();
@@ -823,6 +870,7 @@ internal sealed class BackdropWindow : IDisposable
             BackdropStyle p;
             GlassLayer[] bands;
             bool dirty;
+            bool visible;
             int version;
             lock (_gate)
             {
@@ -830,8 +878,31 @@ internal sealed class BackdropWindow : IDisposable
                 p = _params;
                 bands = _bands;
                 dirty = _dirty;
+                visible = _visible;
                 _dirty = false;
                 version = _paramVersion;
+            }
+
+            // 帧循环自身也校验原生宿主窗口显隐（Window.Hide / 最小化 / 窗口销毁），
+            // 不依赖 UI 线程定时器频率，几十毫秒内即可把玻璃收起。
+            if (_below != IntPtr.Zero && (!IsWindow(_below) || !IsWindowVisible(_below) || IsIconic(_below)))
+            {
+                visible = false;
+            }
+
+            if (!visible || bands.Length == 0)
+            {
+                if (_winShown && _hwnd != IntPtr.Zero)
+                {
+                    ShowWindow(_hwnd, SW_HIDE);
+                    _winShown = false;
+                    Diagnostics.Log($"[DRAW] 帧循环隐藏玻璃窗口 visible={visible} 带={bands.Length}");
+                }
+
+                // 隐藏期间保留重画标记，恢复时必定画一帧有效画面再上屏。
+                lock (_gate) { _dirty = true; }
+                Thread.Sleep(20);
+                continue;
             }
 
             if (dirty)
@@ -1115,6 +1186,12 @@ internal sealed class BackdropWindow : IDisposable
                     DumpBackBuffer(rect);
                     // 提交一律用 0 同步间隔：等待垂直同步会把这一帧推到下一个周期。
                     _swapChain!.Present(0, PresentFlags.None);
+                    if (!_winShown && _visible)
+                    {
+                        // 新帧已提交到 DComp 交换链后再解除 SW_HIDE，避免窗口出现时闪出旧帧或黑帧。
+                        ShowWindow(_hwnd, SW_SHOWNA);
+                        _winShown = true;
+                    }
                     _statPresent++;
                     _frameCount++;
                     presented = true;
@@ -2912,14 +2989,15 @@ internal sealed class BackdropWindow : IDisposable
     private void Draw(Rectangle rect, GlassLayer[] bands, BackdropStyle p)
     {
         var screenSrv = CompositeSource;
-        if (_swapChain == null || _backBufferRtv == null || screenSrv == null) return;
-        if (bands.Length == 0) return;
-
-        GpuMarkBegin();
+        if (_swapChain == null || _backBufferRtv == null) return;
 
         // 交换链可能大于实际玻璃（64px 步进的余量），每帧先将整张清为全透明，
-        // 否则余量区会残留上一帧的像素。
+        // 否则余量区会残留上一帧的像素。空带/缺源时也绝不能跳过清屏直接 Present，
+        // 否则未绘制的后缓冲（黑块或脏数据）会被提交上屏。
         _context.ClearRenderTargetView(_backBufferRtv, new Color4(0f, 0f, 0f, 0f));
+        if (bands.Length == 0 || screenSrv == null) return;
+
+        GpuMarkBegin();
 
         _context.RSSetState(_raster);
         _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);

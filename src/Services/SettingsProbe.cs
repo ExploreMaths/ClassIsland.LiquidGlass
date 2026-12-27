@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using Avalonia.Controls;
 using Avalonia.Threading;
 using ClassIsland.LiquidGlass.Controls;
 using ClassIsland.LiquidGlass.Models;
@@ -306,6 +307,43 @@ public static class SettingsProbe
                 ? null
                 : "重新开启后玻璃窗口未恢复"
         });
+
+        // 模拟 ClassIsland「隐藏主界面 / 上课自动隐藏 / 隐藏规则」：宿主只把 GridRoot.IsVisible 置 false，
+        // 原生主窗口仍留在桌面。玻璃独立窗口必须同步 SW_HIDE，且恢复后不得残留黑块。
+        var root = TopLevel.GetTopLevel(LiquidGlassSurface.Current)?.FindControl<Grid>("GridRoot");
+        if (root != null)
+        {
+            var origRootVisible = root.IsVisible;
+            Restore.Add(() => root.IsVisible = origRootVisible);
+            Steps.Add(new Step
+            {
+                Name = "隐藏主界面（GridRoot）时玻璃窗口同步隐藏",
+                Apply = () => root.IsVisible = false,
+                Settle = 4,
+                Verify = () =>
+                {
+                    var s = LiquidGlassSurface.Current;
+                    if (s == null) return "玻璃控件已卸载";
+                    return !s.ProbeBackdropWindowVisible && !s.ProbeGlassActive
+                        ? null
+                        : $"玻璃窗口仍可见（Win32可见={s.ProbeBackdropWindowVisible} 绘制中={s.ProbeGlassActive}）";
+                }
+            });
+            Steps.Add(new Step
+            {
+                Name = "恢复主界面（GridRoot）后玻璃窗口恢复",
+                Apply = () => root.IsVisible = origRootVisible,
+                Settle = 12,
+                Verify = () =>
+                {
+                    var s = LiquidGlassSurface.Current;
+                    if (s == null) return "玻璃控件已卸载";
+                    return s.ProbeBackdropWindowVisible && s.ProbeGlassActive
+                        ? null
+                        : $"玻璃未恢复（Win32可见={s.ProbeBackdropWindowVisible} 绘制中={s.ProbeGlassActive}）";
+                }
+            });
+        }
     }
 
     private static string? _surfaceVersion()
