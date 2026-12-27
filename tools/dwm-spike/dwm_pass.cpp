@@ -6376,132 +6376,172 @@ static bool init_real_sc_calib()
     return g_realScPresentFn != nullptr;
 }
 
+static void* g_verifiedSc[64] = {};
+static int g_verifiedScN = 0;
+static void* g_rejectedCand[512] = {};
+static int g_rejectedCandN = 0;
+
+static bool cache_has(void* arr, int n, void* p)
+{
+    for (int i = 0; i < n; i++) if (arr[i] == p) return true;
+    return false;
+}
+
 static bool vtable_in_dxgi(void* q, void** outVt)
 {
     if (!q || (uintptr_t)q < 0x10000 || (uintptr_t)q > 0x7FFFFFFFFFFFULL || ((uintptr_t)q & 7) != 0) return false;
-    if (!g_realScPresentFn) return false;
     void* vt = nullptr;
     if (!fast_read_ptr(q, &vt) || !vt) return false;
-    void* f8 = nullptr;
-    if (!fast_read_ptr((const char*)vt + 8 * sizeof(void*), &f8) || f8 != g_realScPresentFn) return false;
+    unsigned long rva = 0;
+    const char* mn = which_module(vt, &rva);
+    if (!mn || _stricmp(mn, "dxgi.dll") != 0) return false;
+    void* f7 = nullptr;
+    if (!fast_read_ptr((const char*)vt + 7 * sizeof(void*), &f7) || !f7) return false;
+    const char* m7 = which_module(f7, &rva);
+    if (!m7 || _stricmp(m7, "dxgi.dll") != 0) return false;
     if (outVt) *outVt = vt;
     return true;
+}
+
+static bool verify_real_swapchain(void* q, void** outVt)
+{
+    if (cache_has(g_verifiedSc, g_verifiedScN, q)) { if (outVt) fast_read_ptr(q, outVt); return true; }
+    if (cache_has(g_rejectedCand, g_rejectedCandN, q)) return false;
+    void* vt = nullptr;
+    bool ok = false;
+    if (vtable_in_dxgi(q, &vt))
+    {
+        void* fnGetDev = nullptr;
+        if (fast_read_ptr((const char*)vt + 7 * sizeof(void*), &fnGetDev) && fnGetDev)
+        {
+            const LONG prevInV = InterlockedCompareExchange(&g_inPayload, 0, 0);
+            InterlockedExchange(&g_inPayload, 1);
+            __try
+            {
+                typedef long (__stdcall *PFN_GetDev)(void*, REFIID, void**);
+                void* outBuf[4] = { (void*)0x1111222233334444ULL, (void*)0x5555666677778888ULL, nullptr, nullptr };
+                long hr = ((PFN_GetDev)fnGetDev)(q, __uuidof(ID3D11Device), outBuf);
+                if (hr == 0 && (uintptr_t)outBuf[0] > 0x10000 && outBuf[0] != (void*)0x1111222233334444ULL)
+                {
+                    void* devVt = nullptr;
+                    if (fast_read_ptr(outBuf[0], &devVt) && devVt)
+                    {
+                        unsigned long drva = 0;
+                        const char* dm = which_module(devVt, &drva);
+                        if (dm && _stricmp(dm, "d3d11.dll") == 0) ok = true;
+                    }
+                }
+                if ((uintptr_t)outBuf[0] > 0x10000 && outBuf[0] != (void*)0x1111222233334444ULL)
+                {
+                    void* devVt2 = nullptr;
+                    if (fast_read_ptr(outBuf[0], &devVt2) && devVt2)
+                    {
+                        unsigned long drva2 = 0;
+                        const char* dm2 = which_module(devVt2, &drva2);
+                        if (dm2 && _stricmp(dm2, "d3d11.dll") == 0)
+                        {
+                            void* fnRel = nullptr;
+                            if (fast_read_ptr((const char*)devVt2 + 2 * sizeof(void*), &fnRel) && fnRel)
+                            {
+                                typedef ULONG (__stdcall *PFN_Rel)(void*);
+                                ((PFN_Rel)fnRel)(outBuf[0]);
+                            }
+                        }
+                    }
+                }
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+            InterlockedExchange(&g_inPayload, prevInV);
+        }
+    }
+    if (ok)
+    {
+        if (g_verifiedScN < 64) g_verifiedSc[g_verifiedScN++] = q;
+        logf("确认真 D3D11 IDXGISwapChain：obj=%p vt=%p（累计%d个）", q, vt, g_verifiedScN);
+        if (outVt) *outVt = vt;
+        return true;
+    }
+    if (g_rejectedCandN < 512) g_rejectedCand[g_rejectedCandN++] = q;
+    return false;
 }
 
 static void stamp_real_swapchain_present_bb(void* selfObj, int id)
 {
     if (!selfObj || !on_ctx_thread() || !g_ctx || !g_dev) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_realScPresentFn)
-    {
-        static DWORD lastCalMs = 0;
-        if (GetTickCount() - lastCalMs > 3000) { lastCalMs = GetTickCount(); init_real_sc_calib(); }
-        if (!g_realScPresentFn) return;
-    }
     static DWORD lastMsArr[64] = {};
     DWORD nowMs = GetTickCount();
     if ((DWORD)(nowMs - lastMsArr[id]) < 14) return;
     lastMsArr[id] = nowMs;
 
-    // Pure memory field scan (NO QueryInterface on DWM objects) for dxgi.dll swapchain pointers
-    void* scList[16] = {};
-    int offList[16] = {};
-    int scN = 0;
-    for (ULONG_PTR off = 0x08; off < 0x600; off += 8)
+    void* cands[96]; ULONG_PTR candOff[96]; int candLvl[96]; int candN = 0;
+    for (ULONG_PTR off = 0x08; off < 0x800 && candN < 96; off += 8)
     {
         void* q = nullptr;
-        if (!safe_read_ptr((const char*)selfObj + off, &q) || !q) continue;
-        if (!vtable_in_dxgi(q, nullptr)) continue;
-        bool dup = false;
-        for (int k = 0; k < scN; k++) if (scList[k] == q) { dup = true; break; }
-        if (!dup && scN < 16) { scList[scN] = q; offList[scN] = (int)off; scN++; }
+        if (!fast_read_ptr((const char*)selfObj + off, &q) || !q) continue;
+        if (vtable_in_dxgi(q, nullptr)) { cands[candN] = q; candOff[candN] = off; candLvl[candN] = 1; candN++; }
     }
-
-    const LONG prevIn = InterlockedCompareExchange(&g_inPayload, 0, 0);
-    InterlockedExchange(&g_inPayload, 1);
-    __try
+    for (ULONG_PTR off1 = 0x08; off1 < 0x600; off1 += 8)
     {
-        // Build lime beacon texture once
-        if (!g_beaconLimeTex && g_beaconLimeTex != (ID3D11Texture2D*)0x1)
+        void* s1 = nullptr;
+        if (!fast_read_ptr((const char*)selfObj + off1, &s1) || !s1) continue;
+        if ((uintptr_t)s1 < 0x100000000ULL || (uintptr_t)s1 > 0x7FFFFFFFFFFFULL || ((uintptr_t)s1 & 7) != 0) continue;
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (VirtualQuery(s1, &mbi, sizeof(mbi)) == 0 || mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD | PAGE_READONLY))) continue;
+        for (ULONG_PTR off2 = 0x00; off2 < 0x400 && candN < 96; off2 += 8)
         {
-            D3D11_TEXTURE2D_DESC td = {};
-            td.Width = 2560; td.Height = 20; td.MipLevels = 1; td.ArraySize = 1;
-            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
-            td.Usage = D3D11_USAGE_DEFAULT;
-            ID3D11Texture2D* bt = nullptr;
-            if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &bt)) && bt)
-            {
-                unsigned char* px = new unsigned char[2560 * 20 * 4];
-                for (int i = 0; i < 2560 * 20; i++) { px[i*4+0] = 0; px[i*4+1] = 255; px[i*4+2] = 0; px[i*4+3] = 255; }
-                D3D11_BOX bb = {0, 0, 0, 2560, 20, 1};
-                g_ctx->UpdateSubresource(bt, 0, &bb, px, 2560 * 4, 0);
-                delete[] px;
-                g_beaconLimeTex = bt;
-            }
-            else g_beaconLimeTex = (ID3D11Texture2D*)0x1; // sentinel failure
-        }
-
-        for (int k = 0; k < scN; k++)
-        {
-            IDXGISwapChain* sc = (IDXGISwapChain*)scList[k];
-            ID3D11Texture2D* bb = nullptr;
-            ID3D11Texture2D* bb1 = nullptr;
-            __try
-            {
-                HRESULT hr0 = sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
-                HRESULT hr1 = sc->GetBuffer(1, __uuidof(ID3D11Texture2D), (void**)&bb1);
-                if (FAILED(hr0) || !bb)
-                {
-                    static LONG failLogN = 0;
-                    if (InterlockedIncrement(&failLogN) <= 12)
-                        logf("交换链 GetBuffer(0) 失败 hr=0x%08X sc=%p（self+0x%x）", (unsigned)hr0, sc, offList[k]);
-                    if (bb1) bb1->Release();
-                    continue;
-                }
-                D3D11_TEXTURE2D_DESC d = {};
-                bb->GetDesc(&d);
-                static void* seenBb[32] = {};
-                static int seenBbN = 0;
-                bool seen = false;
-                for (int z = 0; z < seenBbN; z++) if (seenBb[z] == (void*)bb) { seen = true; break; }
-                if (!seen)
-                {
-                    if (seenBbN < 32) seenBb[seenBbN++] = (void*)bb;
-                    DXGI_SWAP_CHAIN_DESC sdd = {};
-                    __try { sc->GetDesc(&sdd); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-                    logf("真交换链后备缓冲 #%d：id=%d self+0x%x sc=%p bb=%p bb1=%p %ux%u misc=0x%x bind=0x%x fmt=%u bufs=%u effect=%u hwnd=%p hr1=0x%X",
-                         seenBbN, id, offList[k], (void*)sc, (void*)bb, (void*)bb1, d.Width, d.Height,
-                         (unsigned)d.MiscFlags, (unsigned)d.BindFlags, (unsigned)d.Format,
-                         (unsigned)sdd.BufferCount, (unsigned)sdd.SwapEffect, (void*)sdd.OutputWindow, (unsigned)hr1);
-                }
-
-                if (bb != g_cleanMasterTex && !glass_is_own_texture(bb) &&
-                    d.Usage == D3D11_USAGE_DEFAULT && !(d.MiscFlags & 0x200) && d.SampleDesc.Count == 1 &&
-                    d.Width >= 1920 && d.Height >= 1000 &&
-                    (d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM))
-                {
-                    // 1) lime beacon at very top-left 20px strip (proof of screen backbuffer)
-                    if (g_beaconLimeTex && (uintptr_t)g_beaconLimeTex != 1)
-                    {
-                        D3D11_BOX b = {0, 0, 0, d.Width < 1200 ? d.Width : 1200, 20, 1};
-                        g_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, g_beaconLimeTex, 0, &b);
-                    }
-                    // 2) fresh glass computed from clean bb BEFORE stamping glass into bb, then stamped into bb
-                    if (glass_pipe_frame(bb))
-                    {
-                        InterlockedExchange(&g_inPayload, 1);
-                        __try { glass_stamp_out_to(bb); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-                    }
-                }
-                bb->Release();
-                if (bb1) bb1->Release();
-            }
-            __except (EXCEPTION_EXECUTE_HANDLER) {}
+            void* q = nullptr;
+            if (!fast_read_ptr((const char*)s1 + off2, &q) || !q) continue;
+            if (vtable_in_dxgi(q, nullptr)) { cands[candN] = q; candOff[candN] = (off1 << 16) | off2; candLvl[candN] = 2; candN++; }
         }
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) {}
+
+    const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+    int scHit = 0;
+    for (int i = 0; i < candN; i++)
+    {
+        void* q = cands[i];
+        void* vt = nullptr;
+        if (!verify_real_swapchain(q, &vt)) continue;
+        scHit++;
+        IDXGISwapChain* sc = (IDXGISwapChain*)q;
+        ID3D11Texture2D* bb = nullptr;
+        HRESULT hr0 = S_OK;
+        __try { hr0 = sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb); }
+        __except (EXCEPTION_EXECUTE_HANDLER) { bb = nullptr; hr0 = E_FAIL; }
+        static int bbLogN = 0;
+        if (SUCCEEDED(hr0) && bb)
+        {
+            D3D11_TEXTURE2D_DESC d = {};
+            bb->GetDesc(&d);
+            if (bbLogN < 40 || bbLogN % 300 == 0)
+            {
+                unsigned long vr = 0; const char* mn = which_module(vt, &vr);
+                logf("真交换链后备缓冲 id=%d lvl%d off=0x%lX sc=%p vt=%s+0x%lX bb=%p %ux%u misc=0x%X bind=0x%X",
+                     id, candLvl[i], (unsigned long)candOff[i], q, mn ? mn : "?", vr, bb, d.Width, d.Height, d.MiscFlags, d.BindFlags);
+            }
+            bbLogN++;
+            if (d.Width >= 2000 && d.Height >= 1000 && d.SampleDesc.Count == 1)
+            {
+                glass_pipe_frame(bb);
+                glass_stamp_out_to(bb);
+            }
+            bb->Release();
+        }
+        else if (bbLogN < 20)
+        {
+            logf("真交换链 GetBuffer(0) 失败 id=%d sc=%p hr=0x%lX", id, q, (unsigned long)hr0);
+        }
+    }
+    if (scHit > 0)
+    {
+        static int sumLogN = 0;
+        if (sumLogN < 20 || sumLogN % 200 == 0) logf("id=%d 本帧命中真交换链 %d 个（dxgi虚表候选 %d 个）", id, scHit, candN);
+        sumLogN++;
+    }
     InterlockedExchange(&g_inPayload, prevIn);
 }
+
 
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
