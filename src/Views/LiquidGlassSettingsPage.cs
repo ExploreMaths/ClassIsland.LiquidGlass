@@ -288,19 +288,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "选择 DWM 时先检测本机是否支持注入，确认通过后才切换。",
             "\uEC34", renderPathBox));
 
-        // 注入入口只在开关打开时出现：载荷与注入脚本随插件分发在 dwm 子目录里。
-        var injectRow = Row("注入合成器载荷",
-            "把插件 dwm 子目录里的载荷注入 dwm.exe，点击后会请求一次 UAC 授权。" +
-            "载荷按符号配置定位挂钩点，缺少配置时日志会写「读不到 PreRender 的 RVA」；" +
-            "若 dwm 受 PPL 保护，打开进程会被拒绝（err=5）。过程见 %TEMP%\\dwm-spike.log。",
-            "\uE105", InjectPayloadButton());
-        injectRow.IsVisible = _settings.DwmComposite;
-        panel.Children.Add(injectRow);
-
         // 登录自动注入：一次授权换长期免手动，覆盖重启与注销。
         var autoInjectRow = Row("随登录自动注入",
             "注册一个登录时以最高权限运行的计划任务，由它再次注入载荷。适合经常重启或注销的场景；" +
-            "dwm 自行崩溃重启不会触发，那种情况仍需点一次「注入」。",
+            "dwm 自行崩溃重启不会触发；若载荷离线，可在下方「合成器载荷状态」点「重试注入」。",
             "\uE161", Toggle(enable =>
             {
                 _settings.AutoInjectPayload = enable;
@@ -310,35 +301,102 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(autoInjectRow);
 
         // 载荷心跳：开关打开却看不到玻璃时，这一行能区分「载荷没跑」与「载荷在跑但画错了」。
-        var dwmStatus = new TextBlock { FontSize = 12 };
-        var dwmStatusRow = Row("合成器载荷状态", "载荷每帧递增一次帧计数；连续两次取到不同的非零值即视为在线。",
-            "\uE7F4", dwmStatus);
+        // 手动注入只在离线时提供「重试注入」入口；在线时不显示注入按钮，避免用户手动反复注入。
+        var dwmStatus = new TextBlock { FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+        var retryInjectBtn = new Button
+        {
+            Name = "DwmRetryInjectBtn",
+            Content = "重试注入",
+            FontSize = 12,
+            Height = 28,
+            Padding = new Thickness(12, 0, 12, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false,
+            IsEnabled = false
+        };
+        var statusRight = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            Children = { dwmStatus, retryInjectBtn }
+        };
+        var dwmStatusRow = Row("合成器载荷状态", "载荷每帧递增一次帧计数；连续两次取到不同的非零值即视为在线。仅当离线时显示「重试注入」。",
+            "\uE7F4", statusRight);
         panel.Children.Add(dwmStatusRow);
 
-        DispatcherTimer? statusTimer = null;
-        statusTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
-            (_, _) => RefreshDwmStatus());
+        bool retryInjectRunning = false;
         void RefreshDwmStatus()
         {
-            if (!_settings.DwmComposite)
+            var showDwm = _settings.DwmComposite;
+            dwmStatusRow.IsVisible = showDwm;
+            autoInjectRow.IsVisible = showDwm;
+            if (!showDwm)
             {
-                dwmStatusRow.IsVisible = false;
-                injectRow.IsVisible = false;
-                autoInjectRow.IsVisible = false;
-                statusTimer?.Stop();
+                retryInjectBtn.IsVisible = false;
                 return;
             }
 
-            dwmStatusRow.IsVisible = true;
-            injectRow.IsVisible = true;
-            autoInjectRow.IsVisible = true;
-            statusTimer?.Start();
             var tick = ClassIsland.LiquidGlass.Services.DwmParamsWriter.ReadReaderTick();
             var online = tick != 0 && tick != _lastReaderTick;
             _lastReaderTick = tick;
             dwmStatus.Text = online ? "在线" : "离线（载荷未注入或已退出）";
             dwmStatus.Foreground = online ? Brushes.ForestGreen : Brushes.IndianRed;
+            if (online)
+            {
+                retryInjectRunning = false;
+                retryInjectBtn.IsVisible = false;
+                retryInjectBtn.IsEnabled = false;
+            }
+            else
+            {
+                retryInjectBtn.IsVisible = true;
+                retryInjectBtn.IsEnabled = !retryInjectRunning;
+            }
         }
+
+        retryInjectBtn.Click += async (_, _) =>
+        {
+            if (retryInjectRunning || !_settings.DwmComposite) return;
+            retryInjectRunning = true;
+            retryInjectBtn.IsEnabled = false; // 点击瞬间锁死：本次重试结束前不可再次点击
+            retryInjectBtn.Content = "注入中…";
+            try
+            {
+                var p = StartInjectProcess();
+                if (p != null)
+                {
+                    using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(60));
+                    try { await p.WaitForExitAsync(cts.Token); }
+                    catch (OperationCanceledException) { Diagnostics.Log("[DWM] 重试注入脚本 60 秒未退出，先恢复按钮状态"); }
+                    catch { }
+                    finally { p.Dispose(); }
+                }
+                // 给载荷留出加载与出帧时间，最多观察 8 秒心跳。
+                for (int i = 0; i < 8; i++)
+                {
+                    await Task.Delay(1000);
+                    RefreshDwmStatus();
+                    if (!retryInjectBtn.IsVisible) break; // 已上线，按钮隐藏
+                }
+            }
+            catch (Exception ex)
+            {
+                Diagnostics.Log("[DWM] 重试注入异常：" + ex.GetType().Name + " " + ex.Message);
+            }
+            finally
+            {
+                retryInjectRunning = false;
+                retryInjectBtn.Content = "重试注入";
+                RefreshDwmStatus();
+                retryInjectBtn.IsEnabled = retryInjectBtn.IsVisible && !retryInjectRunning;
+            }
+        };
+
+        var statusTimer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background,
+            (_, _) => RefreshDwmStatus());
+        DetachedFromVisualTree += (_, _) => statusTimer.Stop();
+        RefreshDwmStatus();
+        statusTimer.Start();
 
         renderPathBox.SelectionChanged += (_, _) =>
         {
@@ -466,18 +524,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
     }
 
-    /// <summary>注入载荷的按钮。</summary>
-    private static Button InjectPayloadButton()
-    {
-        var button = new Button
-        {
-            Content = "注入",
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        button.Click += (_, _) => InjectPayload();
-        return button;
-    }
-
     /// <summary>
     /// 把 dwm 子目录里的载荷注入 dwm.exe。通过 runas 直接以管理员启动 Windows PowerShell 5.1，
     /// 并带 -NoSelfElevate 避免脚本二次提权丢失参数；脚本必须带 UTF-8 BOM 才能被 5.1 正确解析中文。
@@ -506,9 +552,10 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return false;
     }
 
+    /// <summary>确认开启 DWM 路径时的自动注入（带 15 秒冷却与模块预检）。</summary>
     private static bool InjectPayload()
     {
-        // 15 秒冷却：防止连点「注入」或重复触发在几秒内拉起多个注入脚本同时写远程内存。
+        // 15 秒冷却：防止连点或重复触发在几秒内拉起多个注入脚本同时写远程内存。
         var nowUtc = DateTime.UtcNow;
         if ((nowUtc - _lastInjectScriptUtc).TotalSeconds < 15)
         {
@@ -521,15 +568,24 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             Diagnostics.Log("[DWM] dwm.exe 中已存在 dwm_pass.dll 模块，跳过重复注入（防止多副本叠钩崩溃）");
             return true;
         }
+        return StartInjectProcess() != null;
+    }
+
+    /// <summary>
+    /// 启动提权的 dwm-spike.ps1 并返回其进程对象，供手动重试等待退出。
+    /// 脚本内部还会做权威模块检查，已加载载荷时走 SKIP_ALREADY_LOADED 安全退出。
+    /// </summary>
+    private static Process? StartInjectProcess()
+    {
         var dir = Path.GetDirectoryName(typeof(LiquidGlassSettingsPage).Assembly.Location);
-        if (string.IsNullOrEmpty(dir)) return false;
+        if (string.IsNullOrEmpty(dir)) return null;
 
         var dll = Path.Combine(dir, "dwm", "dwm_pass.dll");
         var script = Path.Combine(dir, "dwm", "dwm-spike.ps1");
         if (!File.Exists(dll) || !File.Exists(script))
         {
             Diagnostics.Log($"[DWM] 载荷或注入脚本缺失：dll={File.Exists(dll)} script={File.Exists(script)}");
-            return false;
+            return null;
         }
 
         var sys = Environment.SystemDirectory;
@@ -545,13 +601,13 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             });
             _lastInjectScriptUtc = DateTime.UtcNow;
             Diagnostics.Log($"[DWM] 已启动载荷注入脚本 pid={p?.Id}");
-            return p != null;
+            return p;
         }
         catch (Exception ex)
         {
             // 用户取消 UAC 时 Start 抛 Win32Exception；记录日志并在 UI 提示，不再静默吞掉。
             Diagnostics.Log($"[DWM] 启动载荷注入失败：{ex.GetType().Name} {ex.Message}");
-            return false;
+            return null;
         }
     }
 
