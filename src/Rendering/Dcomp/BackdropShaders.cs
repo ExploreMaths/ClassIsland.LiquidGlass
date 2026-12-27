@@ -339,17 +339,9 @@ internal static class BackdropShaders
                 alpha *= saturate(BandOpacityOf(k));
                 if (alpha <= 0.0) continue;
 
-                // 第二层玻璃（Issue #7）：当前课程选中项浮起成胶囊。
-                // 先在其下方投影到已画的底座玻璃上：下移并柔化的圆角矩形暗影。
+                // 第二层玻璃（Issue #7）：当前课程选中项是内嵌在行玻璃里的 Tab 栏标签，
+                // 与底座同处一层（不浮起），不再画「浮起投影」；改用叠加表面与更亮的边光表现层次。
                 bool pill = BandStyleOf(k) > 0.5;
-                if (pill)
-                {
-                    float shDrop = max(2.0, RefractionHeight * 0.28);
-                    float2 shC = coord - b.xy - halfSize - float2(0.0, shDrop);
-                    float sdSh = sdRoundedRect(shC, halfSize + 1.0, radius + 1.0);
-                    float shSoft = 1.0 - smoothstep(-10.0, 10.0, sdSh);
-                    outColor *= (1.0 - 0.34 * shSoft * saturate(BandOpacityOf(k)));
-                }
 
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
                 float3 col;
@@ -420,8 +412,8 @@ internal static class BackdropShaders
                 float bgLum = dot(col, float3(0.213, 0.715, 0.072));
                 if (pill)
                 {
-                    // 第二层玻璃比底座多一层乳白高光，表现出「浮起」的厚度差。
-                    col = lerp(col, 1.0.xxx, 0.14);
+                    // 内嵌 Tab 比底座多一层乳白高光，表现出第二层玻璃的层次差。
+                    col = lerp(col, 1.0.xxx, 0.12);
                 }
                 col = lerp(col, 1.0.xxx, Opacity);
 

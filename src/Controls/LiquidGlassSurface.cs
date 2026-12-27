@@ -122,6 +122,8 @@ public sealed class LiquidGlassSurface : Control
     private readonly List<ContentPresenter> _suppressedSelection = new();
     private readonly List<Canvas> _suppressedProgress = new();
     private int _lastPillCount = -1;
+    private GlassRect _lastPillRect;
+    private Rect _lastPillItemRect;
 
 
     /// <summary>窗口物理比例（GetWindowRect ÷ TopLevel.Bounds）。TopLevel.RenderScaling
@@ -970,7 +972,9 @@ public sealed class LiquidGlassSurface : Control
             _lastPillCount = _measuredPills.Count;
             Diagnostics.Log($"[TAB] 当前课程双层玻璃 胶囊={_measuredPills.Count}" +
                             (_measuredPills.Count > 0
-                                ? $" 首块=({_measuredPills[0].X:F0},{_measuredPills[0].Y:F0}) {_measuredPills[0].Width:F0}×{_measuredPills[0].Height:F0} R={_measuredPills[0].Radius:F0}"
+                                ? $" 首块=({_measuredPills[0].X:F0},{_measuredPills[0].Y:F0}) {_measuredPills[0].Width:F0}×{_measuredPills[0].Height:F0} R={_measuredPills[0].Radius:F0}" +
+                                  $" 内嵌={_lastPillRect.X:F1},{_lastPillRect.Y:F1} {_lastPillRect.Width:F1}×{_lastPillRect.Height:F1} R={_lastPillRect.Radius:F1}" +
+                                  $" 选中项={_lastPillItemRect.X:F1},{_lastPillItemRect.Y:F1} {_lastPillItemRect.Width:F1}×{_lastPillItemRect.Height:F1}"
                                 : string.Empty));
         }
 
@@ -1024,12 +1028,23 @@ public sealed class LiquidGlassSurface : Control
                 presenters.Add(presenter);
             }
 
-            // 比选中项上下各外扩一点并做成全圆角（半径 = 半高）：视觉上像浮在底座上的第二层玻璃。
-            const double liftX = 2.0;
-            const double liftY = 4.0;
-            var w = r.Width + liftX * 2.0;
-            var h = r.Height + liftY * 2.0;
-            _measuredPills.Add(new GlassRect(r.X - liftX, r.Y - liftY, w, h, h * 0.5, alpha, 1));
+            // 内嵌 Tab 栏样式：四边统一向内收，整个第二层严格落在选中项（及其所在行玻璃）之内，
+            // 上下不再外扩；圆角取短边半长成胶囊形，像 Tab 栏里被选中的那个标签。
+            const double insetX = 3.0;
+            const double insetY = 3.0;
+            var w = r.Width - insetX * 2.0;
+            var h = r.Height - insetY * 2.0;
+            if (w < 8.0 || h < 8.0)
+            {
+                continue;
+            }
+            var pill = new GlassRect(r.X + insetX, r.Y + insetY, w, h, Math.Min(w, h) * 0.5, alpha, 1);
+            _measuredPills.Add(pill);
+            if (_measuredPills.Count == 1)
+            {
+                _lastPillRect = pill;
+                _lastPillItemRect = r;
+            }
         }
     }
 
