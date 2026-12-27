@@ -714,8 +714,8 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>将 ItemsControl 中每个已实现的容器换算为本控件坐标。</summary>
-    private List<GlassRect> MeasureRects()
+    /// <summary>将 ItemsControl 中每个已实现的容器换算为本控件坐标（指定 onlyContainer 时只算该行，供探针核对单行玻璃带）。</summary>
+    private List<GlassRect> MeasureRects(Control? onlyContainer = null)
     {
         var list = new List<GlassRect>();
         var items = _itemsControl;
@@ -729,6 +729,11 @@ public sealed class LiquidGlassSurface : Control
         var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1";
         foreach (var container in items.GetRealizedContainers())
         {
+            if (onlyContainer != null && !ReferenceEquals(container, onlyContainer))
+            {
+                continue;
+            }
+
             if (!container.IsEffectivelyVisible || container.Bounds.Width < 1 || container.Bounds.Height < 1)
             {
                 continue;
@@ -2345,6 +2350,20 @@ public sealed class LiquidGlassSurface : Control
 
     /// <summary>玻璃窗口在 Win32 中当前是否真实可见（E2E 验证隐藏主界面时不残留）。</summary>
     public bool ProbeBackdropWindowVisible => _backdrop != null && _backdrop.ProbeWindowVisible;
+
+    /// <summary>已提交给帧循环并画入渲染缓冲的玻璃带数（E2E 核对单行隐藏后渲染端同步去掉该行带）。</summary>
+    public int ProbeBackdropBandCount => _backdrop?.ProbeBandCount ?? 0;
+
+    /// <summary>主界面行列表当前已实现的行容器。</summary>
+    public List<Control> ProbeRowContainers =>
+        _itemsControl?.GetRealizedContainers().ToList() ?? new List<Control>();
+
+    /// <summary>按生产 MeasureRects 过滤规则计算指定行会产生的玻璃带数（隐藏行应为 0）。</summary>
+    public int ProbeRowMeasuredBands(Control container) =>
+        MeasureRects(container).Count(r => r.Width >= 2 && r.Height >= 2);
+
+    /// <summary>按生产 ForwardToBackdrop 过滤条件预期的全部可见行玻璃带总数。</summary>
+    public int ProbeExpectedTotalBands => MeasureRects().Count(r => r.Width >= 2 && r.Height >= 2);
 
     /// <summary>设置对象，E2E 设置探针直接改写它来模拟用户操作。</summary>
     public GlassSettings Settings => _settings;

@@ -646,6 +646,12 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>玻璃窗口用于 E2E 判定的实际 Win32 可见状态。</summary>
     public bool ProbeWindowVisible => _hwnd != IntPtr.Zero && IsWindowVisible(_hwnd);
 
+    /// <summary>当前已提交给帧循环的玻璃带数量（E2E 验证隐藏某一行后旧带已移出渲染端）。</summary>
+    public int ProbeBandCount
+    {
+        get { lock (_gate) { return _bands.Length; } }
+    }
+
     /// <summary>
     /// 同步玻璃窗口的可见状态。隐藏时立即 SW_HIDE（不等下一次抓帧或合成节拍），
     /// 彻底避免文字已隐藏而玻璃残留；恢复时先标记重画，由帧循环画完并 Present 新帧后再显示窗口，

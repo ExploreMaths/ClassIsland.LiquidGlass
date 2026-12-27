@@ -1,10 +1,15 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Avalonia.Controls;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
+using ClassIsland.Core.Abstractions.Services;
+using ClassIsland.Core.Models.Components;
 using ClassIsland.LiquidGlass.Controls;
 using ClassIsland.LiquidGlass.Models;
+using ClassIsland.Shared;
 
 namespace ClassIsland.LiquidGlass.Services;
 
@@ -342,6 +347,155 @@ public static class SettingsProbe
                         ? null
                         : $"玻璃未恢复（Win32可见={s.ProbeBackdropWindowVisible} 绘制中={s.ProbeGlassActive}）";
                 }
+            });
+        }
+
+        // 单行隐藏（自动化/规则隐藏某一行）：临时加一行凑成双行，走真实的 MainWindowLine.IsVisible 变更，
+        // 验证隐藏行玻璃带清零、提交给渲染端的总带数同步减少且剩余行玻璃照常显示，恢复后重新出现。
+        var compSvc = IAppHost.TryGetService<IComponentsService>();
+        if (compSvc != null)
+        {
+            var lines = compSvc.CurrentComponents.Lines;
+            var seedChildId = lines.FirstOrDefault(l => l.Children.Count > 0)?.Children[0].Id
+                ?? "df3f8295-21f6-482e-bada-fa0e5f14bb66";
+            var addedLine = new MainWindowLineSettings
+            {
+                IsMainLine = false,
+                Children =
+                {
+                    new ComponentSettings { Id = seedChildId }
+                }
+            };
+            Control? targetContainer = null;
+            Control? targetInnerLine = null;
+            var origInnerVisible = true;
+            int baselineTotalBands = 0;
+
+            Restore.Add(() =>
+            {
+                if (targetInnerLine != null)
+                {
+                    targetInnerLine.IsVisible = origInnerVisible;
+                }
+                if (lines.Contains(addedLine))
+                {
+                    lines.Remove(addedLine);
+                }
+            });
+
+            Steps.Add(new Step
+            {
+                Name = "多行主界面每行各自产生玻璃带（准备单行隐藏测试）",
+                Apply = () =>
+                {
+                    if (!lines.Contains(addedLine))
+                    {
+                        lines.Add(addedLine);
+                    }
+                },
+                Settle = 16,
+                Verify = () =>
+                {
+                    var s = LiquidGlassSurface.Current;
+                    if (s == null) return "玻璃控件已卸载";
+                    targetContainer = s.ProbeRowContainers.FirstOrDefault(c => ReferenceEquals(c.DataContext, addedLine));
+                    if (targetContainer == null) return "新增的测试行未生成行容器";
+                    targetInnerLine = targetContainer.GetVisualDescendants()
+                        .FirstOrDefault(v => v.GetType().Name == "MainWindowLine") as Control;
+                    if (targetInnerLine == null) return "测试行内未找到 MainWindowLine 控件";
+                    origInnerVisible = targetInnerLine.IsVisible;
+
+                    var rowBands = s.ProbeRowMeasuredBands(targetContainer);
+                    baselineTotalBands = s.ProbeExpectedTotalBands;
+                    var otherRowsBands = s.ProbeRowContainers
+                        .Where(c => !ReferenceEquals(c, targetContainer))
+                        .Sum(s.ProbeRowMeasuredBands);
+                    if (rowBands <= 0 || otherRowsBands <= 0)
+                    {
+                        return $"双行玻璃带未就绪（目标行带={rowBands} 其余行带={otherRowsBands}）";
+                    }
+                    return baselineTotalBands >= 2 ? null
+                        : $"双行总玻璃带数异常：{baselineTotalBands}";
+                }
+            });
+
+            Steps.Add(new Step
+            {
+                Name = "隐藏其中一行（MainWindowLine.IsVisible=false）时该行玻璃消失、其余行保留",
+                Apply = () =>
+                {
+                    if (targetInnerLine != null)
+                    {
+                        targetInnerLine.IsVisible = false;
+                    }
+                },
+                Settle = 10,
+                Verify = () =>
+                {
+                    var s = LiquidGlassSurface.Current;
+                    if (s == null || targetContainer == null) return "玻璃控件或目标行已失效";
+                    if (targetInnerLine == null || targetInnerLine.IsVisible) return "目标行 IsVisible 未变为 false";
+                    var rowBands = s.ProbeRowMeasuredBands(targetContainer);
+                    var expectedTotal = s.ProbeExpectedTotalBands;
+                    var committedBands = s.ProbeBackdropBandCount;
+                    if (rowBands != 0)
+                    {
+                        return $"隐藏行仍测出 {rowBands} 条玻璃带";
+                    }
+                    if (expectedTotal <= 0)
+                    {
+                        return "剩余可见行玻璃带异常归零";
+                    }
+                    if (committedBands != expectedTotal)
+                    {
+                        return $"渲染端玻璃带未同步去掉隐藏行（渲染端={committedBands}，预期剩余={expectedTotal}，隐藏前={baselineTotalBands}）";
+                    }
+                    return s.ProbeBackdropWindowVisible && s.ProbeGlassActive
+                        ? null
+                        : $"其余行仍可见时玻璃窗口却不可见（Win32可见={s.ProbeBackdropWindowVisible} 绘制中={s.ProbeGlassActive}）";
+                }
+            });
+
+            Steps.Add(new Step
+            {
+                Name = "恢复该行（MainWindowLine.IsVisible=true）后该行玻璃恢复",
+                Apply = () =>
+                {
+                    if (targetInnerLine != null)
+                    {
+                        targetInnerLine.IsVisible = origInnerVisible;
+                    }
+                },
+                Settle = 12,
+                Verify = () =>
+                {
+                    var s = LiquidGlassSurface.Current;
+                    if (s == null || targetContainer == null) return "玻璃控件或目标行已失效";
+                    var rowBands = s.ProbeRowMeasuredBands(targetContainer);
+                    var expectedTotal = s.ProbeExpectedTotalBands;
+                    var committedBands = s.ProbeBackdropBandCount;
+                    if (rowBands <= 0)
+                    {
+                        return "恢复后目标行仍无玻璃带";
+                    }
+                    if (committedBands != expectedTotal)
+                    {
+                        return $"恢复后渲染端玻璃带数不符（渲染端={committedBands}，预期={expectedTotal}）";
+                    }
+                    return s.ProbeBackdropWindowVisible && s.ProbeGlassActive
+                        ? null
+                        : "恢复后玻璃窗口未正常显示";
+                }
+            });
+        }
+        else
+        {
+            Steps.Add(new Step
+            {
+                Name = "单行隐藏测试前置条件（IComponentsService 可用）",
+                Apply = () => { },
+                Settle = 1,
+                Verify = () => "未能从 IAppHost 获取 IComponentsService"
             });
         }
     }

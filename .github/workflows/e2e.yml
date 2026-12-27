@@ -969,15 +969,32 @@ jobs:
         run: |
           # 设置项必须实时反馈到主界面：逐项改设置，每项在下一拍校验提交给帧循环的参数版本
           # 是否递增（巡检频率看定时器间隔，启用开关看玻璃是否停止/恢复绘制）。探针自行还原。
+          # 注意：独立步骤不共享上一步的局部变量，必须在本步内自行定位诊断日志文件。
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $log) { throw '没有诊断日志，无法读取设置探针输出' }
+
           $probeFlag = Join-Path (Resolve-Path "out").Path 'settings-probe.flag'
           New-Item -ItemType File -Force $probeFlag | Out-Null
-          Start-Sleep -Seconds 34
+
+          # 轮询等待探针输出总结行（最多 150s），不再写死固定 sleep 秒数。
+          $deadline = (Get-Date).AddSeconds(150)
+          $summary = $null
+          while ((Get-Date) -lt $deadline) {
+            $probeLines = @(Select-String -Path $log.FullName -Pattern '\[SettingsProbe\]')
+            $summary = $probeLines | Where-Object { $_.Line -match '共 (\d+) 项，通过 (\d+)' } | Select-Object -Last 1
+            if ($summary) { break }
+            Start-Sleep -Seconds 2
+          }
           $probeLines = @(Select-String -Path $log.FullName -Pattern '\[SettingsProbe\]')
           $probeLines | ForEach-Object { Write-Host $_.Line }
-          $summary = $probeLines | Where-Object { $_.Line -match '共 (\d+) 项，通过 (\d+)' } | Select-Object -Last 1
-          if (-not $summary) { throw '设置探针没有输出结论' }
+          if (-not $summary) { throw '设置探针没有输出结论（150s 超时）' }
           if ($summary.Line -notmatch '失败 0') { throw ("设置项实时性校验失败：{0}" -f $summary.Line) }
-          Write-Host 'PASS: 所有设置项在下一拍即反馈到主界面'
+          if ($summary.Line -notmatch '共 (\d+) 项') { throw ("探针总结格式异常：{0}" -f $summary.Line) }
+          if ([int]$Matches[1] -lt 24) { throw ("探针执行项数不足 24（可能单行隐藏断言未执行）：{0}" -f $summary.Line) }
+          Start-Sleep -Seconds 1
+          Write-Host 'PASS: 所有设置项与整窗/单行隐藏恢复断言均已执行并通过'
 
           # 设置页整页截图（离屏渲染，2 倍缩放），产物随 artifact 一起上传
           $shotFlag = Join-Path (Resolve-Path "out").Path 'settings-shot.flag'
