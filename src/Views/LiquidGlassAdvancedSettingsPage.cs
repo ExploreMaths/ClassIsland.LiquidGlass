@@ -72,8 +72,8 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
         // 首列是路径名称，其余列是各对比项。单元格 "✓"/"✗" 渲染为彩色图标，其余按简短文本居中显示。
         var columns = new[]
         {
-            "GPU 合成",
             "CPU 合成",
+            "GPU 合成",
             "截屏 /\n录屏可见",
             "独立分层窗口",
             "刷新节拍\n对齐",
@@ -83,8 +83,8 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
         };
         var rows = new (string Name, string[] Cells)[]
         {
-            ("DComp", new[] { "✓", "✗", "✗", "✓", "✓", "✓", "17–33 ms", "—" }),
-            ("Magnification API", new[] { "✗", "✓", "✓", "✗", "✗", "✗", "≈27–50 ms", "10–16 ms" }),
+            ("DComp", new[] { "✗", "✓", "✗", "✓", "✓", "✓", "17–33 ms", "—" }),
+            ("Magnification API", new[] { "✓", "✗", "✓", "✗", "✗", "✗", "≈27–50 ms", "10–16 ms" }),
         };
 
         var okBrush = new SolidColorBrush(Color.Parse("#0F7B0F"));
