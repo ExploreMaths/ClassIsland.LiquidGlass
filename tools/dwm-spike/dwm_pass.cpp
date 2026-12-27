@@ -861,6 +861,71 @@ static HRESULT STDMETHODCALLTYPE DwmCreateTex2DThunk(ID3D11Device* self, const D
     }
     return hr;
 }
+// PSSetShaderResources（slot 8）普通 C 钩子：记录合成尾段被当 SRV 采样的精确 1440 纹理。
+typedef void (STDMETHODCALLTYPE *PssetSrvFn)(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV);
+static PssetSrvFn g_pssetSrvOrig = nullptr;
+static ID3D11Texture2D* g_srvPool[64] = {};
+static DWORD g_srvPoolMs[64] = {};
+static volatile LONG g_srvPoolN = 0;
+
+static void STDMETHODCALLTYPE DwmPSSetSRVThunk(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV)
+{
+    if (g_pssetSrvOrig) g_pssetSrvOrig(self, StartSlot, NumViews, ppSRV);
+    __try
+    {
+        if (!self || self != (void*)g_ctx || !g_ctx || !NumViews || !ppSRV) return;
+        if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+        if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+        static DWORD s_lastSrvScan = 0;
+        const DWORD srvNow = GetTickCount();
+        if ((DWORD)(srvNow - s_lastSrvScan) < 20) return;
+        s_lastSrvScan = srvNow;
+        const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
+        if (!sw || !sh) return;
+        const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+        __try
+        {
+            const UINT lim = NumViews > 8 ? 8 : NumViews;
+            for (UINT i = 0; i < lim; i++)
+            {
+                ID3D11ShaderResourceView* srv = ppSRV[i];
+                if (!srv || (uintptr_t)srv < 0x10000) continue;
+                ID3D11Resource* res = nullptr;
+                srv->GetResource(&res);
+                if (!res) continue;
+                ID3D11Texture2D* t = nullptr;
+                if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+                {
+                    D3D11_TEXTURE2D_DESC d = {};
+                    t->GetDesc(&d);
+                    if (d.Width == sw && d.Height == sh && d.Usage == D3D11_USAGE_DEFAULT && t != g_cleanMasterTex)
+                    {
+                        bool found = false;
+                        const LONG n = InterlockedCompareExchange(&g_srvPoolN, 0, 0);
+                        for (LONG k = 0; k < n && k < 64; k++) if (g_srvPool[k] == t) { found = true; g_srvPoolMs[k] = GetTickCount(); break; }
+                        if (!found)
+                        {
+                            const LONG pos = InterlockedIncrement(&g_srvPoolN) - 1;
+                            if (pos < 64)
+                            {
+                                t->AddRef();
+                                g_srvPool[pos] = t;
+                                g_srvPoolMs[pos] = GetTickCount();
+                                logf("1440着色器源纹理入池 #%ld：%p bind=0x%x misc=0x%x", (long)(pos + 1), (void*)t, (unsigned)d.BindFlags, (unsigned)d.MiscFlags);
+                            }
+                        }
+                    }
+                    t->Release();
+                }
+                res->Release();
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        InterlockedExchange(&g_inPayload, prevIn);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 // 打开共享资源钩子（普通 C++ 原型 MinHook，直接调 trampoline）：捕获 DWM 为显示链打开的 NT 句柄共享表面。
 typedef HRESULT (STDMETHODCALLTYPE *OpenSharedFn)(void* self, HANDLE hRes, REFIID riid, void** ppRes);
 static OpenSharedFn g_openSharedOrig = nullptr;
@@ -948,71 +1013,6 @@ static void hook_open_shared_on_dev()
         }
         d1->Release();
     }
-}
-
-// PSSetShaderResources（slot 8）普通 C 钩子：记录合成尾段被当 SRV 采样的精确 1440 纹理。
-typedef void (STDMETHODCALLTYPE *PssetSrvFn)(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV);
-static PssetSrvFn g_pssetSrvOrig = nullptr;
-static ID3D11Texture2D* g_srvPool[64] = {};
-static DWORD g_srvPoolMs[64] = {};
-static volatile LONG g_srvPoolN = 0;
-
-static void STDMETHODCALLTYPE DwmPSSetSRVThunk(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV)
-{
-    if (g_pssetSrvOrig) g_pssetSrvOrig(self, StartSlot, NumViews, ppSRV);
-    __try
-    {
-        if (!self || self != (void*)g_ctx || !g_ctx || !NumViews || !ppSRV) return;
-        if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-        if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
-        static DWORD s_lastSrvScan = 0;
-        const DWORD srvNow = GetTickCount();
-        if ((DWORD)(srvNow - s_lastSrvScan) < 20) return;
-        s_lastSrvScan = srvNow;
-        const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
-        if (!sw || !sh) return;
-        const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
-        __try
-        {
-            const UINT lim = NumViews > 8 ? 8 : NumViews;
-            for (UINT i = 0; i < lim; i++)
-            {
-                ID3D11ShaderResourceView* srv = ppSRV[i];
-                if (!srv || (uintptr_t)srv < 0x10000) continue;
-                ID3D11Resource* res = nullptr;
-                srv->GetResource(&res);
-                if (!res) continue;
-                ID3D11Texture2D* t = nullptr;
-                if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
-                {
-                    D3D11_TEXTURE2D_DESC d = {};
-                    t->GetDesc(&d);
-                    if (d.Width == sw && d.Height == sh && d.Usage == D3D11_USAGE_DEFAULT && t != g_cleanMasterTex)
-                    {
-                        bool found = false;
-                        const LONG n = InterlockedCompareExchange(&g_srvPoolN, 0, 0);
-                        for (LONG k = 0; k < n && k < 64; k++) if (g_srvPool[k] == t) { found = true; g_srvPoolMs[k] = GetTickCount(); break; }
-                        if (!found)
-                        {
-                            const LONG pos = InterlockedIncrement(&g_srvPoolN) - 1;
-                            if (pos < 64)
-                            {
-                                t->AddRef();
-                                g_srvPool[pos] = t;
-                                g_srvPoolMs[pos] = GetTickCount();
-                                logf("1440着色器源纹理入池 #%ld：%p bind=0x%x misc=0x%x", (long)(pos + 1), (void*)t, (unsigned)d.BindFlags, (unsigned)d.MiscFlags);
-                            }
-                        }
-                    }
-                    t->Release();
-                }
-                res->Release();
-            }
-        }
-        __except (EXCEPTION_EXECUTE_HANDLER) {}
-        InterlockedExchange(&g_inPayload, prevIn);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 static void hook_create_texture2d()
