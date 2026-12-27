@@ -62,7 +62,7 @@ if (mode == "cold")
     Require(HlslCompiler.CompileCount == 8, $"modified source must bypass cache (expected compiles=8, got {HlslCompiler.CompileCount})");
     Require(variant.Length > 32 && variant.Length % 4 == 0, "modified source must produce valid DXBC container");
     var variant2 = HlslCompiler.Compile(BackdropShaders.Common + "\n// cache-key-source-sensitivity\n", BackdropShaders.VertexEntry, BackdropShaders.VertexProfile);
-    Require(variant.SequenceEqual(variant2) && HlslCompiler.CompileCount == 8,
+    Require(variant.SequenceEqual(variant2.ToArray()) && HlslCompiler.CompileCount == 8,
         "re-compiling the modified source must hit the new cache entry (compiles must stay 8)");
 
     File.WriteAllLines(manifestPath, hashes);
