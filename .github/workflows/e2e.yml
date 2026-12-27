@@ -146,12 +146,40 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $tmp = $env:TEMP
-          $url = 'https://raw.githubusercontent.com/ExploreMaths/ClassIsland/main/STZHONGS.TTF'
           $src = Join-Path $tmp 'STZHONGS.TTF'
-          Invoke-WebRequest -Uri $url -OutFile $src -UseBasicParsing
-          $len = (Get-Item $src).Length
-          Write-Host "downloaded STZHONGS.TTF -> $len bytes"
-          if ($len -lt 1000000) { throw "STZHONGS.TTF 下载不完整：$len bytes" }
+          # raw.githubusercontent.com 走公共 Fastly CDN，12MB 大文件偶发 503 Backend.max_conn reached。
+          # 优先走 GitHub Contents API（自带 github.token 鉴权，不经 Fastly），再回退网页 raw 与旧地址，全部带重试与大小校验。
+          $candidates = @(
+            @{ Url = 'https://api.github.com/repos/ExploreMaths/ClassIsland/contents/STZHONGS.TTF?ref=main'; UseApi = $true },
+            @{ Url = 'https://github.com/ExploreMaths/ClassIsland/raw/refs/heads/main/STZHONGS.TTF'; UseApi = $false },
+            @{ Url = 'https://raw.githubusercontent.com/ExploreMaths/ClassIsland/main/STZHONGS.TTF'; UseApi = $false }
+          )
+          $ok = $false
+          foreach ($cand in $candidates) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                Remove-Item $src -Force -ErrorAction SilentlyContinue
+                if ($cand.UseApi) {
+                  $headers = @{ Authorization = "Bearer ${{ secrets.GITHUB_TOKEN }}"; Accept = 'application/vnd.github.raw'; 'X-GitHub-Api-Version' = '2022-11-28' }
+                  Invoke-WebRequest -Uri $cand.Url -Headers $headers -OutFile $src -UseBasicParsing -TimeoutSec 120
+                } else {
+                  Invoke-WebRequest -Uri $cand.Url -OutFile $src -UseBasicParsing -TimeoutSec 120
+                }
+                $len = if (Test-Path $src) { (Get-Item $src).Length } else { 0 }
+                if ($len -ge 10000000) {
+                  Write-Host "downloaded STZHONGS.TTF from $($cand.Url) (try $attempt) -> $len bytes"
+                  $ok = $true
+                  break
+                }
+                Write-Warning "STZHONGS.TTF 大小异常（$len bytes），重试"
+              } catch {
+                Write-Warning "下载失败（$($cand.Url) 第 $attempt 次）：$($_.Exception.Message)"
+              }
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+            if ($ok) { break }
+          }
+          if (-not $ok) { throw "STZHONGS.TTF 所有下载源均失败" }
           $dst = "$env:WINDIR\Fonts\STZHONGS.TTF"
           Copy-Item $src $dst -Force
           # DirectWrite（Avalonia/Skia）只认字体注册表；光 AddFontResource 是 GDI 那一套。
