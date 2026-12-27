@@ -5603,10 +5603,12 @@ static bool module_has_token(const char* mod, const char* tok)
 static bool glass_stamp_out_to(ID3D11Texture2D* dst)
 {
     if (!dst || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return false;
-    if (dst == g_rtTex || dst == g_cleanMasterTex || glass_is_own_texture(dst)) return false;
+    const bool masterFresh = (g_cleanMasterTex && (DWORD)(GetTickCount() - (DWORD)g_cleanMasterTick) < 1500);
+    if (dst == g_cleanMasterTex || glass_is_own_texture(dst)) return false;
+    if (dst == g_rtTex && !masterFresh) return false;
     D3D11_TEXTURE2D_DESC dd = {};
     dst->GetDesc(&dd);
-    if (dd.Width != g_pipe.W || dd.Height != g_pipe.H || dd.SampleDesc.Count != 1 ||
+    if (dd.Width != g_pipe.W || dd.Height < g_pipe.H / 2 || dd.SampleDesc.Count != 1 ||
         dd.Format != DXGI_FORMAT_B8G8R8A8_UNORM || dd.Usage != D3D11_USAGE_DEFAULT) return false;
     if (dd.MiscFlags & 0x200) return false;   // SHARED_KEYEDMUTEX 不抢锁，避免互锁/超时
     for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
@@ -6084,49 +6086,55 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
 
     InterlockedExchange(&g_inPayload, 1);
     int nStamp = 0;
+    static void* loggedTexs[64] = {};
+    static int loggedTexN = 0;
+    auto logTarget = [&](ID3D11Texture2D* t)
+    {
+        for (int k = 0; k < loggedTexN; k++) if (loggedTexs[k] == (void*)t) return;
+        if (loggedTexN >= 64) return;
+        D3D11_TEXTURE2D_DESC d = {};
+        t->GetDesc(&d);
+        loggedTexs[loggedTexN++] = (void*)t;
+        logf("前置贴入目标清单 #%d：tex=%p %ux%u usage=%u bind=0x%x misc=0x%x 同当前g_rtTex=%d（tag=%s）",
+             loggedTexN, (void*)t, d.Width, d.Height, (unsigned)d.Usage, (unsigned)d.BindFlags, (unsigned)d.MiscFlags,
+             t == g_rtTex ? 1 : 0, tag);
+    };
     __try
     {
-        for (int i = 0; i < 64; i++)
-        {
-            ID3D11Texture2D* t = g_vPool[i].tex;
-            if (!t || g_vPool[i].w != g_pipe.W || g_vPool[i].h != g_pipe.H) continue;
-            if (t == g_cleanMasterTex || t == g_rtTex || glass_is_own_texture(t)) continue;
-            __try { if (glass_stamp_out_to(t)) nStamp++; }
-            __except (EXCEPTION_EXECUTE_HANDLER) {}
-        }
         for (LONG i = 0; i < g_exactBbN && i < 16; i++)
         {
             ID3D11Texture2D* t = nullptr;
             if (g_exactBbPool[i] && SUCCEEDED(((IUnknown*)g_exactBbPool[i])->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
             {
-                if (t != g_rtTex && t != g_cleanMasterTex)
+                if (t != g_cleanMasterTex)
                 {
-                    __try { if (glass_stamp_out_to(t)) nStamp++; }
+                    __try { if (glass_stamp_out_to(t)) { nStamp++; logTarget(t); } }
                     __except (EXCEPTION_EXECUTE_HANDLER) {}
                 }
                 t->Release();
             }
         }
-        if (g_lastScreenBbTex && g_lastScreenBbTex != g_rtTex && g_lastScreenBbTex != g_cleanMasterTex)
+        for (LONG i = 0; i < g_vPoolN && i < 64; i++)
         {
-            __try { if (glass_stamp_out_to(g_lastScreenBbTex)) nStamp++; }
+            ID3D11Texture2D* t = nullptr;
+            if (g_vPool[i].tex && SUCCEEDED(g_vPool[i].tex->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+            {
+                if (t != g_cleanMasterTex)
+                {
+                    __try { if (glass_stamp_out_to(t)) { nStamp++; logTarget(t); } }
+                    __except (EXCEPTION_EXECUTE_HANDLER) {}
+                }
+                t->Release();
+            }
+        }
+        if (g_lastScreenBbTex && g_lastScreenBbTex != g_cleanMasterTex)
+        {
+            __try { if (glass_stamp_out_to(g_lastScreenBbTex)) { nStamp++; logTarget(g_lastScreenBbTex); } }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
-        for (int si = 0; si < 16; si++)
+        if (g_rtTex && g_rtTex != g_cleanMasterTex)
         {
-            if (!g_scPool[si].sc) continue;
-            __try
-            {
-                for (UINT bi = 0; bi < 2; bi++)
-                {
-                    ID3D11Texture2D* bbt = nullptr;
-                    if (SUCCEEDED(g_scPool[si].sc->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bbt)) && bbt)
-                    {
-                        if (glass_stamp_out_to(bbt)) nStamp++;
-                        bbt->Release();
-                    }
-                }
-            }
+            __try { if (glass_stamp_out_to(g_rtTex)) { nStamp++; logTarget(g_rtTex); } }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
         }
     }
@@ -6140,9 +6148,9 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
     if ((DWORD)(nowMs - lastLog) > 2000)
     {
         lastLog = nowMs;
-        logf("严格验证池前置贴玻璃：轮次=%ld 累计贴入=%ld 本轮目标=%d（%s）QI次数=%ld 命中纹理=%ld 命中交换链=%ld",
-             (long)r, (long)InterlockedCompareExchange(&sumTargets, 0, 0), nStamp, tag,
-             (long)InterlockedCompareExchange(&g_qiTryCount,0,0), (long)InterlockedCompareExchange(&g_qiHitTex,0,0), (long)InterlockedCompareExchange(&g_qiHitSC,0,0));
+        logf("前置贴玻璃汇总：轮次=%ld 累计贴入=%ld 本轮目标=%d（%s）主画布=%p 主画布年龄=%ums exactBbN=%ld",
+             (long)r, (long)InterlockedCompareExchange(&sumTargets, 0, 0), nStamp, tag, (void*)g_cleanMasterTex,
+             g_cleanMasterTick ? (unsigned)(nowMs - (DWORD)g_cleanMasterTick) : 999999u, (long)g_exactBbN);
     }
 }
 
@@ -6206,9 +6214,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
     if (id == 6 || id == 15 || id == 47) glass_present_probe(id, self);
-    if (id == 15 || id == 47 || id == 51) safe_dump_present_obj_fields(id, self, arg2, arg3);
     if (id == 15 || id == 47 || id == 6) stamp_strict_vpool(id == 15 ? "Present15" : (id == 47 ? "Exec47" : "Overlay6"), id);
-    if (id == 6) safe_dump_present_obj_fields(6, self, arg2, arg3);
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
