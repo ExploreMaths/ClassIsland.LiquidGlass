@@ -6322,7 +6322,7 @@ static bool init_real_sc_calib()
             HMODULE u32 = GetModuleHandleA("user32.dll");
             if (u32)
             {
-                typedef WNDPROC (WINAPI *PFN_DWP)(HWND, UINT, WPARAM, LPARAM);
+                typedef LRESULT (WINAPI *PFN_DWP)(HWND, UINT, WPARAM, LPARAM);
                 PFN_DWP fnDwp = (PFN_DWP)GetProcAddress(u32, "DefWindowProcA");
                 auto fnReg = (ATOM (WINAPI*)(const WNDCLASSA*))GetProcAddress(u32, "RegisterClassA");
                 auto fnCls = (BOOL (WINAPI*)(HINSTANCE, LPCSTR, LPWNDCLASSA))GetProcAddress(u32, "GetClassInfoA");
