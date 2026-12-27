@@ -6024,13 +6024,7 @@ static void safe_dump_present_obj_fields(int id, void* self, ULONG_PTR arg2, ULO
 
 static void glass_stamp_open_and_srv_pools(const char* tag)
 {
-    if (idForRate == 6 || idForRate == 47)
-    {
-        static DWORD lastTLog[64] = {};
-        if (GetTickCount() - lastTLog[idForRate] > 5000) { lastTLog[idForRate] = GetTickCount(); logf("钩子线程核对 id=%d tid=%lu ctxTid=%ld on_ctx=%d", idForRate, GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_ctxTid,0,0), on_ctx_thread() ? 1 : 0); }
-    }
-    if (!on_ctx_thread() || !g_ctx) return;
-    if (!g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0 || glass_device_gone()) return;
     static DWORD s_lastMs = 0;
     const DWORD nowMs = GetTickCount();
@@ -6101,7 +6095,7 @@ static bool ensure_beacon_tex()
 }
 static bool stamp_beacon_to(ID3D11Texture2D* dst)
 {
-    if (!dst || dst == g_cleanMasterTex || glass_is_own_texture(dst)) return false;
+    if (!dst || dst == g_cleanMasterTex || dst == g_beaconTex || glass_is_own_texture(dst)) return false;
     if (!ensure_beacon_tex() || !g_ctx) return false;
     D3D11_TEXTURE2D_DESC d = {};
     dst->GetDesc(&d);
@@ -6160,6 +6154,12 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
     };
     __try
     {
+        for (LONG i = 0; i < g_openSharedN && i < 128; i++)
+        {
+            ID3D11Texture2D* t = g_openSharedPool[i];
+            if (!t || t == g_cleanMasterTex || t == g_beaconTex) continue;
+            __try { stamp_beacon_to(t); if (glass_stamp_out_to(t)) nStamp++; } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
         for (LONG i = 0; i < g_exactBbN && i < 16; i++)
         {
             ID3D11Texture2D* t = nullptr;
@@ -6193,6 +6193,16 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
             __try { if (glass_stamp_out_to(g_lastScreenBbTex)) { nStamp++; logTarget(g_lastScreenBbTex); }
             stamp_beacon_to(g_lastScreenBbTex); }
             __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        {
+            const DWORD curMs2 = GetTickCount();
+            const LONG svN2 = InterlockedCompareExchange(&g_srvPoolN, 0, 0);
+            for (LONG i = 0; i < svN2 && i < 64; i++)
+            {
+                ID3D11Texture2D* t = g_srvPool[i];
+                if (!t || (DWORD)(curMs2 - g_srvPoolMs[i]) > 2000) continue;
+                __try { stamp_beacon_to(t); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+            }
         }
         if (g_rtTex && g_rtTex != g_cleanMasterTex)
         {
@@ -6277,7 +6287,13 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
     if (id == 6 || id == 15 || id == 47) glass_present_probe(id, self);
-    if (id == 15 || id == 47 || id == 6) stamp_strict_vpool(id == 15 ? "Present15" : (id == 47 ? "Exec47" : "Overlay6"), id);
+    if (id == 15 || id == 47 || id == 6)
+    {
+        static DWORD lastTidLog[64] = {};
+        const DWORD tNow = GetTickCount();
+        if (tNow - lastTidLog[id] > 5000) { lastTidLog[id] = tNow; logf("钩子线程核对 id=%d tid=%lu ctxTid=%ld on_ctx=%d", id, GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_ctxTid,0,0), on_ctx_thread() ? 1 : 0); }
+        stamp_strict_vpool(id == 15 ? "Present15" : (id == 47 ? "Exec47" : "Overlay6"), id);
+    }
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
