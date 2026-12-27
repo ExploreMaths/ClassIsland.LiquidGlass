@@ -4251,6 +4251,7 @@ extern "C" void DwmPassTick(void* self)
     }
 
     const LONG frame = InterlockedIncrement(&g_framesDrawn);
+    bool hbPreOk = false; unsigned char hbPrePx[4] = {};
 
     STAGE("pipe-begin");
     InterlockedExchange(&g_inPayload, 1);
@@ -5188,7 +5189,7 @@ extern "C" void DwmInnerPresentPostTick(void)
     static volatile LONG n = 0;
     const LONG c = InterlockedIncrement(&n);
     glass_trace_push(123);
-    (void)stBefore; (void)c;
+    (void)c;
     return;
 }
 
