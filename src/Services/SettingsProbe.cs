@@ -395,7 +395,7 @@ public static class SettingsProbe
             Name = "天气图标反色/跟随管线自检（Issue #11）",
             Apply = () =>
             {
-                weatherSelfResult = LiquidGlassSurface.ProbeWeatherIconPipelineSelfTest() ?? "自检返回空";
+                weatherSelfResult = LiquidGlassSurface.ProbeWeatherIconPipelineSelfTest();
             },
             Settle = 2,
             Verify = () => weatherSelfResult
