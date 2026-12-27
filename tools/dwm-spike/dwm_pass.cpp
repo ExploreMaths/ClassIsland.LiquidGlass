@@ -5574,55 +5574,85 @@ static void dump_this_fields(void* self, size_t maxOff)
     }
 }
 
-// 真实 Present 前置唯一作画入口：把玻璃画到即将上屏的屏幕尺寸后备缓冲（最后绑定的精确屏幕宽×高纹理），
-// 模糊背景取干净主画布（DWM 的合成源纹理），主画布与屏幕上屏缓冲之外的中间目标一律不写。
-static void glass_pre_present_draw()
+// 后置拷贝作画（仅真机主画布拷贝链触发）：DWM 刚把干净主画布 src 拷进屏幕尺寸目标 dst 时，
+// 立刻把玻璃画进这张 dst，模糊源取干净主画布 st（绝不被载荷写入）。
+// 每次 dst 收到新拷贝就紧跟画一次：dst 随后被 Present 上屏时必带玻璃，且从不回贴旧 clean/out。
+static volatile LONG g_masterCopyDrawCount = 0;
+
+extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX, ULONG_PTR dstY)
 {
-    if (!on_ctx_thread()) return;
-    if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
-    if (!g_ctx || !g_dev) return;
-    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (glass_device_gone()) return;
-
-    const DWORD now = GetTickCount();
-    if (g_cleanMasterTex == nullptr || (DWORD)(now - (DWORD)g_cleanMasterTick) > 1000) return;
-    if (g_lastScreenBbTex == nullptr || (DWORD)(now - (DWORD)g_lastScreenBbTick) > 1000) return;
-    if (g_prePresentDrawTick != 0 && (DWORD)(now - (DWORD)g_prePresentDrawTick) < 3) return;
-    if (glass_is_own_texture(g_lastScreenBbTex)) return;
-
-    ID3D11Texture2D* bb = g_lastScreenBbTex;
-    ID3D11Texture2D* master = g_cleanMasterTex;
-    D3D11_TEXTURE2D_DESC bd = {};
-    bb->GetDesc(&bd);
-    const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
-    if (bd.Width != sw || bd.Height != sh || bd.SampleDesc.Count != 1) return;
-    if (bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM && bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return;
-
-    InterlockedExchange(&g_inPayload, 1);
     __try
     {
-        if (g_rtTex != bb)
+        static volatile LONG entryLogs = 0;
+        const LONG en = InterlockedIncrement(&entryLogs);
+        if (en <= 8)
+            logf("拷贝后钩子样本 #%ld self=%p dst=%p src=%p dstX=%lu dstY=%lu master=%p ctx=%p",
+                 (long)en, selfCtx, dst, src, (unsigned long)dstX, (unsigned long)dstY, (void*)g_cleanMasterTex, (void*)g_ctx);
+
+        if (!selfCtx || selfCtx != (void*)g_ctx || !g_ctx || !g_dev) return;
+        if (!on_ctx_thread()) return;
+        if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
+        if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+        if (glass_device_gone()) return;
+        if (!dst || !src || dst == src || !g_cleanMasterTex) return;
+        if (dstX != 0 || dstY != 0) return;
+
+        ID3D11Texture2D* dt = nullptr;
+        ID3D11Texture2D* st = nullptr;
+        if (FAILED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) || !dt) return;
+        if (FAILED(((IUnknown*)src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&st)) || !st)
         {
-            bb->AddRef();
+            dt->Release();
+            return;
+        }
+        if (st != g_cleanMasterTex || glass_is_own_texture(dt))
+        {
+            st->Release();
+            dt->Release();
+            return;
+        }
+        D3D11_TEXTURE2D_DESC bd = {};
+        dt->GetDesc(&bd);
+        const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
+        if (bd.Width != sw || bd.Height != sh || bd.SampleDesc.Count != 1 ||
+            (bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM && bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM))
+        {
+            st->Release();
+            dt->Release();
+            return;
+        }
+
+        InterlockedExchange(&g_inPayload, 1);
+        __try
+        {
+            dt->AddRef();
             ID3D11Texture2D* old = g_rtTex;
-            g_rtTex = bb;
+            g_rtTex = dt;
             if (old) old->Release();
+            dt->GetDesc(&g_rtDesc);
+            const bool drawn = glass_pipe_frame(st);
+            if (drawn)
+            {
+                InterlockedExchange(&g_prePresentDrawTick, (LONG)GetTickCount());
+                const LONG c = InterlockedIncrement(&g_prePresentDrawCount);
+                InterlockedIncrement(&g_masterCopyDrawCount);
+                if (c <= 10 || c % 600 == 0)
+                    logf("主画布拷贝后玻璃：已绘制累计=%ld dst=%p src=%p %ux%u misc=0x%x",
+                         (long)c, (void*)dt, (void*)st, bd.Width, bd.Height, (unsigned)bd.MiscFlags);
+            }
         }
-        bb->GetDesc(&g_rtDesc);
-        const bool drawn = glass_pipe_frame(master);
-        if (drawn)
+        __except (EXCEPTION_EXECUTE_HANDLER)
         {
-            InterlockedExchange(&g_prePresentDrawTick, (LONG)GetTickCount());
-            const LONG c = InterlockedIncrement(&g_prePresentDrawCount);
-            if (c <= 5 || c % 600 == 0)
-                logf("呈现前玻璃：已绘制累计=%ld dst=%p %ux%u 模糊源=主画布", (long)c, bb, bd.Width, bd.Height);
+            logf("主画布拷贝后玻璃绘制异常，已保护性跳过");
         }
+        InterlockedExchange(&g_inPayload, 0);
+        st->Release();
+        dt->Release();
     }
     __except (EXCEPTION_EXECUTE_HANDLER)
     {
-        logf("呈现前玻璃绘制异常，已保护性跳过");
+        InterlockedExchange(&g_inPayload, 0);
     }
-    InterlockedExchange(&g_inPayload, 0);
 }
 
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
@@ -5684,8 +5714,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
-    // 在真实 Present 链入口（COverlayContext::Present / CDDisplaySwapChain::ExecutePresent）画一次本帧玻璃。
-    if (id == 6 || id == 47) glass_pre_present_draw();
+    // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
     if (0 && id == 6 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0) &&

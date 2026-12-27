@@ -77,6 +77,7 @@ EXTERN g_discTramp66:QWORD
 EXTERN g_discTramp67:QWORD
 EXTERN g_discTramp68:QWORD
 EXTERN DwmCtxTick:PROC
+EXTERN DwmCtxPost46:PROC
 EXTERN g_trampoline:QWORD
 EXTERN g_ctxOrig12:QWORD
 EXTERN g_ctxOrig13:QWORD
@@ -238,7 +239,44 @@ ENDM
 
 DwmCtxThunk46 PROC
     DwmCtxSaveAndCall5 46
-    jmp     qword ptr [g_ctxOrig46]
+    ; 后置钩子：先以原参数调用原始 CopySubresourceRegion，再调 DwmCtxPost46 处理刚拷入的目标。
+    ; 4 个 push (0x20) + sub 0x68 共使 rsp 相对入口移动 0x88（16 对齐）。
+    push    r12
+    push    r13
+    push    r14
+    push    r15
+    sub     rsp, 68h
+    mov     r12, rcx                    ; self (上下文)
+    mov     r13, rdx                    ; dst (ID3D11Resource*)
+    mov     r14, qword ptr [rsp+0C0h]   ; 原栈参数7 pSrcResource
+    mov     r15, r9                     ; dstX (原 r9)
+    mov     rax, qword ptr [rsp+0B0h]   ; 原栈参数5 DstY
+    mov     qword ptr [rsp+20h], rax
+    mov     rax, qword ptr [rsp+0B8h]   ; 原栈参数6 DstZ
+    mov     qword ptr [rsp+28h], rax
+    mov     rax, qword ptr [rsp+0C0h]   ; arg7 pSrcResource
+    mov     qword ptr [rsp+30h], rax
+    mov     rax, qword ptr [rsp+0C8h]   ; arg8 SrcSubresource
+    mov     qword ptr [rsp+38h], rax
+    mov     rax, qword ptr [rsp+0D0h]   ; arg9 pSrcBox
+    mov     qword ptr [rsp+40h], rax
+    call    qword ptr [g_ctxOrig46]
+    ; 调 DwmCtxPost46(rcx=selfCtx, rdx=dst, r8=src, r9=dstX, [rsp+20h]=dstY)
+    sub     rsp, 30h
+    mov     rax, qword ptr [rsp+0E0h]   ; 原 DstY (S+0B0 = rsp+30+B0)
+    mov     qword ptr [rsp+20h], rax
+    mov     rcx, r12
+    mov     rdx, r13
+    mov     r8, r14
+    mov     r9, r15
+    call    DwmCtxPost46
+    add     rsp, 30h
+    add     rsp, 68h
+    pop     r15
+    pop     r14
+    pop     r13
+    pop     r12
+    ret
 DwmCtxThunk46 ENDP
 
 DwmCtxThunk47 PROC
