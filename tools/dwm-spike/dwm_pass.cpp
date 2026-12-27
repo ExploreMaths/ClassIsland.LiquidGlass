@@ -5421,11 +5421,85 @@ static volatile LONG g_masterCopyDrawCount = 0;
 
 static bool glass_stamp_out_to(ID3D11Texture2D* dst);
 static void glass_stamp_after_copy(ID3D11Texture2D* dst, ID3D11Resource* srcRes, int whichCopy, ULONG_PTR extraX);
+static bool glass_stamp_rate_ok(ID3D11Texture2D* dt);
+static bool glass_stamp_out_to(ID3D11Texture2D* dst);
+static bool glass_is_own_texture(ID3D11Texture2D* t);
+static ID3D11Texture2D* g_beaconMagTex = nullptr;
+static bool stamp_postcopy_mag(ID3D11Texture2D* dst, ULONG_PTR dstX, ULONG_PTR dstY, bool srcIsMaster, UINT srcH)
+{
+    if (!dst || !g_ctx || !on_ctx_thread()) return false;
+    if (dst == g_cleanMasterTex || dst == g_beaconMagTex || glass_is_own_texture(dst)) return false;
+    D3D11_TEXTURE2D_DESC d = {};
+    dst->GetDesc(&d);
+    if (d.Usage != D3D11_USAGE_DEFAULT || d.SampleDesc.Count != 1 || (d.MiscFlags & 0x200)) return false;
+    if (d.Width < 1280 || d.Height < 360 || (d.Format != DXGI_FORMAT_B8G8R8A8_UNORM && d.Format != DXGI_FORMAT_R8G8B8A8_UNORM)) return false;
+
+    static void* seenD[64] = {};
+    static int seenDN = 0;
+    bool isNew = true;
+    for (int k = 0; k < seenDN; k++) if (seenD[k] == (void*)dst) { isNew = false; break; }
+    if (isNew)
+    {
+        if (seenDN < 64) seenD[seenDN++] = (void*)dst;
+        logf("拷贝后置目标 #%d：dst=%p %ux%u bind=0x%x misc=0x%x dstX=%llu dstY=%llu srcH=%u src是主画布=%d",
+             seenDN, (void*)dst, d.Width, d.Height, (unsigned)d.BindFlags, (unsigned)d.MiscFlags,
+             (unsigned long long)dstX, (unsigned long long)dstY, srcH, srcIsMaster ? 1 : 0);
+    }
+
+    if (!glass_stamp_rate_ok(dst)) return false;
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        if (!g_beaconMagTex)
+        {
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = 2560; td.Height = 120; td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            ID3D11Texture2D* bt = nullptr;
+            if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &bt)) && bt)
+            {
+                unsigned char* px = new unsigned char[2560 * 120 * 4];
+                for (int i = 0; i < 2560 * 120; i++) { px[i*4+0] = 255; px[i*4+1] = 0; px[i*4+2] = 255; px[i*4+3] = 255; } // magenta BGRA
+                D3D11_BOX bb = {0, 0, 0, 2560, 120, 1};
+                g_ctx->UpdateSubresource(bt, 0, &bb, px, 2560 * 4, 0);
+                delete[] px;
+                g_beaconMagTex = bt;
+            }
+        }
+        if (g_beaconMagTex)
+        {
+            UINT cw = d.Width < 2000 ? d.Width : 2000;
+            D3D11_BOX b = {0, 0, 0, cw, 120, 1};
+            UINT bx = (UINT)(dstX < 32 ? dstX : 0);
+            UINT by = (UINT)(220 + (dstY < 64 ? dstY : 0));
+            if (by + 120 <= d.Height)
+                g_ctx->CopySubresourceRegion(dst, 0, bx, by, 0, g_beaconMagTex, 0, &b);
+        }
+        // 同时贴玻璃条带（私有画布无反馈输出）
+        glass_stamp_out_to(dst);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    InterlockedExchange(&g_inPayload, 0);
+    return true;
+}
+
 extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX, ULONG_PTR dstY)
 {
-    (void)selfCtx; (void)dst; (void)src; (void)dstX; (void)dstY;
-    // 纯被动观测：不再在拷贝后置里劫持 g_rtTex 或写玻璃像素，玻璃只在私有 g_pipe.out 合成、前置贴入。
     glass_trace_push(120);
+    if (!dst || !src || dst == src || selfCtx != (void*)g_ctx) return;
+    if (!g_ready || !g_dev || glass_device_gone() || InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    ID3D11Texture2D* dt = nullptr;
+    if (FAILED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) || !dt) return;
+    UINT srcH = 0;
+    bool srcIsMaster = (src == (void*)g_cleanMasterTex);
+    ID3D11Texture2D* st = nullptr;
+    if (SUCCEEDED(((IUnknown*)src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&st)) && st)
+    {
+        D3D11_TEXTURE2D_DESC sd = {}; st->GetDesc(&sd); srcH = sd.Height; st->Release();
+    }
+    stamp_postcopy_mag(dt, dstX, dstY, srcIsMaster, srcH);
+    dt->Release();
 }
 
 // 按目标纹理节流的条带贴入（每 16ms 最多贴一次同一目标，避免高频拷贝拖慢 DWM）。
