@@ -40,7 +40,7 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
             v => _settings.RenderPath = v,
             _settings.RenderPath);
         panel.Children.Add(LiquidGlassSettingsPage.Row("渲染路径",
-            "默认 GPU 合成更流畅；CPU 软件渲染可被截屏、录屏拍到，但更吃 CPU。切换后即时生效。",
+            "默认 DComp 更流畅；Magnification API 可被截屏、录屏拍到，但更吃 CPU。切换后即时生效。",
             "\uE929",
             renderPathBox));
 
@@ -64,7 +64,7 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
     }
 
     /// <summary>
-    /// 渲染路径对比表：左侧一列为对比项，GPU 合成 / CPU 软件渲染两列用对勾、叉或简短数值表示，
+    /// 渲染路径对比表：左侧一列为对比项，DComp / Magnification API 两列用对勾、叉或简短数值表示，
     /// 表头浅底加粗，单元格之间用卡片描边色分隔，整体一张圆角卡片。
     /// </summary>
     private static Control RenderPathCompareTable()
@@ -72,6 +72,8 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
         // 单元格内容："✓"/"✗" 渲染为彩色图标，其余按简短文本（数值/占位）居中显示。
         var rows = new (string Label, string Gpu, string Cpu)[]
         {
+            ("GPU 合成", "✓", "✗"),
+            ("CPU 合成", "✗", "✓"),
             ("截屏 / 录屏可见", "✗", "✓"),
             ("独立分层窗口", "✓", "✗"),
             ("与刷新节拍对齐", "✓", "✗"),
@@ -140,8 +142,8 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
 
         // 左上角表头留空，只保留两列渲染路径名称。
         AddCell(0, 0, "", true);
-        AddCell(0, 1, "GPU 合成（DComp）", true);
-        AddCell(0, 2, "CPU 软件渲染", true);
+        AddCell(0, 1, "DComp", true);
+        AddCell(0, 2, "Magnification API", true);
         for (var i = 0; i < rows.Length; i++)
         {
             AddCell(i + 1, 0, rows[i].Label, false);
