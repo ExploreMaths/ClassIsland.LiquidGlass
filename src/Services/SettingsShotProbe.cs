@@ -132,12 +132,314 @@ public static class SettingsShotProbe
             }
 
             Diagnostics.Log($"[Shot] 设置页已渲染 {width:F0}×{height:F0} → {_output}");
+            // 顺带截一张「关于」子页，便于核对图标/版本卡片与链接行。
+            DispatcherTimer.RunOnce(() =>
+            {
+                try
+                {
+                    IAppHost.GetService<IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.about"));
+                    DispatcherTimer.RunOnce(RenderAboutNow, TimeSpan.FromSeconds(3));
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.Log("[Shot] 导航关于页失败：" + ex.Message);
+                }
+            }, TimeSpan.FromSeconds(1));
         }
         catch (Exception ex)
         {
             Diagnostics.Log("[Shot] 渲染失败：" + ex.GetType().Name + " " + ex.Message);
         }
     }
+
+    private static void RenderAboutNow()
+    {
+        try
+        {
+            var lifetime = Application.Current?.ApplicationLifetime as
+                Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+            LiquidGlassAboutSettingsPage? page = null;
+            if (lifetime != null)
+            {
+                foreach (var w in lifetime.Windows)
+                {
+                    page = w.GetVisualDescendants().OfType<LiquidGlassAboutSettingsPage>().FirstOrDefault();
+                    if (page != null) break;
+                }
+            }
+            if (page == null)
+            {
+                Diagnostics.Log("[Shot] 未在可视树找到关于页，跳过关于页截图");
+                return;
+            }
+            var scroll = page.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
+            var body = (scroll?.Content as Control) ?? page;
+            if (scroll != null) scroll.Offset = new Vector(0, 0);
+            body.Classes.Remove("animated-intro");
+            body.Opacity = 1;
+            body.RenderTransform = null;
+
+            DispatcherTimer.RunOnce(() =>
+            {
+                try
+                {
+                    var size = body.Bounds.Size;
+                    var width = size.Width > 200 ? size.Width : 880;
+                    var height = size.Height > 200 ? size.Height : (scroll?.Extent.Height ?? 0);
+                    if (height < 200) return;
+                    const double scale = 2.0;
+                    var bitmap = new RenderTargetBitmap(
+                        new PixelSize((int)Math.Ceiling(width * scale), (int)Math.Ceiling(height * scale)),
+                        new Vector(96 * scale, 96 * scale));
+                    using (bitmap)
+                    {
+                        bitmap.Render(body);
+                        var dir = Path.GetDirectoryName(_output) ?? ".";
+                        var path = Path.Combine(dir, "settings-about-page.png");
+                        bitmap.Save(path);
+                        Diagnostics.Log($"[Shot] 关于页已渲染 {width:F0}×{height:F0} → {path}");
+                        // 关于页截完后回到「基本」并展开侧边栏「液态玻璃」下拉，渲染整个设置窗口
+                        DispatcherTimer.RunOnce(() =>
+                        {
+                            try
+                            {
+                                IAppHost.GetService<IUriNavigationService>()
+                                    .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.settings"));
+                                DispatcherTimer.RunOnce(RenderWindowWithSidebar, TimeSpan.FromSeconds(3));
+                            }
+                            catch (Exception ex) { Diagnostics.Log("[Shot] 回基本页准备侧栏截图失败：" + ex.Message); }
+                        }, TimeSpan.FromSeconds(1.5));
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.Log("[Shot] 关于页截图渲染失败：" + ex.Message);
+                }
+            }, TimeSpan.FromMilliseconds(800));
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[Shot] 关于页准备渲染失败：" + ex.Message);
+        }
+    }
+
+
+    private static void RenderWindowWithSidebar()
+    {
+        try
+        {
+            var lifetime = Application.Current?.ApplicationLifetime as
+                Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+            Window? win = null;
+            if (lifetime != null)
+            {
+                foreach (var w in lifetime.Windows)
+                {
+                    if (w.GetVisualDescendants().OfType<LiquidGlassSettingsPage>().Any())
+                    {
+                        win = w;
+                        break;
+                    }
+                }
+            }
+            if (win == null)
+            {
+                Diagnostics.Log("[Shot] 未找到含基本设置页的设置窗口，跳过侧栏屏幕截图");
+                return;
+            }
+
+            try { win.WindowState = WindowState.Normal; win.Activate(); } catch { }
+
+            var navView = win.GetVisualDescendants()
+                .OfType<FluentAvalonia.UI.Controls.NavigationView>().FirstOrDefault();
+            if (navView != null) navView.IsPaneOpen = true;
+
+            FluentAvalonia.UI.Controls.NavigationViewItem? groupItem = null;
+            foreach (var item in win.GetVisualDescendants()
+                         .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>())
+            {
+                if (item.Content as string == "液态玻璃" && item.MenuItems.Count > 0)
+                {
+                    groupItem = item;
+                    break;
+                }
+            }
+            if (groupItem != null)
+            {
+                groupItem.IsExpanded = true;
+                var basicItem = groupItem.MenuItems
+                    .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>()
+                    .FirstOrDefault(x => x.Content as string == "基本");
+                if (basicItem != null && navView != null)
+                {
+                    navView.SelectedItem = basicItem;
+                }
+            }
+
+            // 先等一拍确保窗口已激活到前台，再抓屏幕真实像素
+            var hwnd = GetHandle(win);
+            if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
+
+            DispatcherTimer.RunOnce(() =>
+            {
+                try
+                {
+                    if (groupItem != null) groupItem.IsExpanded = true;
+                    if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
+                    var scale = 1.0;
+                    var dir = Path.GetDirectoryName(_output) ?? ".";
+                    var fullPath = Path.Combine(dir, "settings-window-real.png");
+                    var sidePath = Path.Combine(dir, "settings-sidebar-real.png");
+
+                    // 用 Avalonia 布局坐标与 Win32 屏幕像素矩形换算缩放倍率，以便精确裁出左侧导航栏宽度
+                    double logicalWidth = win.Bounds.Width > 400 ? win.Bounds.Width : 1200;
+                    // sideLogicalWidth=360 按实际像素缩放倍率换算裁切像素宽度
+                    if (CaptureWithAvalonia(win, fullPath, sidePath, 360, out int pxWOut, out int pxHOut, hwnd))
+                    {
+                        scale = pxWOut / logicalWidth;
+                        Diagnostics.Log($"[Shot] 真实屏幕截图已保存：{fullPath} ({pxWOut}×{pxHOut})，侧栏裁图 scale={scale:F2}");
+                    }
+                    else
+                    {
+                        Diagnostics.Log("[Shot] GDI 屏幕抓取失败");
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Diagnostics.Log("[Shot] 屏幕侧栏截图失败：" + ex.GetType().Name + " " + ex.Message);
+                }
+            }, TimeSpan.FromSeconds(2.5));
+        }
+        catch (Exception ex)
+        {
+            Diagnostics.Log("[Shot] 侧栏屏幕截图准备失败：" + ex.Message);
+        }
+    }
+
+    private static IntPtr GetHandle(Window w)
+    {
+        try { return w.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero; }
+        catch { return IntPtr.Zero; }
+    }
+
+    private static bool CaptureWithAvalonia(Window win, string path, string sidePath, int sideLogicalWidth, out int pxW, out int pxH, IntPtr hwnd)
+    {
+        pxW = 0; pxH = 0;
+        if (hwnd == IntPtr.Zero) return false;
+        var r = new W32Rect();
+        if (!GetWindowRect(hwnd, ref r)) return false;
+        // 去掉不可见的 DWM 边框阴影（左右各约 7~10px 取保守 8px，避免裁进内容），按屏幕实际矩形抓取
+        int x = r.Left + 8;
+        int y = r.Top;
+        int w = (r.Right - r.Left) - 16;
+        int h = r.Bottom - r.Top;
+        if (w < 300 || h < 300) return false;
+
+        IntPtr screenDc = IntPtr.Zero, memDc = IntPtr.Zero, bmp = IntPtr.Zero, oldObj = IntPtr.Zero;
+        try
+        {
+            screenDc = GetDC(IntPtr.Zero);
+            memDc = CreateCompatibleDC(screenDc);
+            bmp = CreateCompatibleBitmap(screenDc, w, h);
+            oldObj = SelectObject(memDc, bmp);
+            const uint SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000;
+            if (!BitBlt(memDc, 0, 0, w, h, screenDc, x, y, SRCCOPY | CAPTUREBLT)) return false;
+
+            var bmi = new Bmi();
+            bmi.Header.Size = 40;
+            bmi.Header.Width = w;
+            bmi.Header.Height = -h; // top-down
+            bmi.Header.Planes = 1;
+            bmi.Header.BitCount = 32;
+            bmi.Header.Compression = 0;
+            int stride = w * 4;
+            var bytes = new byte[stride * h];
+            var handle = System.Runtime.InteropServices.GCHandle.Alloc(bytes, System.Runtime.InteropServices.GCHandleType.Pinned);
+            try
+            {
+                IntPtr ptr = handle.AddrOfPinnedObject();
+                if (GetDIBits(memDc, bmp, 0, (uint)h, ptr, ref bmi, 0) == 0) return false;
+                // GDI 32bpp alpha 通道常为 0，统一置 255 保证不透明
+                for (int i = 3; i < bytes.Length; i += 4) bytes[i] = 255;
+            }
+            finally { handle.Free(); }
+
+            var wb = new Avalonia.Media.Imaging.WriteableBitmap(
+                new PixelSize(w, h), new Vector(96, 96),
+                Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Opaque);
+            using (var fb = wb.Lock())
+            {
+                for (int row = 0; row < h; row++)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(
+                        bytes, row * stride, IntPtr.Add(fb.Address, row * fb.RowBytes), stride);
+                }
+            }
+            wb.Save(path);
+            // 同步裁出左侧导航栏区域（360 逻辑像素宽，按屏幕像素比例缩放）
+            double scaleX = w / (win.Bounds.Width > 400 ? win.Bounds.Width : w);
+            int cropW = Math.Min(w, Math.Max(220, (int)Math.Round(sideLogicalWidth * scaleX)));
+            var sideWb = new Avalonia.Media.Imaging.WriteableBitmap(
+                new PixelSize(cropW, h), new Vector(96, 96),
+                Avalonia.Platform.PixelFormat.Bgra8888, Avalonia.Platform.AlphaFormat.Opaque);
+            using (var sfb = sideWb.Lock())
+            {
+                for (int row = 0; row < h; row++)
+                {
+                    System.Runtime.InteropServices.Marshal.Copy(
+                        bytes, row * stride, IntPtr.Add(sfb.Address, row * sfb.RowBytes), cropW * 4);
+                }
+            }
+            sideWb.Save(sidePath);
+            pxW = w; pxH = h;
+            return true;
+        }
+        finally
+        {
+            if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
+            if (bmp != IntPtr.Zero) DeleteObject(bmp);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+        }
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct W32Rect { public int Left, Top, Right, Bottom; }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct BmiHeader
+    {
+        public uint Size; public int Width, Height; public ushort Planes, BitCount;
+        public uint Compression, SizeImage; public int XPelsPerMeter, YPelsPerMeter;
+        public uint ClrUsed, ClrImportant;
+    }
+
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct Bmi { public BmiHeader Header; public uint Colors; }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, ref W32Rect lpRect);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr GetDC(IntPtr hWnd);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern IntPtr CreateCompatibleBitmap(IntPtr hdc, int nWidth, int nHeight);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr hgdiobj);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr hObject);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int wWidth, int hHeight, IntPtr hdcSrc, int xSrc, int ySrc, uint rop);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint uStartScan, uint cScanLines, IntPtr lpvBits, ref Bmi lpbi, uint uUsage);
 
     private static LiquidGlassSettingsPage? FindPage()
     {

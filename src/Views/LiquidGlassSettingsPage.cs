@@ -23,12 +23,14 @@ using FluentAvalonia.UI.Controls;
 namespace ClassIsland.LiquidGlass.Views;
 
 /// <summary>
-/// 液态玻璃设置页。排版对齐 ClassIsland 官方设置页：
+/// 液态玻璃「基本」设置页（侧边栏「液态玻璃」分组下拉的子页）。
+/// 排版对齐 ClassIsland 官方设置页：
 /// 分组小标题用 <see cref="IconText"/>，每一项是 FluentAvalonia 的 <see cref="SettingsExpander"/>
 /// （Header + Description + 右侧 Footer 控件），一个分组里有多条时用 <see cref="SettingsExpanderItem"/>。
 /// 界面仍然全部用代码构建，不引入 XAML 文件。
 /// </summary>
-[SettingsPageInfo("classisland.liquidglass.settings", "液态玻璃", "\uEE69", "\uEE69")]
+[Group("classisland.liquidglass")]
+[SettingsPageInfo("classisland.liquidglass.settings", "基本", "\uE713", "\uE713")]
 public class LiquidGlassSettingsPage : SettingsPageBase
 {
     private readonly GlassSettings _settings;
