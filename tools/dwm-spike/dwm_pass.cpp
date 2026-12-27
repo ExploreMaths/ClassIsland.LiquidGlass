@@ -700,7 +700,8 @@ extern "C" void DwmCtxTick(void* self, int slot)
     // 记录最近一次在立即上下文上绑定的精确屏幕尺寸后备缓冲（排除 1472 高的中间画布）。
     {
         ID3D11Resource* bRes = nullptr;
-        if (SUCCEEDED(rtv->GetResource(&bRes)) && bRes)
+        rtv->GetResource(&bRes);
+        if (bRes)
         {
             ID3D11Texture2D* bTex = nullptr;
             if (SUCCEEDED(bRes->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&bTex)) && bTex)
