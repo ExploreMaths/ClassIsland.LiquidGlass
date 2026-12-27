@@ -5607,12 +5607,12 @@ extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX
         InterlockedCompareExchange(&g_inPayload, 0, 0) == 0 && InterlockedCompareExchange(&g_ready, 0, 0) != 0)
     {
         ID3D11Texture2D* dtS = nullptr;
-        if (SUCCEEDED(dst->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dtS)) && dtS)
+        if (SUCCEEDED(((IUnknown*)(void*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dtS)) && dtS)
         {
             D3D11_TEXTURE2D_DESC bdS = {};
             dtS->GetDesc(&bdS);
             if (bdS.Width == g_pipe.W && bdS.Height == g_pipe.H)
-                glass_stamp_after_copy(dtS, src, 46, dstX);
+                glass_stamp_after_copy(dtS, (ID3D11Resource*)src, 46, dstX);
             dtS->Release();
         }
     }
