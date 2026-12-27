@@ -5752,6 +5752,235 @@ static void glass_present_probe(int id, void* self)
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
+
+static bool module_has_token(const char* mod, const char* tok)
+{
+    if (!mod || !tok) return false;
+    const size_t nl = strlen(mod), nt = strlen(tok);
+    if (nt == 0 || nl < nt) return false;
+    for (size_t i = 0; i + nt <= nl; i++)
+    {
+        size_t k = 0;
+        for (; k < nt; k++)
+        {
+            char a = mod[i + k], b = tok[k];
+            if (a >= 'A' && a <= 'Z') a = (char)(a - 'A' + 'a');
+            if (b >= 'A' && b <= 'Z') b = (char)(b - 'A' + 'a');
+            if (a != b) break;
+        }
+        if (k == nt) return true;
+    }
+    return false;
+}
+
+// 纯条带拷贝：把玻璃合成产物 g_pipe.out 中的条带矩形原样覆盖到目标纹理。
+// 只用 CopySubresourceRegion（对带/不带 RTV 绑定标志的纹理都成立），不改任何 D3D 状态、不动槽位。
+static bool glass_stamp_out_to(ID3D11Texture2D* dst)
+{
+    if (!dst || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return false;
+    if (glass_is_own_texture(dst)) return false;
+    D3D11_TEXTURE2D_DESC dd = {};
+    dst->GetDesc(&dd);
+    if (dd.Width != g_pipe.W || dd.Height != g_pipe.H || dd.SampleDesc.Count != 1 ||
+        dd.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return false;
+    for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
+    {
+        const LONG x = g_pipe.lastX[i], y = g_pipe.lastY[i];
+        const LONG w = g_pipe.lastW[i], h = g_pipe.lastH[i];
+        if (x < 0 || y < 0 || w <= 0 || h <= 0) continue;
+        if (x + w > (LONG)dd.Width || y + h > (LONG)dd.Height) continue;
+        if (x + w > (LONG)g_pipe.W || y + h > (LONG)g_pipe.H) continue;
+        D3D11_BOX b = {};
+        b.left = (UINT)x; b.top = (UINT)y; b.front = 0;
+        b.right = (UINT)(x + w); b.bottom = (UINT)(y + h); b.back = 1;
+        g_ctx->CopySubresourceRegion(dst, 0, (UINT)x, (UINT)y, 0, g_pipe.out, 0, &b);
+    }
+    return true;
+}
+
+struct PresentTexOwner {
+    void* self;
+    LONG texN;
+    DWORD lastScanMs;
+    LONG hits;
+    ID3D11Texture2D* texs[32];
+    bool loggedTex[32];
+};
+static PresentTexOwner g_pOwners[16] = {};
+
+static PresentTexOwner* get_owner_entry(void* self)
+{
+    if (!self) return nullptr;
+    int freeIdx = -1;
+    for (int i = 0; i < 16; i++)
+    {
+        if (g_pOwners[i].self == self) return &g_pOwners[i];
+        if (freeIdx < 0 && !g_pOwners[i].self) freeIdx = i;
+    }
+    if (freeIdx >= 0) { g_pOwners[freeIdx].self = self; return &g_pOwners[freeIdx]; }
+    return nullptr;
+}
+
+static void owner_add_tex(PresentTexOwner* ow, ID3D11Texture2D* t, int srcId, const char* path, UINT bufIdx)
+{
+    if (!ow || !t) return;
+    D3D11_TEXTURE2D_DESC d = {};
+    t->GetDesc(&d);
+    if (d.Width != g_pipe.W || d.Height != g_pipe.H || d.SampleDesc.Count != 1) return;
+    for (int i = 0; i < ow->texN && i < 32; i++)
+        if (ow->texs[i] == t) return;   // 已收（同名 IID 的 QI 指针恒等），不重复持引用
+    if (ow->texN >= 32) return;
+    t->AddRef();
+    const int idx = ow->texN++;
+    ow->texs[idx] = t;
+    ow->loggedTex[idx] = true;
+    logf("上屏候选纹理：srcId=%d self=%p 路径=%s tex=%p %ux%u bind=0x%x misc=0x%x usage=%u fmt=%u 持有数=%ld",
+         srcId, ow->self, path ? path : "?", (void*)t, d.Width, d.Height,
+         (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Usage, (unsigned)d.Format, (long)ow->texN);
+}
+
+// 仅当指针首字段指向 d3d11.dll / dxgi.dll 的真实虚表时才调用 COM QueryInterface，杜绝野指针崩溃。
+static bool probe_com_texture_ptr(void* p, PresentTexOwner* ow, int srcId, const char* path)
+{
+    if (!p || (uintptr_t)p < 0x10000) return false;
+    void* vt = nullptr;
+    if (!safe_read_ptr(p, &vt) || !vt || (uintptr_t)vt < 0x10000) return false;
+    unsigned long rva = 0;
+    const char* m = which_module(vt, &rva);
+    if (!m) return false;
+    if (module_has_token(m, "d3d11"))
+    {
+        __try
+        {
+            ID3D11Texture2D* t = nullptr;
+            if (SUCCEEDED(((IUnknown*)p)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+            {
+                owner_add_tex(ow, t, srcId, path, 0);
+                t->Release();
+                return true;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return true;   // 是 d3d11 对象但不是纹理，不再当作普通内存块深扫
+    }
+    if (module_has_token(m, "dxgi"))
+    {
+        __try
+        {
+            IDXGISwapChain* sc = nullptr;
+            if (SUCCEEDED(((IUnknown*)p)->QueryInterface(__uuidof(IDXGISwapChain), (void**)&sc)) && sc)
+            {
+                for (UINT bi = 0; bi < 8; bi++)
+                {
+                    ID3D11Texture2D* bt = nullptr;
+                    if (FAILED(sc->GetBuffer(bi, __uuidof(ID3D11Texture2D), (void**)&bt)) || !bt) break;
+                    char bp[128];
+                    snprintf(bp, sizeof(bp), "%s->GetBuffer(%u)", path ? path : "sc", bi);
+                    owner_add_tex(ow, bt, srcId, bp, bi);
+                    bt->Release();
+                }
+                sc->Release();
+                return true;
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return true;
+    }
+    return false;
+}
+
+static void glass_present_object_scan(int srcId, void* self, ULONG_PTR arg2, ULONG_PTR arg3)
+{
+    PresentTexOwner* ow = get_owner_entry(self);
+    if (!ow) return;
+    InterlockedIncrement(&ow->hits);
+    const DWORD now = GetTickCount();
+    if (ow->lastScanMs != 0 && (ow->hits < 3 || (DWORD)(now - ow->lastScanMs) < 3000)) return;
+    if (ow->hits < 3 && ow->lastScanMs == 0) return;
+    ow->lastScanMs = now;
+    logf("上屏对象扫描开始：id=%d self=%p arg2=%p arg3=%p 已有纹理=%ld", srcId, self, (void*)arg2, (void*)arg3, (long)ow->texN);
+
+    __try
+    {
+        // 1) 函数参数本身或直接参数指向结构里的纹理/交换链指针
+        probe_com_texture_ptr((void*)arg2, ow, srcId, "arg2直接");
+        probe_com_texture_ptr((void*)arg3, ow, srcId, "arg3直接");
+        void* argList[2] = { (void*)arg2, (void*)arg3 };
+        const char* argNames[2] = { "arg2指向", "arg3指向" };
+        for (int ai = 0; ai < 2; ai++)
+        {
+            void* baseP = argList[ai];
+            void* probeW = nullptr;
+            if (!baseP || (uintptr_t)baseP < 0x10000 || !safe_read_ptr(baseP, &probeW)) continue;
+            for (UINT off = 0; off < 0x100; off += 8)
+            {
+                void* p1 = nullptr;
+                if (!safe_read_ptr((const char*)baseP + off, &p1) || !p1) continue;
+                char pb[128];
+                snprintf(pb, sizeof(pb), "%s+0x%x", argNames[ai], off);
+                probe_com_texture_ptr(p1, ow, srcId, pb);
+            }
+        }
+
+        // 2) self 一级字段（0x00..0x800）
+        for (UINT off = 0; off < 0x800; off += 8)
+        {
+            void* p1 = nullptr;
+            if (!safe_read_ptr((const char*)self + off, &p1) || !p1 || (uintptr_t)p1 < 0x10000) continue;
+            char pb[128];
+            snprintf(pb, sizeof(pb), "+0x%x", off);
+            const bool wasCom = probe_com_texture_ptr(p1, ow, srcId, pb);
+            if (wasCom) continue;
+
+            // 二级：若 p1 首字段虚表来自 dwm/dcomp/ddisplay/dxgi 模块，则是 DWM 子对象，再扫其前 0x200 字节
+            void* vt1 = nullptr;
+            if (!safe_read_ptr(p1, &vt1) || !vt1) continue;
+            unsigned long r1 = 0;
+            const char* m1 = which_module(vt1, &r1);
+            if (!m1 || !(module_has_token(m1, "dwm") || module_has_token(m1, "dcomp") || module_has_token(m1, "ddisplay") || module_has_token(m1, "d3d11") || module_has_token(m1, "dxgi")))
+                continue;
+            for (UINT off2 = 0; off2 < 0x200; off2 += 8)
+            {
+                void* p2 = nullptr;
+                if (!safe_read_ptr((const char*)p1 + off2, &p2) || !p2 || (uintptr_t)p2 < 0x10000) continue;
+                char pb2[128];
+                snprintf(pb2, sizeof(pb2), "+0x%x->+0x%x", off, off2);
+                probe_com_texture_ptr(p2, ow, srcId, pb2);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+
+static void glass_stamp_present_targets(int srcId, void* self)
+{
+    if (!g_ready || !on_ctx_thread() || glass_device_gone()) return;
+    if (!g_pipe.out || g_pipe.lastUsed == 0) return;
+    PresentTexOwner* ow = get_owner_entry(self);
+    if (!ow || ow->texN == 0) return;
+    InterlockedExchange(&g_inPayload, 1);
+    int n = 0;
+    __try
+    {
+        for (int i = 0; i < ow->texN && i < 32; i++)
+        {
+            ID3D11Texture2D* t = ow->texs[i];
+            if (t && glass_stamp_out_to(t)) n++;
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    InterlockedExchange(&g_inPayload, 0);
+    if (n > 0)
+    {
+        static volatile LONG stampLogs = 0;
+        const LONG sl = InterlockedIncrement(&stampLogs);
+        if (sl <= 12 || sl % 240 == 0)
+            logf("上屏前条带贴入：id=%d self=%p 贴入纹理数=%d 累计#%ld 候选总数=%ld",
+                 srcId, self, n, (long)sl, (long)ow->texN);
+    }
+}
+
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
@@ -5812,6 +6041,17 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
     if (id == 6 || id == 15 || id == 47) glass_present_probe(id, self);
+    if (id == 15 || id == 16 || id == 47 || id == 51)
+    {
+        if (on_ctx_thread() && InterlockedCompareExchange(&g_inPayload, 0, 0) == 0)
+        {
+            const LONG prevInS = InterlockedExchange(&g_inPayload, 1);
+            __try { glass_present_object_scan(id, self, arg2, arg3); }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+            InterlockedExchange(&g_inPayload, prevInS);
+        }
+        if (id == 15 || id == 47) glass_stamp_present_targets(id, self);
+    }
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
