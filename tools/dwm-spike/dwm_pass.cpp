@@ -6567,7 +6567,180 @@ static void stamp_real_swapchain_present_bb(void* selfObj, int id)
 }
 
 
-extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
+extern "C" static ID3D11Texture2D* g_texSelfBeacon = nullptr;
+static ID3D11Texture2D* g_seenSelfTexs[256] = {
+    if (id == 5 || id == 6 || id == 15 || id == 16 || id == 18 || id == 20 || id == 21 || id == 47 || id == 51 || id == 58) { if (on_ctx_thread() && InterlockedCompareExchange(&g_inPayload, 0, 0) == 0) stamp_self_tex_trees(self, id); }
+};
+static int g_seenSelfTexN = 0;
+static void* g_rejD3DPtrs[2048] = {};
+static int g_rejD3DPtrN = 0;
+
+static bool mod_is(void* p, const char* want)
+{
+    if (!p) return false;
+    unsigned long rva = 0;
+    const char* m = which_module(p, &rva);
+    return m && _stricmp(m, want) == 0;
+}
+
+static bool unwrap_d3d_texture2d(void* p)
+{
+    if (!p || (uintptr_t)p < 0x100000000ULL || (uintptr_t)p > 0x7FFFFFFFFFFFULL || ((uintptr_t)p & 7) != 0) return false;
+    if (cache_has((void**)g_seenSelfTexs, g_seenSelfTexN, p)) return true;
+    if (cache_has(g_rejD3DPtrs, g_rejD3DPtrN, p)) return false;
+    void* vt = nullptr;
+    if (!fast_read_ptr(p, &vt) || !vt || !mod_is(vt, "d3d11.dll")) return false;
+    void* fn7 = nullptr; void* fn10 = nullptr;
+    if (!fast_read_ptr((const char*)vt + 7 * sizeof(void*), &fn7) || !mod_is(fn7, "d3d11.dll")) return false;
+    if (!fast_read_ptr((const char*)vt + 10 * sizeof(void*), &fn10) || !mod_is(fn10, "d3d11.dll")) return false;
+
+    const LONG prevIn = InterlockedCompareExchange(&g_inPayload, 0, 0);
+    InterlockedExchange(&g_inPayload, 1);
+    ID3D11Texture2D* found = nullptr;
+    __try
+    {
+        typedef LONG_PTR (__stdcall *PFN_Slot7)(void*, void*);
+        void* dummyOut[4] = { nullptr, nullptr, nullptr, nullptr };
+        LONG_PTR r7 = ((PFN_Slot7)fn7)(p, dummyOut);
+        ID3D11Texture2D* candTex = nullptr;
+        bool fromView = false;
+        if (r7 == 3 && dummyOut[0] == nullptr)
+        {
+            candTex = (ID3D11Texture2D*)p;
+        }
+        else if (dummyOut[0] && (uintptr_t)dummyOut[0] > 0x10000)
+        {
+            // view::GetResource returned ID3D11Resource* (already AddRef'd)
+            void* rvt = nullptr;
+            void* rfn7 = nullptr; void* rfn10 = nullptr;
+            if (fast_read_ptr(dummyOut[0], &rvt) && rvt && mod_is(rvt, "d3d11.dll") &&
+                fast_read_ptr((const char*)rvt + 7 * sizeof(void*), &rfn7) && mod_is(rfn7, "d3d11.dll") &&
+                fast_read_ptr((const char*)rvt + 10 * sizeof(void*), &rfn10) && mod_is(rfn10, "d3d11.dll"))
+            {
+                void* d2[4] = { (void*)0x1234, nullptr, nullptr, nullptr };
+                LONG_PTR r72 = ((PFN_Slot7)rfn7)(dummyOut[0], d2);
+                if (r72 == 3) { candTex = (ID3D11Texture2D*)dummyOut[0]; fromView = true; }
+            }
+        }
+        if (candTex)
+        {
+            D3D11_TEXTURE2D_DESC d = {};
+            __try { candTex->GetDesc(&d); }
+            __except (EXCEPTION_EXECUTE_HANDLER) { d.Width = 0; }
+            if (d.Width >= 512 && d.Width <= 16384 && d.Height >= 512 && d.Height <= 16384)
+            {
+                if (fromView)
+                {
+                    typedef ULONG (__stdcall *PFN_Rel)(void*);
+                    void* relVt = nullptr; void* relFn = nullptr;
+                    if (fast_read_ptr(candTex, &relVt) && fast_read_ptr((const char*)relVt + 2 * sizeof(void*), &relFn))
+                        ((PFN_Rel)relFn)(candTex); // release GetResource ref
+                    candTex->AddRef(); // hold one ref for cache
+                }
+                else candTex->AddRef();
+                if (g_seenSelfTexN < 256) g_seenSelfTexs[g_seenSelfTexN++] = candTex;
+                logf("字段树发现纹理 tex=%p %ux%u fmt=%u bind=0x%X misc=0x%X usage=%u fromView=%d（累计%d）",
+                     candTex, d.Width, d.Height, (unsigned)d.Format, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Usage, fromView ? 1 : 0, g_seenSelfTexN);
+                found = candTex;
+            }
+            else if (fromView)
+            {
+                candTex->Release();
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    InterlockedExchange(&g_inPayload, prevIn);
+    if (!found && g_rejD3DPtrN < 2048) g_rejD3DPtrs[g_rejD3DPtrN++] = p;
+    return found != nullptr;
+}
+
+static void collect_self_textures(void* base, ULONG_PTR maxOff, void* outList[], int& outN, int maxOut)
+{
+    if (!base || outN >= maxOut) return;
+    for (ULONG_PTR off = 0x08; off < maxOff && outN < maxOut; off += 8)
+    {
+        void* q = nullptr;
+        if (!fast_read_ptr((const char*)base + off, &q) || !q) continue;
+        if (cache_has((void**)outList, outN, q)) continue;
+        if (unwrap_d3d_texture2d(q)) { outList[outN++] = q; continue; }
+        // if not texture itself, treat q as potential struct for nested scan (only for small offset range)
+        if (off < 0x800 && (uintptr_t)q >= 0x100000000ULL && (uintptr_t)q <= 0x7FFFFFFFFFFFULL && ((uintptr_t)q & 7) == 0)
+        {
+            MEMORY_BASIC_INFORMATION mbi = {};
+            if (VirtualQuery(q, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.State == MEM_COMMIT &&
+                !(mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) && mbi.Type == MEM_PRIVATE)
+            {
+                for (ULONG_PTR o2 = 0; o2 < 0x300 && outN < maxOut; o2 += 8)
+                {
+                    void* q2 = nullptr;
+                    if (!fast_read_ptr((const char*)q + o2, &q2) || !q2) continue;
+                    if (cache_has((void**)outList, outN, q2)) continue;
+                    if (unwrap_d3d_texture2d(q2)) outList[outN++] = q2;
+                }
+            }
+        }
+    }
+}
+
+static void stamp_self_tex_trees(void* selfObj, int id)
+{
+    if (!selfObj || !on_ctx_thread() || !g_ctx || !g_dev) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    static DWORD lastMs[128] = {};
+    if (id < 0 || id >= 128) return;
+    DWORD now = GetTickCount();
+    if (now - lastMs[id] < 40) return;
+    lastMs[id] = now;
+
+    const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+    if (!g_texSelfBeacon)
+    {
+        D3D11_TEXTURE2D_DESC td = {};
+        td.Width = 2560; td.Height = 90; td.MipLevels = 1; td.ArraySize = 1;
+        td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
+        unsigned char* px = new unsigned char[2560 * 90 * 4];
+        for (int i = 0; i < 2560 * 90; i++) { px[i*4+0] = 255; px[i*4+1] = 0; px[i*4+2] = 255; px[i*4+3] = 255; } // magenta
+        D3D11_SUBRESOURCE_DATA sd = {}; sd.pSysMem = px; sd.SysMemPitch = 2560 * 4;
+        ID3D11Texture2D* t = nullptr;
+        if (SUCCEEDED(g_dev->CreateTexture2D(&td, &sd, &t))) g_texSelfBeacon = t;
+        delete[] px;
+    }
+
+    void* list[256]; int n = 0;
+    collect_self_textures(selfObj, 0x1000, list, n, 256);
+
+    // Also stamp all previously discovered textures on each pass so timing window stays covered
+    int stamped = 0;
+    for (int i = 0; i < g_seenSelfTexN; i++)
+    {
+        ID3D11Texture2D* t = g_seenSelfTexs[i];
+        if (!t) continue;
+        D3D11_TEXTURE2D_DESC d = {};
+        t->GetDesc(&d);
+        if (d.Width < 2000 || d.Height < 1300 || d.SampleDesc.Count != 1 || d.Usage != D3D11_USAGE_DEFAULT) continue;
+        if (d.MiscFlags & 0x200) continue;
+        if (t == g_rtTex || t == g_cleanMasterTex || t == g_pipe.out || (g_pipe.source.tex && t == g_pipe.source.tex)) continue;
+        bool own = false;
+        __try { own = glass_is_own_texture(t); } __except (EXCEPTION_EXECUTE_HANDLER) { own = true; }
+        if (own) continue;
+        if (g_texSelfBeacon)
+        {
+            D3D11_BOX srcBox = { 0, 0, 0, (UINT)min((UINT)2560, d.Width), 90, 1 };
+            g_ctx->CopySubresourceRegion(t, 0, 0, 0, 0, g_texSelfBeacon, 0, &srcBox);
+            stamped++;
+        }
+    }
+    InterlockedExchange(&g_inPayload, prevIn);
+    static int stLogN = 0;
+    if ((stamped > 0 || g_seenSelfTexN > 0) && stLogN < 30)
+    {
+        logf("字段树纹理扫描 id=%d 本层候选=%d 总发现纹理=%d 本次贴品红信标纹理数=%d", id, n, g_seenSelfTexN, stamped);
+        stLogN++;
+    }
+}
+
+void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
     static volatile LONG hits[96] = {};
