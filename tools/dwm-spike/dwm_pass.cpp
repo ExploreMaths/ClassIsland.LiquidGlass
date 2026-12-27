@@ -1008,7 +1008,40 @@ static void hook_open_shared_on_dev()
 typedef HRESULT (STDMETHODCALLTYPE *CreateScFn)(void* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** outSc);
 typedef HRESULT (STDMETHODCALLTYPE *CreateScHwndFn)(void* self, IUnknown* dev, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* out, IDXGISwapChain1** outSc);
 typedef HRESULT (STDMETHODCALLTYPE *CreateScCompFn)(void* self, IUnknown* dev, const DXGI_SWAP_CHAIN_DESC1* desc, IDXGIOutput* out, IDXGISwapChain1** outSc);
+
+static HRESULT STDMETHODCALLTYPE DwmScPresentThunk(void* self, UINT syncInterval, UINT flags);
+static HRESULT STDMETHODCALLTYPE DwmScPresent1Thunk(void* self, UINT syncInterval, UINT flags, void* params);
 typedef HRESULT (STDMETHODCALLTYPE *PresentScFn)(void* self, UINT syncInterval, UINT flags);
+typedef HRESULT (STDMETHODCALLTYPE *Present1FullFn)(void* self, UINT syncInterval, UINT flags, void* params);
+static CreateScFn g_csOrig = nullptr;
+static CreateScHwndFn g_csHwndOrig = nullptr;
+static CreateScCompFn g_csCompOrig = nullptr;
+static PresentScFn g_scPresentOrig = nullptr;
+static PresentScFn g_scPresent1Orig = nullptr;
+
+static void hook_swapchain_present_vt(void* sc, const char* how, UINT w, UINT h, UINT fmt, UINT bufs, UINT se)
+{
+    static volatile LONG scN = 0;
+    const LONG k = InterlockedIncrement(&scN);
+    logf("DXGI交换链挂钩请求 %s #%ld：sc=%p %ux%u fmt=%u bufs=%u swapEffect=%u", how, (long)k, sc, w, h, fmt, bufs, se);
+    if (!sc) return;
+    void** vt = *(void***)sc;
+    void* fnP = vt[8];
+    void* fnP1 = vt[22];
+    if (fnP)
+    {
+        MH_STATUS cs = MH_CreateHook(fnP, (LPVOID)&DwmScPresentThunk, (LPVOID*)&g_scPresentOrig);
+        MH_STATUS es = (cs == MH_OK || cs == MH_ERROR_ALREADY_CREATED) ? MH_EnableHook(fnP) : cs;
+        logf("交换链 Present(8) 挂钩 %p 创建=%d 启用=%d", fnP, (int)cs, (int)es);
+    }
+    if (fnP1 && fnP1 != fnP)
+    {
+        MH_STATUS cs = MH_CreateHook(fnP1, (LPVOID)&DwmScPresent1Thunk, (LPVOID*)&g_scPresent1Orig);
+        MH_STATUS es = (cs == MH_OK || cs == MH_ERROR_ALREADY_CREATED) ? MH_EnableHook(fnP1) : cs;
+        logf("交换链 Present1(22) 挂钩 %p 创建=%d 启用=%d", fnP1, (int)cs, (int)es);
+    }
+}
+
 static bool glass_stamp_out_to(ID3D11Texture2D* dst);
 static void stamp_one_dxgi_sc_pre(void* scp, const char* tag);
 static HRESULT STDMETHODCALLTYPE DwmScPresentThunk(void* self, UINT syncInterval, UINT flags)
@@ -5834,6 +5867,13 @@ static void dump_one_obj_fields(const char* tag, void* obj, int bytes)
 
 // 可信 COM vtable 判定：vt 属于已加载模块，vt[0]/vt[1]（QI/AddRef）落在可执行代码页。
 // 仅满足该条件后才在 SEH 保护下调用槽位 0 的 QueryInterface（标准 COM 方法只返回 HRESULT，不抛 C++ 异常）。
+struct VPoolEnt { ID3D11Texture2D* tex; void* srcPtr; UINT w, h, bind, misc; };
+static VPoolEnt g_vPool[64] = {};
+static volatile LONG g_vPoolN = 0;
+struct ProbeCacheEnt { void* p; ID3D11Texture2D* tex; bool done; };
+static ProbeCacheEnt g_probeCache[4096] = {};
+static volatile LONG g_probeCacheN = 0;
+
 static bool ptr_is_exec_any_module(void* fn)
 {
     if (!fn || (uintptr_t)fn < 0x10000) return false;
