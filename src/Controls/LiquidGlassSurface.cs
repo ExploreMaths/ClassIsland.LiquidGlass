@@ -1643,7 +1643,7 @@ public sealed class LiquidGlassSurface : Control
     }
 
     private readonly List<WeatherIconPatch> _patchedWeatherIcons = new();
-    private readonly Dictionary<Type, System.Reflection.PropertyInfo?> _weatherFgPropCache = new();
+    private static readonly Dictionary<Type, System.Reflection.PropertyInfo?> WeatherFgPropCache = new();
     private string _lastWeatherIconSyncKey = "";
     private int _probeLastWeatherIconFound;
     private string _probeLastWeatherMode = "default";
@@ -1652,9 +1652,9 @@ public sealed class LiquidGlassSurface : Control
     public int ProbeLastWeatherIconFound => _probeLastWeatherIconFound;
     public string ProbeLastWeatherMode => _probeLastWeatherMode;
 
-    private System.Reflection.PropertyInfo? GetWeatherForegroundProperty(Type type)
+    private static System.Reflection.PropertyInfo? GetWeatherForegroundProperty(Type type)
     {
-        if (_weatherFgPropCache.TryGetValue(type, out var cached)) return cached;
+        if (WeatherFgPropCache.TryGetValue(type, out var cached)) return cached;
         System.Reflection.PropertyInfo? prop = null;
         try
         {
@@ -1665,7 +1665,7 @@ public sealed class LiquidGlassSurface : Control
             }
         }
         catch { }
-        _weatherFgPropCache[type] = prop;
+        WeatherFgPropCache[type] = prop;
         return prop;
     }
 
@@ -1682,7 +1682,7 @@ public sealed class LiquidGlassSurface : Control
         };
     }
 
-    private void SetWeatherControlBrush(Control ctrl, System.Reflection.PropertyInfo prop, IBrush brush)
+    private static void SetWeatherControlBrush(Control ctrl, System.Reflection.PropertyInfo prop, IBrush brush)
     {
         prop.SetValue(ctrl, brush);
         TextElement.SetForeground(ctrl, brush);
@@ -1839,7 +1839,7 @@ public sealed class LiquidGlassSurface : Control
     /// E2E 探针（确定性、不依赖实时天气数据）：用真实 Avalonia 控件验证四种模式在亮/暗档位下的
     /// 目标色计算、LocalValue 覆盖父容器 TextElement.Foreground 继承色、以及恢复原画刷。
     /// </summary>
-    public string? ProbeWeatherIconPipelineSelfTest()
+    public static string? ProbeWeatherIconPipelineSelfTest()
     {
         var parent = new StackPanel();
         TextElement.SetForeground(parent, new SolidColorBrush(Colors.Crimson));
