@@ -40,8 +40,7 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
             v => _settings.RenderPath = v,
             _settings.RenderPath);
         panel.Children.Add(LiquidGlassSettingsPage.Row("渲染路径",
-            "GPU 合成：DirectComposition 独立分层窗口，性能最好，但系统截屏/录屏拍不到玻璃。" +
-            "CPU 软件渲染：玻璃直接画在主界面窗口里，能被截屏和录屏拍到，CPU 占用更高。切换后即时生效。",
+            "默认 GPU 合成更流畅；CPU 软件渲染可被截屏、录屏拍到，但更吃 CPU。切换后即时生效。",
             "\uE929",
             renderPathBox));
 
