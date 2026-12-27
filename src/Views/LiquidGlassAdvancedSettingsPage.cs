@@ -83,8 +83,8 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
         };
         var rows = new (string Name, string[] Cells)[]
         {
-            ("DComp", new[] { "✗", "✓", "✗", "✓", "✓", "✓", "17–33 ms", "—" }),
             ("Magnification API", new[] { "✓", "✗", "✓", "✗", "✗", "✗", "≈27–50 ms", "10–16 ms" }),
+            ("DComp", new[] { "✗", "✓", "✗", "✓", "✓", "✓", "17–33 ms", "—" }),
         };
 
         var okBrush = new SolidColorBrush(Color.Parse("#0F7B0F"));
