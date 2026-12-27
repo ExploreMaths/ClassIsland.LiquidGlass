@@ -864,8 +864,8 @@ static HRESULT STDMETHODCALLTYPE DwmCreateTex2DThunk(ID3D11Device* self, const D
 // PSSetShaderResources（slot 8）普通 C 钩子：记录合成尾段被当 SRV 采样的精确 1440 纹理。
 typedef void (STDMETHODCALLTYPE *PssetSrvFn)(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV);
 static PssetSrvFn g_pssetSrvOrig = nullptr;
-static ID3D11Texture2D* g_srvPool[64] = {};
-static DWORD g_srvPoolMs[64] = {};
+static ID3D11Texture2D* g_srvPool[128] = {};
+static DWORD g_srvPoolMs[128] = {};
 static volatile LONG g_srvPoolN = 0;
 
 static void STDMETHODCALLTYPE DwmPSSetSRVThunk(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV)
@@ -898,20 +898,20 @@ static void STDMETHODCALLTYPE DwmPSSetSRVThunk(void* self, UINT StartSlot, UINT 
                 {
                     D3D11_TEXTURE2D_DESC d = {};
                     t->GetDesc(&d);
-                    if (d.Width == sw && d.Height == sh && d.Usage == D3D11_USAGE_DEFAULT && t != g_cleanMasterTex)
+                    if (d.Width >= 1200 && d.Height >= 500 && d.Usage == D3D11_USAGE_DEFAULT)
                     {
                         bool found = false;
                         const LONG n = InterlockedCompareExchange(&g_srvPoolN, 0, 0);
-                        for (LONG k = 0; k < n && k < 64; k++) if (g_srvPool[k] == t) { found = true; g_srvPoolMs[k] = GetTickCount(); break; }
+                        for (LONG k = 0; k < n && k < 128; k++) if (g_srvPool[k] == t) { found = true; g_srvPoolMs[k] = GetTickCount(); break; }
                         if (!found)
                         {
                             const LONG pos = InterlockedIncrement(&g_srvPoolN) - 1;
-                            if (pos < 64)
+                            if (pos < 128)
                             {
                                 t->AddRef();
                                 g_srvPool[pos] = t;
                                 g_srvPoolMs[pos] = GetTickCount();
-                                logf("1440着色器源纹理入池 #%ld：%p bind=0x%x misc=0x%x", (long)(pos + 1), (void*)t, (unsigned)d.BindFlags, (unsigned)d.MiscFlags);
+                                logf("SRV大尺寸纹理记录 #%ld：%p %ux%u usage=%u bind=0x%x misc=0x%x fmt=%u", (long)(pos + 1), (void*)t, d.Width, d.Height, (unsigned)d.Usage, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Format);
                             }
                         }
                     }
@@ -938,29 +938,17 @@ static volatile LONG g_openSharedN = 0;
 static void record_open_shared_tex(void* pRes)
 {
     if (!pRes) return;
-    ID3D11Texture2D* t = nullptr;
     __try
     {
+        ID3D11Texture2D* t = nullptr;
         if (FAILED(((IUnknown*)pRes)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t) return;
         D3D11_TEXTURE2D_DESC d = {};
         t->GetDesc(&d);
-        const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
-        if (sw && d.Width == sw && (d.Height == sh || d.Height == sh + 32) && d.Usage == D3D11_USAGE_DEFAULT)
+        if (d.Width >= 1600 && d.Height >= 800)
         {
-            bool found = false;
-            for (LONG i = 0; i < InterlockedCompareExchange(&g_openSharedN, 0, 0) && i < 128; i++)
-                if (g_openSharedPool[i] == t) { found = true; break; }
-            if (!found)
-            {
-                const LONG pos = InterlockedIncrement(&g_openSharedN) - 1;
-                if (pos < 128)
-                {
-                    t->AddRef();
-                    g_openSharedPool[pos] = t;
-                    logf("打开共享纹理入池 #%ld：%p %ux%u bind=0x%x misc=0x%x fmt=%u",
-                         (long)(pos + 1), (void*)t, d.Width, d.Height, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Format);
-                }
-            }
+            static volatile LONG tot = 0;
+            const LONG c = InterlockedIncrement(&tot);
+            if (c <= 60) logf("OpenShared大尺寸纹理 #%ld：%p %ux%u usage=%u bind=0x%x misc=0x%x fmt=%u", (long)c, (void*)t, d.Width, d.Height, (unsigned)d.Usage, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Format);
         }
         t->Release();
     }
@@ -979,6 +967,8 @@ static HRESULT STDMETHODCALLTYPE DwmOpenShared1Thunk(void* self, HANDLE hRes, RE
     if (SUCCEEDED(hr) && ppRes && *ppRes) record_open_shared_tex(*ppRes);
     return hr;
 }
+static void install_dxgi_swapchain_watch();
+
 static void hook_open_shared_on_dev()
 {
     if (!g_dev || !g_texVt) return;
@@ -1012,8 +1002,102 @@ static void hook_open_shared_on_dev()
             logf("OpenSharedResource1 挂钩 目标=%p 创建=%d 启用=%d", fn48, (int)cs, (int)es);
         }
         d1->Release();
+    }    install_dxgi_swapchain_watch();
+}
+
+// 被动监控 dxgi 三个 SwapChain 创建导出与 Present(8)/Present1(22)：确认 DWM 是否有任何 DXGI 交换链上屏。
+typedef HRESULT (STDMETHODCALLTYPE *CreateScFn)(void* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** outSc);
+typedef HRESULT (STDMETHODCALLTYPE *CreateScHwndFn)(void* self, IUnknown* dev, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* out, IDXGISwapChain1** outSc);
+typedef HRESULT (STDMETHODCALLTYPE *CreateScCompFn)(void* self, IUnknown* dev, const DXGI_SWAP_CHAIN_DESC1* desc, IDXGIOutput* out, IDXGISwapChain1** outSc);
+typedef HRESULT (STDMETHODCALLTYPE *PresentScFn)(void* self, UINT syncInterval, UINT flags);
+static HRESULT STDMETHODCALLTYPE DwmScPresentThunk(void* self, UINT syncInterval, UINT flags);
+static HRESULT STDMETHODCALLTYPE DwmScPresent1Thunk(void* self, UINT syncInterval, UINT flags, void* params);
+typedef HRESULT (STDMETHODCALLTYPE *Present1FullFn)(void* self, UINT syncInterval, UINT flags, void* params);
+
+static CreateScFn g_csOrig = nullptr;
+static CreateScHwndFn g_csHwndOrig = nullptr;
+static CreateScCompFn g_csCompOrig = nullptr;
+static PresentScFn g_scPresentOrig = nullptr;
+static PresentScFn g_scPresent1Orig = nullptr;
+
+static void hook_swapchain_present_vt(void* sc, const char* how, UINT w, UINT h, UINT fmt, UINT bufs, UINT se)
+{
+    static volatile LONG scN = 0;
+    const LONG k = InterlockedIncrement(&scN);
+    logf("DXGI交换链创建 %s #%ld：sc=%p %ux%u fmt=%u bufs=%u swapEffect=%u", how, (long)k, sc, w, h, fmt, bufs, se);
+    if (!sc) return;
+    void** vt = *(void***)sc;
+    void* fnP = vt[8];
+    void* fnP1 = vt[22];
+    if (fnP)
+    {
+        MH_STATUS cs = MH_CreateHook(fnP, (LPVOID)&DwmScPresentThunk, (LPVOID*)&g_scPresentOrig);
+        MH_STATUS es = cs == MH_OK ? MH_EnableHook(fnP) : cs;
+        if (k <= 6) logf("交换链 Present 挂钩 %p 创建=%d 启用=%d", fnP, (int)cs, (int)es);
+    }
+    if (fnP1 && fnP1 != fnP)
+    {
+        MH_STATUS cs = MH_CreateHook(fnP1, (LPVOID)&DwmScPresent1Thunk, (LPVOID*)&g_scPresent1Orig);
+        MH_STATUS es = cs == MH_OK ? MH_EnableHook(fnP1) : cs;
+        if (k <= 6) logf("交换链 Present1 挂钩 %p 创建=%d 启用=%d", fnP1, (int)cs, (int)es);
     }
 }
+
+static HRESULT STDMETHODCALLTYPE DwmScPresentThunk(void* self, UINT syncInterval, UINT flags)
+{
+    const HRESULT hr = g_scPresentOrig(self, syncInterval, flags);
+    static volatile LONG n = 0;
+    const LONG c = InterlockedIncrement(&n);
+    if (c <= 8 || c % 500 == 0) logf("DXGI Present(8) 命中 #%ld sc=%p sync=%u flags=0x%x hr=0x%08X", (long)c, self, syncInterval, flags, (unsigned)hr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE DwmScPresent1Thunk(void* self, UINT syncInterval, UINT flags, void* params)
+{
+    const HRESULT hr = ((Present1FullFn)(void*)g_scPresent1Orig)(self, syncInterval, flags, params);
+    static volatile LONG n1 = 0;
+    const LONG c = InterlockedIncrement(&n1);
+    if (c <= 8 || c % 500 == 0) logf("DXGI Present1(22) 命中 #%ld sc=%p sync=%u flags=0x%x hr=0x%08X", (long)c, self, syncInterval, flags, (unsigned)hr);
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE DwmCreateScThunk(void* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** outSc)
+{
+    const HRESULT hr = g_csOrig(self, dev, desc, outSc);
+    if (SUCCEEDED(hr) && outSc && *outSc && desc)
+        hook_swapchain_present_vt(*outSc, "CreateSwapChain", desc->BufferDesc.Width, desc->BufferDesc.Height, (UINT)desc->BufferDesc.Format, desc->BufferCount, (UINT)desc->SwapEffect);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE DwmCreateScHwndThunk(void* self, IUnknown* dev, HWND hwnd, const DXGI_SWAP_CHAIN_DESC1* desc, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fs, IDXGIOutput* out, IDXGISwapChain1** outSc)
+{
+    const HRESULT hr = g_csHwndOrig(self, dev, hwnd, desc, fs, out, outSc);
+    if (SUCCEEDED(hr) && outSc && *outSc && desc)
+        hook_swapchain_present_vt(*outSc, "CreateSwapChainForHwnd", desc->Width, desc->Height, (UINT)desc->Format, desc->BufferCount, (UINT)desc->SwapEffect);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE DwmCreateScCompThunk(void* self, IUnknown* dev, const DXGI_SWAP_CHAIN_DESC1* desc, IDXGIOutput* out, IDXGISwapChain1** outSc)
+{
+    const HRESULT hr = g_csCompOrig(self, dev, desc, out, outSc);
+    if (SUCCEEDED(hr) && outSc && *outSc && desc)
+        hook_swapchain_present_vt(*outSc, "CreateSwapChainForComp", desc->Width, desc->Height, (UINT)desc->Format, desc->BufferCount, (UINT)desc->SwapEffect);
+    return hr;
+}
+
+static void install_dxgi_swapchain_watch()
+{
+    static volatile LONG done = 0;
+    if (InterlockedCompareExchange(&done, 1, 0) != 0) return;
+    HMODULE dxgi = GetModuleHandleA("dxgi.dll");
+    if (!dxgi) dxgi = LoadLibraryA("dxgi.dll");
+    if (!dxgi) return;
+    void* p1 = (void*)GetProcAddress(dxgi, "CreateSwapChain");
+    void* p2 = (void*)GetProcAddress(dxgi, "CreateSwapChainForHwnd");
+    void* p3 = (void*)GetProcAddress(dxgi, "CreateSwapChainForComposition");
+    if (p1) { MH_CreateHook(p1, (LPVOID)&DwmCreateScThunk, (LPVOID*)&g_csOrig); MH_EnableHook(p1); }
+    if (p2) { MH_CreateHook(p2, (LPVOID)&DwmCreateScHwndThunk, (LPVOID*)&g_csHwndOrig); MH_EnableHook(p2); }
+    if (p3) { MH_CreateHook(p3, (LPVOID)&DwmCreateScCompThunk, (LPVOID*)&g_csCompOrig); MH_EnableHook(p3); }
+    logf("DXGI SwapChain 创建导出监控已安装 p1=%p p2=%p p3=%p", p1, p2, p3);
+}
+
 
 static void hook_create_texture2d()
 {
@@ -5759,19 +5843,6 @@ static bool glass_stamp_out_to(ID3D11Texture2D* dst);
 static void glass_stamp_after_copy(ID3D11Texture2D* dst, ID3D11Resource* srcRes, int whichCopy, ULONG_PTR extraX);
 extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX, ULONG_PTR dstY)
 {
-    if (dst && src && dst != src && dstX == 0 && dstY == 0 && selfCtx == (void*)g_ctx &&
-        InterlockedCompareExchange(&g_inPayload, 0, 0) == 0 && InterlockedCompareExchange(&g_ready, 0, 0) != 0)
-    {
-        ID3D11Texture2D* dtS = nullptr;
-        if (SUCCEEDED(((IUnknown*)(void*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dtS)) && dtS)
-        {
-            D3D11_TEXTURE2D_DESC bdS = {};
-            dtS->GetDesc(&bdS);
-            if (bdS.Width == g_pipe.W && bdS.Height == g_pipe.H)
-                glass_stamp_after_copy(dtS, (ID3D11Resource*)src, 46, dstX);
-            dtS->Release();
-        }
-    }
 
     __try
     {
@@ -6261,6 +6332,44 @@ static void glass_stamp_present_targets(int srcId, void* self)
 
 // 在真实 Present 前置（id=15 CDDisplayRenderTarget::Present / id=47 ExecutePresent）把本帧玻璃条带
 // 贴进 DWM 打开的共享上屏纹理池与最近 SRV 纹理池；纯 CopySubresourceRegion，不改动任何 D3D 状态。
+// 纯只读字段转储：绝不调用被扫指针上的任何 COM 方法（杜绝把 .data 指针误判为 vtable 后 QI 引发 E_INVALIDARG）。
+static void dump_one_obj_fields(const char* tag, void* obj, int bytes)
+{
+    if (!obj || (uintptr_t)obj < 0x10000 || bytes > 0x400) return;
+    char line[1024];
+    int pos = snprintf(line, sizeof(line), "字段图 %s obj=%p :", tag, obj);
+    for (UINT off = 0; off < (UINT)bytes && pos < (int)sizeof(line) - 90; off += 8)
+    {
+        void* p = nullptr;
+        if (!safe_read_ptr((const char*)obj + off, &p) || !p || (uintptr_t)p < 0x10000 || (uintptr_t)p > 0x7FFFFFFFFFFFULL) continue;
+        void* vt = nullptr;
+        unsigned long rva = 0;
+        const char* m = nullptr;
+        if (safe_read_ptr(p, &vt) && vt) m = which_module(vt, &rva);
+        if (m)
+            pos += snprintf(line + pos, sizeof(line) - pos, " [%x]->%s+0x%lX(%p)", off, m, rva, p);
+        else
+            pos += snprintf(line + pos, sizeof(line) - pos, " [%x]->heap(%p)", off, p);
+    }
+    logf("%s", line);
+}
+
+static void safe_dump_present_obj_fields(int id, void* self, ULONG_PTR arg2, ULONG_PTR arg3)
+{
+    static DWORD lastMs[4] = {};
+    int slotIdx = id == 47 ? 0 : (id == 15 ? 1 : (id == 51 ? 2 : 3));
+    const DWORD nowMs = GetTickCount();
+    if ((DWORD)(nowMs - lastMs[slotIdx]) < 5000) return;
+    lastMs[slotIdx] = nowMs;
+    char tag[64];
+    snprintf(tag, sizeof(tag), "id=%d self", id);
+    __try { dump_one_obj_fields(tag, self, 0x300); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    snprintf(tag, sizeof(tag), "id=%d arg2", id);
+    __try { dump_one_obj_fields(tag, (void*)arg2, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    snprintf(tag, sizeof(tag), "id=%d arg3", id);
+    __try { dump_one_obj_fields(tag, (void*)arg3, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 static void glass_stamp_open_and_srv_pools(const char* tag)
 {
     if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
@@ -6373,17 +6482,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
     if (id == 6 || id == 15 || id == 47) glass_present_probe(id, self);
-    if (id == 15 || id == 16 || id == 47 || id == 51)
-    {
-        if (on_ctx_thread() && InterlockedCompareExchange(&g_inPayload, 0, 0) == 0)
-        {
-            const LONG prevInS = InterlockedExchange(&g_inPayload, 1);
-            __try { glass_present_object_scan(id, self, arg2, arg3); }
-            __except (EXCEPTION_EXECUTE_HANDLER) {}
-            InterlockedExchange(&g_inPayload, prevInS);
-        }
-        if (id == 15 || id == 47) glass_stamp_open_and_srv_pools(id == 15 ? "Present15" : "ExecPresent47");
-    }
+    if (id == 15 || id == 47) safe_dump_present_obj_fields(id, self, arg2, arg3);
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。

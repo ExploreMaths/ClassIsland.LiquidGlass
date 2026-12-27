@@ -78,7 +78,6 @@ EXTERN g_discTramp67:QWORD
 EXTERN g_discTramp68:QWORD
 EXTERN DwmCtxTick:PROC
 EXTERN DwmCtxPost46:PROC
-EXTERN DwmCtxPost47:PROC
 EXTERN g_trampoline:QWORD
 EXTERN g_ctxOrig12:QWORD
 EXTERN g_ctxOrig13:QWORD
@@ -282,26 +281,7 @@ DwmCtxThunk46 ENDP
 
 DwmCtxThunk47 PROC
     DwmCtxSaveAndCall5 47
-    ; 后置钩子：先执行原 CopyResource(self, dst, src)，再把玻璃条带贴进刚填满的目标。
-    push    r12
-    push    r13
-    push    r14
-    sub     rsp, 70h                    ; 0x18 + 0x70 = 0x88 偏移，rsp 16 字节对齐
-    mov     r12, rcx                    ; selfCtx
-    mov     r13, rdx                    ; dst
-    mov     r14, r8                     ; src
-    call    qword ptr [g_ctxOrig47]
-    sub     rsp, 20h                    ; 原 rsp%16=0，减 0x20 保持 16 对齐并提供 32B shadow space
-    mov     rcx, r12
-    mov     rdx, r13
-    mov     r8, r14
-    call    DwmCtxPost47
-    add     rsp, 20h
-    add     rsp, 70h
-    pop     r14
-    pop     r13
-    pop     r12
-    ret
+    jmp     qword ptr [g_ctxOrig47]
 DwmCtxThunk47 ENDP
 
 DwmCtxThunk57 PROC
