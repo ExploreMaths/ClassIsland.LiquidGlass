@@ -569,6 +569,14 @@ static void* g_slotBindCtx = nullptr;
 // 每次登记目标切换时的命中序列：定位换壁纸后 DWM 是在帧内哪个阶段绑定新/旧目标的。
 static void log_target_switch_context(const char* tag, void* tex, UINT w, UINT h);
 
+// 已见过的精确屏幕尺寸后备缓冲（ID3D11Resource* 接口地址，仅作指针比对不重复 AddRef）：
+// 出现至少 1 张后，回退路径拒绝切到高度多 32 行的中间合成画布，避免每帧跨尺寸重建管线。
+static void* g_exactBbPool[16] = {};
+static volatile LONG g_exactBbN = 0;
+// 已见过的主画布（1472）资源接口地址池：供 Present 对象字段扫描比对。
+static void* g_tallMasterPool[16] = {};
+static volatile LONG g_tallMasterN = 0;
+
 static UINT screen_metrics_width();
 static UINT screen_metrics_height();
 
@@ -618,7 +626,7 @@ extern "C" void DwmCtxTick(void* self, int slot)
                 D3D11_TEXTURE2D_DESC md = {};
                 mst->GetDesc(&md);
                 const UINT scrW = screen_metrics_width(), scrH = screen_metrics_height();
-                if (scrW > 0 && scrH > 0 && md.Width == scrW && md.Height >= scrH && md.Height <= scrH + 64 &&
+                if (scrW > 0 && scrH > 0 && md.Width == scrW && md.Height > scrH && md.Height <= scrH + 64 &&
                     (md.Format == DXGI_FORMAT_B8G8R8A8_UNORM || md.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
                     md.SampleDesc.Count == 1)
                 {
@@ -630,6 +638,12 @@ extern "C" void DwmCtxTick(void* self, int slot)
                         if (oldM) oldM->Release();
                     }
                     InterlockedExchange(&g_cleanMasterTick, (LONG)GetTickCount());
+                    {
+                        LONG nTm = InterlockedCompareExchange(&g_tallMasterN, 0, 0);
+                        bool fTm = false;
+                        for (LONG i = 0; i < nTm && i < 16; i++) if (g_tallMasterPool[i] == src) fTm = true;
+                        if (!fTm && nTm < 16) { g_tallMasterPool[nTm] = src; InterlockedIncrement(&g_tallMasterN); }
+                    }
                 }
                 mst->Release();
             }
@@ -716,6 +730,11 @@ extern "C" void DwmCtxTick(void* self, int slot)
                     (bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || bd.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
                     bTex != g_cleanMasterTex)
                 {
+                    LONG nEx = InterlockedCompareExchange(&g_exactBbN, 0, 0);
+                    bool foundEx = false;
+                    for (LONG i = 0; i < nEx && i < 16; i++) if (g_exactBbPool[i] == bRes) foundEx = true;
+                    if (!foundEx && nEx < 16) { g_exactBbPool[nEx] = bRes; InterlockedIncrement(&g_exactBbN); }
+
                     if (g_lastScreenBbTex != bTex)
                     {
                         bTex->AddRef();
@@ -2928,7 +2947,8 @@ static bool glass_switch_target(ID3D11RenderTargetView* rtv)
     const bool heightAligned = screenW > 0 && screenH > 0 && desc.Width == screenW &&
                                desc.Height > screenH && desc.Height <= screenH + 32;
     const bool fmtOk = desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM;
-    if ((!screenSized && !heightAligned) || !fmtOk || desc.SampleDesc.Count > 1)
+    const bool exactPoolReady = InterlockedCompareExchange(&g_exactBbN, 0, 0) > 0;
+    if ((!screenSized && (!heightAligned || exactPoolReady)) || !fmtOk || desc.SampleDesc.Count > 1)
     {
         const LONG r = InterlockedIncrement(&g_targetRejects);
         if (r <= 12)
@@ -5583,11 +5603,19 @@ extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX
 {
     __try
     {
-        static volatile LONG entryLogs = 0;
-        const LONG en = InterlockedIncrement(&entryLogs);
-        if (en <= 8)
-            logf("拷贝后钩子样本 #%ld self=%p dst=%p src=%p dstX=%lu dstY=%lu master=%p ctx=%p",
-                 (long)en, selfCtx, dst, src, (unsigned long)dstX, (unsigned long)dstY, (void*)g_cleanMasterTex, (void*)g_ctx);
+        static volatile LONG stTot = 0, stSameMasterRaw = 0, stBadXY = 0, stBadDesc = 0, stPipeFail = 0;
+        InterlockedIncrement(&stTot);
+        if (src == (void*)g_cleanMasterTex || (g_cleanMasterTex && src)) InterlockedIncrement(&stSameMasterRaw);
+        if (dstX != 0 || dstY != 0) InterlockedIncrement(&stBadXY);
+        static volatile LONG sumMs = 0;
+        const DWORD nowMs = GetTickCount();
+        LONG prevSum = InterlockedCompareExchange(&sumMs, 0, 0);
+        if ((DWORD)(nowMs - (DWORD)prevSum) > 2000 && InterlockedCompareExchange(&sumMs, (LONG)nowMs, prevSum) == prevSum)
+        {
+            logf("拷贝后统计：总调用=%ld 非0XY=%ld 描不好=%ld 管线未画=%ld 已画累计=%ld exactBbN=%ld tallMasterN=%ld",
+                 (long)stTot, (long)stBadXY, (long)stBadDesc, (long)stPipeFail, (long)g_prePresentDrawCount,
+                 (long)InterlockedCompareExchange(&g_exactBbN, 0, 0), (long)InterlockedCompareExchange(&g_tallMasterN, 0, 0));
+        }
 
         if (!selfCtx || selfCtx != (void*)g_ctx || !g_ctx || !g_dev) return;
         if (!on_ctx_thread()) return;
@@ -5611,12 +5639,22 @@ extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX
             dt->Release();
             return;
         }
+        {
+            D3D11_TEXTURE2D_DESC preD = {};
+            dt->GetDesc(&preD);
+            static volatile LONG preLogs = 0;
+            if (InterlockedIncrement(&preLogs) <= 12)
+                logf("拷贝后主画布命中样本：dst=%p %ux%u bind=0x%x misc=0x%x fmt=%u dstXY=%lu,%lu",
+                     (void*)dt, preD.Width, preD.Height, (unsigned)preD.BindFlags, (unsigned)preD.MiscFlags, (unsigned)preD.Format,
+                     (unsigned long)dstX, (unsigned long)dstY);
+        }
         D3D11_TEXTURE2D_DESC bd = {};
         dt->GetDesc(&bd);
         const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
         if (bd.Width != sw || bd.Height != sh || bd.SampleDesc.Count != 1 ||
             (bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM && bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM))
         {
+            InterlockedIncrement(&stBadDesc);
             st->Release();
             dt->Release();
             return;
@@ -5631,6 +5669,13 @@ extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX
             if (old) old->Release();
             dt->GetDesc(&g_rtDesc);
             const bool drawn = glass_pipe_frame(st);
+            if (!drawn)
+            {
+                static volatile LONG pfLogs = 0;
+                if (InterlockedIncrement(&pfLogs) <= 10)
+                    logf("拷贝后管线未画：dst=%p %ux%u bind=0x%x misc=0x%x fmt=%u",
+                         (void*)dt, bd.Width, bd.Height, (unsigned)bd.BindFlags, (unsigned)bd.MiscFlags, (unsigned)bd.Format);
+            }
             if (drawn)
             {
                 InterlockedExchange(&g_prePresentDrawTick, (LONG)GetTickCount());
@@ -5653,6 +5698,58 @@ extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX
     {
         InterlockedExchange(&g_inPayload, 0);
     }
+}
+
+static void glass_present_probe(int id, void* self)
+{
+    if (!on_ctx_thread() || InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    static volatile LONG cnts[96] = {};
+    const LONG n = InterlockedIncrement(&cnts[id]);
+    if (!(n <= 6 || n == 100 || n == 500 || n == 1500)) return;
+    if (!g_ctx) return;
+    __try
+    {
+        ID3D11RenderTargetView* rtv = nullptr;
+        g_ctx->OMGetRenderTargets(1, &rtv, nullptr);
+        if (rtv)
+        {
+            ID3D11Resource* res = nullptr;
+            rtv->GetResource(&res);
+            ID3D11Texture2D* t = nullptr;
+            if (res && SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+            {
+                D3D11_TEXTURE2D_DESC d = {};
+                t->GetDesc(&d);
+                logf("呈现探针 id=%d #%ld curRT=%p %ux%u bind=0x%x misc=0x%x", id, (long)n, (void*)res, d.Width, d.Height, (unsigned)d.BindFlags, (unsigned)d.MiscFlags);
+                t->Release();
+            }
+            if (res) res->Release();
+            rtv->Release();
+        }
+        else logf("呈现探针 id=%d #%ld curRT=NULL", id, (long)n);
+
+        // 扫描 self 前 0x600 字节：找直接引用已知 1440 后备缓冲或 1472 主画布 ID3D11Resource* 的字段偏移
+        static bool offLogged[3][192] = {};   // 每个 id 记录已打过的偏移（按 off/8 索引），避免刷屏
+        const int ti = (id == 6) ? 0 : (id == 15 ? 1 : 2);
+        int found = 0;
+        for (UINT off = 0; off < 0x600 && found < 8; off += 8)
+        {
+            void* val = nullptr;
+            if (!safe_read_ptr((const char*)self + off, &val) || !val) continue;
+            const char* kind = nullptr;
+            LONG nEx = InterlockedCompareExchange(&g_exactBbN, 0, 0);
+            for (LONG i = 0; i < nEx && i < 16; i++) if (g_exactBbPool[i] == val) kind = "BB1440";
+            LONG nTm = InterlockedCompareExchange(&g_tallMasterN, 0, 0);
+            for (LONG i = 0; i < nTm && i < 16; i++) if (g_tallMasterPool[i] == val) kind = "MASTER1472";
+            if (kind && !offLogged[ti][off / 8])
+            {
+                offLogged[ti][off / 8] = true;
+                found++;
+                logf("呈现探针对象引用 id=%d self=%p +0x%x -> %s texRes=%p", id, self, off, kind, val);
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
@@ -5714,6 +5811,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
+    if (id == 6 || id == 15 || id == 47) glass_present_probe(id, self);
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
