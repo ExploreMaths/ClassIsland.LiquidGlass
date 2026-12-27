@@ -6291,19 +6291,83 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
 }
 
 static ID3D11Texture2D* g_beaconLimeTex = nullptr;
+static void* g_realScVt = nullptr;
+static void* g_realScPresentFn = nullptr;
+
+static bool fast_read_ptr(const void* addr, void** out)
+{
+    if (!addr || (uintptr_t)addr < 0x10000 || (uintptr_t)addr > 0x7FFFFFFFFFFFULL) return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(addr, &mbi, sizeof(mbi)) == 0) return false;
+    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_NOACCESS | PAGE_GUARD))) return false;
+    __try { *out = *(void* const*)addr; return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+static bool init_real_sc_calib()
+{
+    if (g_realScPresentFn) return true;
+    if (!g_dev) return false;
+    const LONG prevIn = InterlockedCompareExchange(&g_inPayload, 0, 0);
+    InterlockedExchange(&g_inPayload, 1);
+    IDXGIDevice* dxgiDev = nullptr;
+    IDXGIAdapter* ad = nullptr;
+    IDXGIFactory2* fac = nullptr;
+    IDXGISwapChain1* sc1 = nullptr;
+    HWND hWnd = nullptr;
+    __try
+    {
+        if (SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) && dxgiDev)
+        {
+            WNDCLASSA wc = {}; wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "LGScTmpClsCal";
+            if (!GetClassInfoA(wc.hInstance, wc.lpszClassName, &wc)) RegisterClassA(&wc);
+            hWnd = CreateWindowExA(0, wc.lpszClassName, "", WS_POPUP, 0, 0, 64, 64, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+            if (hWnd && SUCCEEDED(dxgiDev->GetAdapter(&ad)) && ad &&
+                SUCCEEDED(ad->GetParent(__uuidof(IDXGIFactory2), (void**)&fac)) && fac)
+            {
+                DXGI_SWAP_CHAIN_DESC1 sd = {};
+                sd.Width = 64; sd.Height = 64; sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+                sd.SampleDesc.Count = 1; sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                sd.BufferCount = 2; sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD; sd.AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED;
+                if (SUCCEEDED(fac->CreateSwapChainForHwnd(g_dev, hWnd, &sd, nullptr, nullptr, &sc1)) && sc1)
+                {
+                    void* vt = nullptr;
+                    if (fast_read_ptr(sc1, &vt) && vt)
+                    {
+                        void* fnP = nullptr;
+                        if (fast_read_ptr((const char*)vt + 8 * sizeof(void*), &fnP) && fnP)
+                        {
+                            g_realScVt = vt;
+                            g_realScPresentFn = fnP;
+                            unsigned long vrva = 0;
+                            const char* vm = which_module(vt, &vrva);
+                            unsigned long prva = 0;
+                            const char* pm = which_module(fnP, &prva);
+                            logf("真交换链校准成功：vt=%p(%s+0x%lX) PresentFn=%p(%s+0x%lX)", vt, vm ? vm : "?", vrva, fnP, pm ? pm : "?", prva);
+                        }
+                    }
+                    sc1->Release();
+                }
+            }
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    if (hWnd) DestroyWindow(hWnd);
+    if (fac) fac->Release();
+    if (ad) ad->Release();
+    if (dxgiDev) dxgiDev->Release();
+    InterlockedExchange(&g_inPayload, prevIn);
+    return g_realScPresentFn != nullptr;
+}
+
 static bool vtable_in_dxgi(void* q, void** outVt)
 {
     if (!q || (uintptr_t)q < 0x10000 || (uintptr_t)q > 0x7FFFFFFFFFFFULL || ((uintptr_t)q & 7) != 0) return false;
+    if (!g_realScPresentFn) return false;
     void* vt = nullptr;
-    if (!safe_read_ptr(q, &vt) || !vt) return false;
-    unsigned long rva = 0;
-    const char* mn = which_module(vt, &rva);
-    if (!mn || _stricmp(mn, "dxgi.dll") != 0) return false;
-    void *f8 = nullptr, *f9 = nullptr;
-    if (!safe_read_ptr((const char*)vt + 8 * sizeof(void*), &f8) ||
-        !safe_read_ptr((const char*)vt + 9 * sizeof(void*), &f9) ||
-        !f8 || !f9) return false;
-    if (!ptr_is_exec_any_module(f8) || !ptr_is_exec_any_module(f9)) return false;
+    if (!fast_read_ptr(q, &vt) || !vt) return false;
+    void* f8 = nullptr;
+    if (!fast_read_ptr((const char*)vt + 8 * sizeof(void*), &f8) || f8 != g_realScPresentFn) return false;
     if (outVt) *outVt = vt;
     return true;
 }
@@ -6312,6 +6376,12 @@ static void stamp_real_swapchain_present_bb(void* selfObj, int id)
 {
     if (!selfObj || !on_ctx_thread() || !g_ctx || !g_dev) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (!g_realScPresentFn)
+    {
+        static DWORD lastCalMs = 0;
+        if (GetTickCount() - lastCalMs > 3000) { lastCalMs = GetTickCount(); init_real_sc_calib(); }
+        if (!g_realScPresentFn) return;
+    }
     static DWORD lastMsArr[64] = {};
     DWORD nowMs = GetTickCount();
     if ((DWORD)(nowMs - lastMsArr[id]) < 14) return;
@@ -6321,7 +6391,7 @@ static void stamp_real_swapchain_present_bb(void* selfObj, int id)
     void* scList[16] = {};
     int offList[16] = {};
     int scN = 0;
-    for (ULONG_PTR off = 0x20; off < 0x400; off += 8)
+    for (ULONG_PTR off = 0x08; off < 0x600; off += 8)
     {
         void* q = nullptr;
         if (!safe_read_ptr((const char*)selfObj + off, &q) || !q) continue;
