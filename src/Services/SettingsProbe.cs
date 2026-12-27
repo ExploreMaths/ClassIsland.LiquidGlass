@@ -357,6 +357,7 @@ public static class SettingsProbe
                 return Math.Abs(v - dampTarget) < 0.01 ? null : $"阻尼比 {v:F2}，期望 {dampTarget:F2}";
             }
         });
+        Bool("超级椭圆圆角（Squircle）", _settings.SquircleEnabled, v => _settings.SquircleEnabled = v);
         Bool("色散", _settings.ChromaticAberration, v => _settings.ChromaticAberration = v);
         Bool("深度效果", _settings.DepthEffect, v => _settings.DepthEffect = v);
 

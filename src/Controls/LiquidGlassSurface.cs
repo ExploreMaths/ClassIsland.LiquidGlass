@@ -2541,7 +2541,8 @@ public sealed class LiquidGlassSurface : Control
                 DepthEffect: style.DepthEffect,
                 Scale: scale,
                 ShadowRadius: style.ShadowRadius * scale,
-                HighlightStyle: style.HighlightStyle));
+                HighlightStyle: style.HighlightStyle,
+                Squircle: _settings.SquircleEnabled));
         }
         catch (Exception ex)
         {

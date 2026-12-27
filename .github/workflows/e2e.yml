@@ -1052,6 +1052,20 @@ jobs:
           }
           if (-not (Test-Path $sideReal) -or (Get-Item $sideReal).Length -lt 10000) { throw '侧栏真实截图未生成或疑似空白' }
           Write-Host ("PASS: 侧边栏真实截图已生成（" + (Get-Item $sideReal).Length + " 字节）")
+
+      - name: 校验超级椭圆参数到达着色器端（Issue #15）
+        if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $log) { throw '找不到诊断日志' }
+          $s1 = @(Select-String -Path $log.FullName -Pattern '\[SHADER\] Squircle 参数=1')
+          $s0 = @(Select-String -Path $log.FullName -Pattern '\[SHADER\] Squircle 参数=0')
+          Write-Host "Squircle=1 日志数=$($s1.Count) Squircle=0 日志数=$($s0.Count)"
+          if ($s1.Count -lt 1) { throw '未找到 Squircle=1 参数日志，超级椭圆开关未到达着色器常量缓冲' }
+          Write-Host 'PASS: 超级椭圆开关已传递至着色器参数缓冲'
       - name: Check compositor pacing
         if: always()
         shell: pwsh

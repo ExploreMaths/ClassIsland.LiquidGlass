@@ -30,7 +30,8 @@ internal readonly record struct BackdropStyle(
     bool DepthEffect,
     double Scale,
     double ShadowRadius,
-    HighlightStyle HighlightStyle);
+    HighlightStyle HighlightStyle,
+    bool Squircle = false);
 
 /// <summary>一条玻璃带：控件局部坐标换算至窗口像素后的矩形与圆角半径。</summary>
 internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, double Opacity = 1.0);
@@ -231,7 +232,7 @@ internal sealed class BackdropWindow : IDisposable
         public float BlurTaps;
         public float BlurStepTex;
         public float BlurSigmaTex;
-        public float Pad1, Pad2;
+        public float Squircle, Pad2;
         public float PointerX, PointerY;
         public float PointerR;
         public float PointerOn;
@@ -242,6 +243,7 @@ internal sealed class BackdropWindow : IDisposable
 
     private readonly IntPtr _hwnd;
     private readonly IntPtr _below;
+    private bool? _lastLoggedSquircle;
     private readonly Thread _thread;
     private readonly ManualResetEventSlim _wake = new(false);
     private readonly object _gate = new();
@@ -620,6 +622,11 @@ internal sealed class BackdropWindow : IDisposable
                 }
             }
 
+            if (parameters.Squircle != _lastLoggedSquircle)
+            {
+                _lastLoggedSquircle = parameters.Squircle;
+                Diagnostics.Log($"[SHADER] Squircle 参数={(parameters.Squircle ? 1 : 0)}");
+            }
             if (rectPx != _rect || parameters != _params || bandsChanged || wasHidden)
             {
                 _rect = rectPx;
@@ -2959,7 +2966,8 @@ internal sealed class BackdropWindow : IDisposable
             BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
             BR4 = BandR(4), BR5 = BandR(5), BR6 = BandR(6), BR7 = BandR(7),
             BandO0 = new Vector4(BandO(0), BandO(1), BandO(2), BandO(3)),
-            BandO1 = new Vector4(BandO(4), BandO(5), BandO(6), BandO(7))
+            BandO1 = new Vector4(BandO(4), BandO(5), BandO(6), BandO(7)),
+            Squircle = _params.Squircle ? 1f : 0f
         };
 
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);

@@ -46,6 +46,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
     private bool _edgeRefraction = true;
+    private bool _squircleEnabled = false;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -193,6 +194,16 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>是否启用弹簧：行宽变化时玻璃形变并回弹。关闭后玻璃宽度即时贴合布局，不再形变。</summary>
+    /// <summary>
+    /// 超级椭圆（Squircle）连续曲率圆角（Issue #15）：开启后折射、边光、阴影与遮罩统一使用 n=4.5 超椭圆几何。
+    /// 默认关闭，保持原有圆弧圆角观感。
+    /// </summary>
+    public bool SquircleEnabled
+    {
+        get => _squircleEnabled;
+        set => Set(ref _squircleEnabled, value);
+    }
+
     public bool WobbleEnabled
     {
         get => _wobbleEnabled;

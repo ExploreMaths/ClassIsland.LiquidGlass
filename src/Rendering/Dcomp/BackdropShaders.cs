@@ -44,7 +44,7 @@ internal static class BackdropShaders
             float BlurTaps;            // 稠密模糊的抽头数（背景趟专用）
             float BlurStepTex;         // 相邻抽头的间隔（背景纹理的 texel）
             float BlurSigmaTex;        // 模糊 sigma（背景纹理的 texel）
-            float Pad1, Pad2;
+            float Squircle, Pad2;
             float PointerX, PointerY;  // 光标位置（屏幕像素）
             float PointerR;            // 需要绕开光标的半径（像素）
             float PointerOn;           // 1=本帧画面里带着光标
@@ -147,9 +147,49 @@ internal static class BackdropShaders
             return BR7;
         }
 
-        // —— 与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）
+        // 超级椭圆（Squircle，n=4.5）圆角：在角区用超椭圆隐式曲线 (x/r)^n+(y/r)^n=1，
+        // 端点处与直边相切且曲率趋于 0（G2 连续曲率过渡），无圆弧圆角的曲率跳变。
+        float sdSuperellipseRounded(float2 coord, float2 halfSize, float r)
+        {
+            r = clamp(r, 0.5, min(halfSize.x, halfSize.y));
+            float2 q = abs(coord) - max(halfSize - r, 0.0);
+            float sdBox = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+            if (q.x <= 0.0 || q.y <= 0.0) return sdBox;
+            const float n = 4.5;
+            float u = max(q.x / r, 1e-4);
+            float v = max(q.y / r, 1e-4);
+            float F = pow(u, n) + pow(v, n) - 1.0;
+            float2 g = float2(n * pow(u, n - 1.0) / r, n * pow(v, n - 1.0) / r);
+            float sdNew = F / max(length(g), 1e-5);
+            return lerp(sdBox, sdNew, saturate(min(q.x, q.y)));
+        }
+
+        float2 gradSuperellipseRounded(float2 coord, float2 halfSize, float r)
+        {
+            r = clamp(r, 0.5, min(halfSize.x, halfSize.y));
+            float2 q = abs(coord) - max(halfSize - r, 0.0);
+            float2 sg = sign(coord);
+            if (q.x <= 0.0 || q.y <= 0.0)
+            {
+                float2 m = max(q, 0.0);
+                float len = length(m);
+                if (len < 1e-5)
+                {
+                    float gx = q.x >= q.y ? 1.0 : 0.0;
+                    return sg * float2(gx, 1.0 - gx);
+                }
+                return sg * m / len;
+            }
+            const float n = 4.5;
+            float u = max(q.x / r, 1e-4);
+            float v = max(q.y / r, 1e-4);
+            return normalize(float2(n * pow(u, n - 1.0) / r, n * pow(v, n - 1.0) / r) * sg + float2(1e-6, 1e-6));
+        }
+
+        // —— 与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）；Squircle>0.5 时统一走超椭圆
         float sdRoundedRect(float2 coord, float2 halfSize, float r)
         {
+            if (Squircle > 0.5) return sdSuperellipseRounded(coord, halfSize, r);
             float2 cornerCoord = abs(coord) - (halfSize - r);
             float outside = length(max(cornerCoord, 0.0)) - r;
             float inside = min(max(cornerCoord.x, cornerCoord.y), 0.0);
@@ -158,6 +198,7 @@ internal static class BackdropShaders
 
         float2 gradSdRoundedRect(float2 coord, float2 halfSize, float r)
         {
+            if (Squircle > 0.5) return gradSuperellipseRounded(coord, halfSize, r);
             float2 cornerCoord = abs(coord) - (halfSize - r);
             if (cornerCoord.x >= 0.0 || cornerCoord.y >= 0.0)
             {

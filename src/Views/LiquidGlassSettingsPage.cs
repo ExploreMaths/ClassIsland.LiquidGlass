@@ -126,6 +126,11 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             backgroundTransitionBox);
         panel.Children.Add(backgroundTransitionRow);
 
+        panel.Children.Add(ToggleRow("超级椭圆圆角（Squircle）",
+            "开启后玻璃圆角采用连续曲率超级椭圆轮廓，直线与圆角衔接更柔和饱满（果味圆角）；折射、边光、内阴影与投影同步使用该轮廓。",
+            "\uE73F",
+            v => _settings.SquircleEnabled = v, _settings.SquircleEnabled));
+
         var customSection = BuildCustomSection();
         panel.Children.Add(customSection);
 
@@ -381,6 +386,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         _settings.ChromaticAberration = defaults.ChromaticAberration;
         _settings.DepthEffect = defaults.DepthEffect;
         _settings.AdaptiveForeground = defaults.AdaptiveForeground;
+        _settings.SquircleEnabled = defaults.SquircleEnabled;
 
         Rebuild();
     }
