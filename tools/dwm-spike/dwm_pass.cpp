@@ -6319,9 +6319,21 @@ static bool init_real_sc_calib()
     {
         if (SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgiDev)) && dxgiDev)
         {
-            WNDCLASSA wc = {}; wc.lpfnWndProc = DefWindowProcA; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "LGScTmpClsCal";
-            if (!GetClassInfoA(wc.hInstance, wc.lpszClassName, &wc)) RegisterClassA(&wc);
-            hWnd = CreateWindowExA(0, wc.lpszClassName, "", WS_POPUP, 0, 0, 64, 64, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+            HMODULE u32 = GetModuleHandleA("user32.dll");
+            if (u32)
+            {
+                typedef WNDPROC (WINAPI *PFN_DWP)(HWND, UINT, WPARAM, LPARAM);
+                PFN_DWP fnDwp = (PFN_DWP)GetProcAddress(u32, "DefWindowProcA");
+                auto fnReg = (ATOM (WINAPI*)(const WNDCLASSA*))GetProcAddress(u32, "RegisterClassA");
+                auto fnCls = (BOOL (WINAPI*)(HINSTANCE, LPCSTR, LPWNDCLASSA))GetProcAddress(u32, "GetClassInfoA");
+                auto fnCre = (HWND (WINAPI*)(DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID))GetProcAddress(u32, "CreateWindowExA");
+                if (fnDwp && fnReg && fnCls && fnCre)
+                {
+                    WNDCLASSA wc = {}; wc.lpfnWndProc = fnDwp; wc.hInstance = GetModuleHandleA(nullptr); wc.lpszClassName = "LGScTmpClsCal";
+                    if (!fnCls(wc.hInstance, wc.lpszClassName, &wc)) fnReg(&wc);
+                    hWnd = fnCre(0, wc.lpszClassName, "", WS_POPUP, 0, 0, 64, 64, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+                }
+            }
             if (hWnd && SUCCEEDED(dxgiDev->GetAdapter(&ad)) && ad &&
                 SUCCEEDED(ad->GetParent(__uuidof(IDXGIFactory2), (void**)&fac)) && fac)
             {
@@ -6352,7 +6364,11 @@ static bool init_real_sc_calib()
         }
     }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
-    if (hWnd) DestroyWindow(hWnd);
+    if (hWnd)
+    {
+        HMODULE u32 = GetModuleHandleA("user32.dll");
+        if (u32) { auto fnDes = (BOOL (WINAPI*)(HWND))GetProcAddress(u32, "DestroyWindow"); if (fnDes) fnDes(hWnd); }
+    }
     if (fac) fac->Release();
     if (ad) ad->Release();
     if (dxgiDev) dxgiDev->Release();
