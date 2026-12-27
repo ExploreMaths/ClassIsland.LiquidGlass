@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>ShaderCacheCheck</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Rendering/Dcomp/HlslCompiler.cs" Link="HlslCompiler.cs" />
+    <Compile Include="../../src/Rendering/Dcomp/BackdropShaders.cs" Link="BackdropShaders.cs" />
+  </ItemGroup>
+</Project>

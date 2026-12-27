@@ -269,6 +269,20 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           Compress-Archive -Path "$dst/*" -DestinationPath "out/ClassIsland.LiquidGlass.cipx" -Force
 
+      - name: 校验着色器 DXBC 磁盘与内存缓存（Issue #9）
+        shell: pwsh
+        run: |
+          $cache = Join-Path $env:RUNNER_TEMP "lg-shader-cache-e2e"
+          if (Test-Path $cache) { Remove-Item $cache -Recurse -Force }
+          $manifest = Join-Path $cache "expected.sha256"
+          New-Item -ItemType Directory -Force $cache | Out-Null
+          Remove-Item $manifest -ErrorAction SilentlyContinue
+          dotnet build tools/shader-cache-check -c Release -v q -m:1 --nologo
+          if ($LASTEXITCODE -ne 0) { throw "shader-cache-check 编译失败" }
+          dotnet run --project tools/shader-cache-check -c Release --no-build -- cold $cache $manifest
+          if ($LASTEXITCODE -ne 0) { throw "着色器缓存冷启动写入/内存缓存阶段失败" }
+          dotnet run --project tools/shader-cache-check -c Release --no-build -- warm $cache $manifest
+          if ($LASTEXITCODE -ne 0) { throw "着色器缓存跨进程命中/自愈阶段失败" }
       - name: Download ClassIsland (official portable)
         shell: pwsh
         run: |
@@ -991,6 +1005,27 @@ jobs:
           Write-Host ("PASS: 亮度采样区域全部落在玻璃窗口内（{0} 条）" -f $geo.Count)
 
 
+      - name: 校验插件着色器缓存日志已产出（Issue #9）
+        if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $log) { throw '找不到诊断日志，无法校验着色器缓存统计' }
+          $lines = @(Select-String -Path $log.FullName -Pattern '\[SHADER\] 7 个着色器就绪')
+          if ($lines.Count -lt 1) { throw '诊断日志缺少 [SHADER] 7 个着色器就绪 统计行' }
+          $line = $lines[-1].Line
+          Write-Host $line
+          $m = [regex]::Match($line, '内存命中=(\d+) 磁盘命中=(\d+) 现场编译=(\d+)')
+          if (-not $m.Success) { throw '无法解析 [SHADER] 统计字段' }
+          $mem = [int]$m.Groups[1].Value; $disk = [int]$m.Groups[2].Value; $comp = [int]$m.Groups[3].Value
+          if (($mem + $disk + $comp) -ne 7) { throw "7 个着色器计数之和应为 7：mem=$mem disk=$disk comp=$comp" }
+          $cacheDir = Join-Path $dir "ShaderCache"
+          $dxbcCount = @(Get-ChildItem $cacheDir -Filter *.dxbc -ErrorAction SilentlyContinue).Count
+          Write-Host "ShaderCache 目录内 .dxbc 文件数=$dxbcCount"
+          if ($dxbcCount -lt 7) { throw "ShaderCache 目录缓存文件不足 7 个：$dxbcCount" }
+          Write-Host 'PASS: 插件 7 个着色器均写入磁盘缓存并记录了命中统计'
       - name: 校验设置项实时性与主界面显隐联动
         if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
         shell: pwsh

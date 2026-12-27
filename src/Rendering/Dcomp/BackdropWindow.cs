@@ -500,6 +500,8 @@ internal sealed class BackdropWindow : IDisposable
             dcomp.Commit();
 
             Diagnostics.Log("[INIT] 步骤：编译着色器");
+            var shaderSw = System.Diagnostics.Stopwatch.StartNew();
+            long c0 = HlslCompiler.CompileCount, d0 = HlslCompiler.DiskHitCount, m0 = HlslCompiler.MemHitCount, ms0 = HlslCompiler.D3DCompileMilliseconds;
             var vs = CompileVs(device, BackdropShaders.Common, BackdropShaders.VertexEntry);
             var psDown = CompilePs(device, BackdropShaders.Common, BackdropShaders.DownEntry);
             var psBlur = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurEntry);
@@ -507,6 +509,8 @@ internal sealed class BackdropWindow : IDisposable
             var psComposite = CompilePs(device, BackdropShaders.Common, BackdropShaders.CompositeEntry);
             var psShadow = CompilePs(device, BackdropShaders.Common, BackdropShaders.ShadowEntry);
             var psInner = CompilePs(device, BackdropShaders.Common, BackdropShaders.InnerEntry);
+            shaderSw.Stop();
+            Diagnostics.Log($"[SHADER] 7 个着色器就绪：总耗时={shaderSw.ElapsedMilliseconds}ms D3DCompile耗时={HlslCompiler.D3DCompileMilliseconds - ms0}ms 内存命中={HlslCompiler.MemHitCount - m0} 磁盘命中={HlslCompiler.DiskHitCount - d0} 现场编译={HlslCompiler.CompileCount - c0}");
 
             Diagnostics.Log("[INIT] 步骤：采样器");
             var sampler = device.CreateSamplerState(new SamplerDescription
