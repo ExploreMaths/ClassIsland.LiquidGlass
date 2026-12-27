@@ -4258,7 +4258,7 @@ extern "C" void DwmPassTick(void* self)
 
     STAGE("pipe-begin");
     InterlockedExchange(&g_inPayload, 1);
-    ID3D11Texture2D* cleanBlurSrc = (g_cleanMasterTex && (DWORD)(GetTickCount() - (DWORD)g_cleanMasterTick) < 1500) ? g_cleanMasterTex : nullptr;
+    ID3D11Texture2D* cleanBlurSrc = g_cleanMasterTex; // 永远只用从不写入的主画布，绝不回退采样 g_rtTex 防自采
     const bool drawn = glass_pipe_frame(cleanBlurSrc);
     InterlockedExchange(&g_inPayload, 0);
     if (drawn) glass_trace_push(101);
@@ -5486,20 +5486,8 @@ static bool stamp_postcopy_mag(ID3D11Texture2D* dst, ULONG_PTR dstX, ULONG_PTR d
 
 extern "C" void DwmCtxPost46(void* selfCtx, void* dst, void* src, ULONG_PTR dstX, ULONG_PTR dstY)
 {
+    (void)selfCtx; (void)dst; (void)src; (void)dstX; (void)dstY;
     glass_trace_push(120);
-    if (!dst || !src || dst == src || selfCtx != (void*)g_ctx) return;
-    if (!g_ready || !g_dev || glass_device_gone() || InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    ID3D11Texture2D* dt = nullptr;
-    if (FAILED(((IUnknown*)dst)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&dt)) || !dt) return;
-    UINT srcH = 0;
-    bool srcIsMaster = (src == (void*)g_cleanMasterTex);
-    ID3D11Texture2D* st = nullptr;
-    if (SUCCEEDED(((IUnknown*)src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&st)) && st)
-    {
-        D3D11_TEXTURE2D_DESC sd = {}; st->GetDesc(&sd); srcH = sd.Height; st->Release();
-    }
-    stamp_postcopy_mag(dt, dstX, dstY, srcIsMaster, srcH);
-    dt->Release();
 }
 
 // 按目标纹理节流的条带贴入（每 16ms 最多贴一次同一目标，避免高频拷贝拖慢 DWM）。
@@ -5679,7 +5667,7 @@ static bool glass_stamp_out_to(ID3D11Texture2D* dst)
     if (!dst || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return false;
     const bool masterFresh = (g_cleanMasterTex && (DWORD)(GetTickCount() - (DWORD)g_cleanMasterTick) < 1500);
     if (dst == g_cleanMasterTex || glass_is_own_texture(dst)) return false;
-    if (dst == g_rtTex && !masterFresh) return false;
+    (void)masterFresh;
     D3D11_TEXTURE2D_DESC dd = {};
     dst->GetDesc(&dd);
     if (dd.Width != g_pipe.W || dd.Height < g_pipe.H / 2 || dd.SampleDesc.Count != 1 ||
@@ -6192,6 +6180,7 @@ static bool stamp_beacon_to(ID3D11Texture2D* dst)
 
 static void stamp_strict_vpool(const char* tag, int idForRate)
 {
+    (void)tag; (void)idForRate; return;
     if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0 || glass_device_gone()) return;
     static DWORD lastMsArr[64] = {};
@@ -6301,6 +6290,133 @@ static void stamp_strict_vpool(const char* tag, int idForRate)
     }
 }
 
+static ID3D11Texture2D* g_beaconLimeTex = nullptr;
+static bool vtable_in_dxgi(void* q, void** outVt)
+{
+    if (!q || (uintptr_t)q < 0x10000 || (uintptr_t)q > 0x7FFFFFFFFFFFULL || ((uintptr_t)q & 7) != 0) return false;
+    void* vt = nullptr;
+    if (!safe_read_ptr(q, &vt) || !vt) return false;
+    unsigned long rva = 0;
+    const char* mn = which_module(vt, &rva);
+    if (!mn || _stricmp(mn, "dxgi.dll") != 0) return false;
+    void *f8 = nullptr, *f9 = nullptr;
+    if (!safe_read_ptr((const char*)vt + 8 * sizeof(void*), &f8) ||
+        !safe_read_ptr((const char*)vt + 9 * sizeof(void*), &f9) ||
+        !f8 || !f9) return false;
+    if (!ptr_is_exec_any_module(f8) || !ptr_is_exec_any_module(f9)) return false;
+    if (outVt) *outVt = vt;
+    return true;
+}
+
+static void stamp_real_swapchain_present_bb(void* selfObj, int id)
+{
+    if (!selfObj || !on_ctx_thread() || !g_ctx || !g_dev) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    static DWORD lastMsArr[64] = {};
+    DWORD nowMs = GetTickCount();
+    if ((DWORD)(nowMs - lastMsArr[id]) < 14) return;
+    lastMsArr[id] = nowMs;
+
+    // Pure memory field scan (NO QueryInterface on DWM objects) for dxgi.dll swapchain pointers
+    void* scList[16] = {};
+    int offList[16] = {};
+    int scN = 0;
+    for (ULONG_PTR off = 0x20; off < 0x400; off += 8)
+    {
+        void* q = nullptr;
+        if (!safe_read_ptr((const char*)selfObj + off, &q) || !q) continue;
+        if (!vtable_in_dxgi(q, nullptr)) continue;
+        bool dup = false;
+        for (int k = 0; k < scN; k++) if (scList[k] == q) { dup = true; break; }
+        if (!dup && scN < 16) { scList[scN] = q; offList[scN] = (int)off; scN++; }
+    }
+
+    const LONG prevIn = InterlockedCompareExchange(&g_inPayload, 0, 0);
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        // Build lime beacon texture once
+        if (!g_beaconLimeTex && g_beaconLimeTex != (ID3D11Texture2D*)0x1)
+        {
+            D3D11_TEXTURE2D_DESC td = {};
+            td.Width = 2560; td.Height = 20; td.MipLevels = 1; td.ArraySize = 1;
+            td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1;
+            td.Usage = D3D11_USAGE_DEFAULT;
+            ID3D11Texture2D* bt = nullptr;
+            if (SUCCEEDED(g_dev->CreateTexture2D(&td, nullptr, &bt)) && bt)
+            {
+                unsigned char* px = new unsigned char[2560 * 20 * 4];
+                for (int i = 0; i < 2560 * 20; i++) { px[i*4+0] = 0; px[i*4+1] = 255; px[i*4+2] = 0; px[i*4+3] = 255; }
+                D3D11_BOX bb = {0, 0, 0, 2560, 20, 1};
+                g_ctx->UpdateSubresource(bt, 0, &bb, px, 2560 * 4, 0);
+                delete[] px;
+                g_beaconLimeTex = bt;
+            }
+            else g_beaconLimeTex = (ID3D11Texture2D*)0x1; // sentinel failure
+        }
+
+        for (int k = 0; k < scN; k++)
+        {
+            IDXGISwapChain* sc = (IDXGISwapChain*)scList[k];
+            ID3D11Texture2D* bb = nullptr;
+            ID3D11Texture2D* bb1 = nullptr;
+            __try
+            {
+                HRESULT hr0 = sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb);
+                HRESULT hr1 = sc->GetBuffer(1, __uuidof(ID3D11Texture2D), (void**)&bb1);
+                if (FAILED(hr0) || !bb)
+                {
+                    static LONG failLogN = 0;
+                    if (InterlockedIncrement(&failLogN) <= 12)
+                        logf("交换链 GetBuffer(0) 失败 hr=0x%08X sc=%p（self+0x%x）", (unsigned)hr0, sc, offList[k]);
+                    if (bb1) bb1->Release();
+                    continue;
+                }
+                D3D11_TEXTURE2D_DESC d = {};
+                bb->GetDesc(&d);
+                static void* seenBb[32] = {};
+                static int seenBbN = 0;
+                bool seen = false;
+                for (int z = 0; z < seenBbN; z++) if (seenBb[z] == (void*)bb) { seen = true; break; }
+                if (!seen)
+                {
+                    if (seenBbN < 32) seenBb[seenBbN++] = (void*)bb;
+                    DXGI_SWAP_CHAIN_DESC sdd = {};
+                    __try { sc->GetDesc(&sdd); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                    logf("真交换链后备缓冲 #%d：id=%d self+0x%x sc=%p bb=%p bb1=%p %ux%u misc=0x%x bind=0x%x fmt=%u bufs=%u effect=%u hwnd=%p hr1=0x%X",
+                         seenBbN, id, offList[k], (void*)sc, (void*)bb, (void*)bb1, d.Width, d.Height,
+                         (unsigned)d.MiscFlags, (unsigned)d.BindFlags, (unsigned)d.Format,
+                         (unsigned)sdd.BufferCount, (unsigned)sdd.SwapEffect, (void*)sdd.OutputWindow, (unsigned)hr1);
+                }
+
+                if (bb != g_cleanMasterTex && !glass_is_own_texture(bb) &&
+                    d.Usage == D3D11_USAGE_DEFAULT && !(d.MiscFlags & 0x200) && d.SampleDesc.Count == 1 &&
+                    d.Width >= 1920 && d.Height >= 1000 &&
+                    (d.Format == DXGI_FORMAT_B8G8R8A8_UNORM || d.Format == DXGI_FORMAT_R8G8B8A8_UNORM))
+                {
+                    // 1) lime beacon at very top-left 20px strip (proof of screen backbuffer)
+                    if (g_beaconLimeTex && (uintptr_t)g_beaconLimeTex != 1)
+                    {
+                        D3D11_BOX b = {0, 0, 0, d.Width < 1200 ? d.Width : 1200, 20, 1};
+                        g_ctx->CopySubresourceRegion(bb, 0, 0, 0, 0, g_beaconLimeTex, 0, &b);
+                    }
+                    // 2) fresh glass computed from clean bb BEFORE stamping glass into bb, then stamped into bb
+                    if (glass_pipe_frame(bb))
+                    {
+                        InterlockedExchange(&g_inPayload, 1);
+                        __try { glass_stamp_out_to(bb); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+                    }
+                }
+                bb->Release();
+                if (bb1) bb1->Release();
+            }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    InterlockedExchange(&g_inPayload, prevIn);
+}
+
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
@@ -6368,6 +6484,8 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
         if (tNow - lastTidLog[id] > 5000) { lastTidLog[id] = tNow; logf("钩子线程核对 id=%d tid=%lu ctxTid=%ld on_ctx=%d", id, GetCurrentThreadId(), (long)InterlockedCompareExchange(&g_ctxTid,0,0), on_ctx_thread() ? 1 : 0); }
         stamp_strict_vpool(id == 15 ? "Present15" : (id == 47 ? "Exec47" : "Overlay6"), id);
     }
+    if (id == 15 || id == 47)
+        stamp_real_swapchain_present_bb(self, id);
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
