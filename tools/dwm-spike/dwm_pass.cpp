@@ -812,6 +812,14 @@ static void hook_context_slots(ID3D11DeviceContext* ctx)
         st = MH_EnableHook(fn);
         logf("槽位 %d 已挂接 %p（跳板 %p，启用 %d）", it.slot, fn, *it.tramp, (int)st);
     }
+
+    void* fnSrv = nullptr;
+    if (safe_read_ptr((const char*)vt + 8 * 8, &fnSrv) && fnSrv)
+    {
+        MH_STATUS cs = MH_CreateHook(fnSrv, (LPVOID)&DwmPSSetSRVThunk, (LPVOID*)&g_pssetSrvOrig);
+        MH_STATUS es = cs == MH_OK ? MH_EnableHook(fnSrv) : cs;
+        logf("PSSetShaderResources(槽8) 挂钩 目标=%p 创建=%d 启用=%d", fnSrv, (int)cs, (int)es);
+    }
 }
 
 /// DWM 在换壁纸等时机可能重建呈现用的 D3D11 设备：新设备的上下文实现地址与旧设备不同，
@@ -860,6 +868,149 @@ static HRESULT STDMETHODCALLTYPE DwmCreateTex2DThunk(ID3D11Device* self, const D
     }
     return hr;
 }
+// 打开共享资源钩子（普通 C++ 原型 MinHook，直接调 trampoline）：捕获 DWM 为显示链打开的 NT 句柄共享表面。
+typedef HRESULT (STDMETHODCALLTYPE *OpenSharedFn)(void* self, HANDLE hRes, REFIID riid, void** ppRes);
+static OpenSharedFn g_openSharedOrig = nullptr;
+static OpenSharedFn g_openShared1Orig = nullptr;
+
+struct OpenSharedEnt { ID3D11Texture2D* tex; };
+static ID3D11Texture2D* g_openSharedPool[128] = {};
+static volatile LONG g_openSharedN = 0;
+
+static void record_open_shared_tex(void* pRes)
+{
+    if (!pRes) return;
+    ID3D11Texture2D* t = nullptr;
+    __try
+    {
+        if (FAILED(((IUnknown*)pRes)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t) return;
+        D3D11_TEXTURE2D_DESC d = {};
+        t->GetDesc(&d);
+        const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
+        if (sw && d.Width == sw && (d.Height == sh || d.Height == sh + 32) && d.Usage == D3D11_USAGE_DEFAULT)
+        {
+            bool found = false;
+            for (LONG i = 0; i < InterlockedCompareExchange(&g_openSharedN, 0, 0) && i < 128; i++)
+                if (g_openSharedPool[i] == t) { found = true; break; }
+            if (!found)
+            {
+                const LONG pos = InterlockedIncrement(&g_openSharedN) - 1;
+                if (pos < 128)
+                {
+                    t->AddRef();
+                    g_openSharedPool[pos] = t;
+                    logf("打开共享纹理入池 #%ld：%p %ux%u bind=0x%x misc=0x%x fmt=%u",
+                         (long)(pos + 1), (void*)t, d.Width, d.Height, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Format);
+                }
+            }
+        }
+        t->Release();
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
+static HRESULT STDMETHODCALLTYPE DwmOpenSharedThunk(void* self, HANDLE hRes, REFIID riid, void** ppRes)
+{
+    const HRESULT hr = g_openSharedOrig(self, hRes, riid, ppRes);
+    if (SUCCEEDED(hr) && ppRes && *ppRes) record_open_shared_tex(*ppRes);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE DwmOpenShared1Thunk(void* self, HANDLE hRes, REFIID riid, void** ppRes)
+{
+    const HRESULT hr = g_openShared1Orig(self, hRes, riid, ppRes);
+    if (SUCCEEDED(hr) && ppRes && *ppRes) record_open_shared_tex(*ppRes);
+    return hr;
+}
+static void hook_open_shared_on_dev()
+{
+    if (!g_dev || !g_texVt) return;
+    void* fn28 = nullptr;
+    if (safe_read_ptr((const char*)g_texVt + 28 * 8, &fn28) && fn28)
+    {
+        MH_STATUS cs = MH_CreateHook(fn28, (LPVOID)&DwmOpenSharedThunk, (LPVOID*)&g_openSharedOrig);
+        MH_STATUS es = cs == MH_OK ? MH_EnableHook(fn28) : cs;
+        logf("OpenSharedResource 挂钩 目标=%p 创建=%d 启用=%d", fn28, (int)cs, (int)es);
+    }
+    ID3D11Device1* d1 = nullptr;
+    if (SUCCEEDED(g_dev->QueryInterface(__uuidof(ID3D11Device1), (void**)&d1)) && d1)
+    {
+        void** vt1 = *(void***)d1;
+        void* fn48 = nullptr;
+        if (safe_read_ptr((const char*)vt1 + 48 * 8, &fn48) && fn48)
+        {
+            MH_STATUS cs = MH_CreateHook(fn48, (LPVOID)&DwmOpenShared1Thunk, (LPVOID*)&g_openShared1Orig);
+            MH_STATUS es = cs == MH_OK ? MH_EnableHook(fn48) : cs;
+            logf("OpenSharedResource1 挂钩 目标=%p 创建=%d 启用=%d", fn48, (int)cs, (int)es);
+        }
+        d1->Release();
+    }
+}
+
+// PSSetShaderResources（slot 8）普通 C 钩子：记录合成尾段被当 SRV 采样的精确 1440 纹理。
+typedef void (STDMETHODCALLTYPE *PssetSrvFn)(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV);
+static PssetSrvFn g_pssetSrvOrig = nullptr;
+static ID3D11Texture2D* g_srvPool[64] = {};
+static DWORD g_srvPoolMs[64] = {};
+static volatile LONG g_srvPoolN = 0;
+
+static void STDMETHODCALLTYPE DwmPSSetSRVThunk(void* self, UINT StartSlot, UINT NumViews, ID3D11ShaderResourceView* const* ppSRV)
+{
+    if (g_pssetSrvOrig) g_pssetSrvOrig(self, StartSlot, NumViews, ppSRV);
+    __try
+    {
+        if (!self || self != (void*)g_ctx || !g_ctx || !NumViews || !ppSRV) return;
+        if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+        if (GetCurrentThreadId() != (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0)) return;
+        static DWORD s_lastSrvScan = 0;
+        const DWORD srvNow = GetTickCount();
+        if ((DWORD)(srvNow - s_lastSrvScan) < 20) return;
+        s_lastSrvScan = srvNow;
+        const UINT sw = screen_metrics_width(), sh = screen_metrics_height();
+        if (!sw || !sh) return;
+        const LONG prevIn = InterlockedExchange(&g_inPayload, 1);
+        __try
+        {
+            const UINT lim = NumViews > 8 ? 8 : NumViews;
+            for (UINT i = 0; i < lim; i++)
+            {
+                ID3D11ShaderResourceView* srv = ppSRV[i];
+                if (!srv || (uintptr_t)srv < 0x10000) continue;
+                ID3D11Resource* res = nullptr;
+                srv->GetResource(&res);
+                if (!res) continue;
+                ID3D11Texture2D* t = nullptr;
+                if (SUCCEEDED(res->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) && t)
+                {
+                    D3D11_TEXTURE2D_DESC d = {};
+                    t->GetDesc(&d);
+                    if (d.Width == sw && d.Height == sh && d.Usage == D3D11_USAGE_DEFAULT && t != g_cleanMasterTex)
+                    {
+                        bool found = false;
+                        const LONG n = InterlockedCompareExchange(&g_srvPoolN, 0, 0);
+                        for (LONG k = 0; k < n && k < 64; k++) if (g_srvPool[k] == t) { found = true; g_srvPoolMs[k] = GetTickCount(); break; }
+                        if (!found)
+                        {
+                            const LONG pos = InterlockedIncrement(&g_srvPoolN) - 1;
+                            if (pos < 64)
+                            {
+                                t->AddRef();
+                                g_srvPool[pos] = t;
+                                g_srvPoolMs[pos] = GetTickCount();
+                                logf("1440着色器源纹理入池 #%ld：%p bind=0x%x misc=0x%x", (long)(pos + 1), (void*)t, (unsigned)d.BindFlags, (unsigned)d.MiscFlags);
+                            }
+                        }
+                    }
+                    t->Release();
+                }
+                res->Release();
+            }
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+        InterlockedExchange(&g_inPayload, prevIn);
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+
 static void hook_create_texture2d()
 {
     static volatile LONG state = 0;
@@ -874,6 +1025,7 @@ static void hook_create_texture2d()
     MH_STATUS cs = MH_CreateHook(fn, (LPVOID)&DwmCreateTex2DThunk, (LPVOID*)&g_createTex2DOrig);
     MH_STATUS es = cs == MH_OK ? MH_EnableHook(fn) : cs;
     logf("CreateTexture2D 挂钩 目标=%p 创建=%d 启用=%d orig=%p", fn, (int)cs, (int)es, (void*)g_createTex2DOrig);
+    hook_open_shared_on_dev();
 }
 
 static bool prepare(ID3D11RenderTargetView* bound)
@@ -5748,7 +5900,7 @@ static void glass_stamp_after_copy(ID3D11Texture2D* dst, ID3D11Resource* srcRes,
     D3D11_TEXTURE2D_DESC bd = {}, sd = {};
     dst->GetDesc(&bd);
     if (bd.Width != g_pipe.W || bd.Height != g_pipe.H || bd.SampleDesc.Count != 1 ||
-        bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return;
+        bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM || bd.Usage != D3D11_USAGE_DEFAULT || bd.BindFlags == 0) return;
 
     D3D11_TEXTURE2D_DESC sdd = {};
     ID3D11Texture2D* st = nullptr;
@@ -5895,7 +6047,8 @@ static bool glass_stamp_out_to(ID3D11Texture2D* dst)
     D3D11_TEXTURE2D_DESC dd = {};
     dst->GetDesc(&dd);
     if (dd.Width != g_pipe.W || dd.Height != g_pipe.H || dd.SampleDesc.Count != 1 ||
-        dd.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return false;
+        dd.Format != DXGI_FORMAT_B8G8R8A8_UNORM || dd.Usage != D3D11_USAGE_DEFAULT) return false;
+    if (dd.MiscFlags & 0x200) return false;   // SHARED_KEYEDMUTEX 不抢锁，避免互锁/超时
     for (UINT i = 0; i < g_pipe.lastUsed && i < 8; i++)
     {
         const LONG x = g_pipe.lastX[i], y = g_pipe.lastY[i];
@@ -6102,6 +6255,60 @@ static void glass_stamp_present_targets(int srcId, void* self)
     }
 }
 
+// 在真实 Present 前置（id=15 CDDisplayRenderTarget::Present / id=47 ExecutePresent）把本帧玻璃条带
+// 贴进 DWM 打开的共享上屏纹理池与最近 SRV 纹理池；纯 CopySubresourceRegion，不改动任何 D3D 状态。
+static void glass_stamp_open_and_srv_pools(const char* tag)
+{
+    if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0 || glass_device_gone()) return;
+    static DWORD s_lastMs = 0;
+    const DWORD nowMs = GetTickCount();
+    if ((DWORD)(nowMs - s_lastMs) < 16) return;
+    s_lastMs = nowMs;
+
+    static LONG stampOnce[128] = {};   // 防止同一指针被两个池重复贴：记录本轮 stamp 序号
+    const LONG seq = nowMs ? (LONG)(nowMs / 16) : 1;
+    static volatile LONG rounds = 0, dstTotal = 0;
+    int dstThis = 0;
+
+    InterlockedExchange(&g_inPayload, 1);
+    InterlockedExchange(&g_prePresentDrawTick, (LONG)nowMs);
+    __try
+    {
+        const LONG onN = InterlockedCompareExchange(&g_openSharedN, 0, 0);
+        for (LONG i = 0; i < onN && i < 128; i++)
+        {
+            ID3D11Texture2D* t = g_openSharedPool[i];
+            if (!t || glass_is_own_texture(t) || t == g_rtTex) continue;
+            __try { if (glass_stamp_out_to(t)) dstThis++; }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        const DWORD curMs = GetTickCount();
+        const LONG svN = InterlockedCompareExchange(&g_srvPoolN, 0, 0);
+        for (LONG i = 0; i < svN && i < 64; i++)
+        {
+            ID3D11Texture2D* t = g_srvPool[i];
+            if (!t || (DWORD)(curMs - g_srvPoolMs[i]) > 250) continue;
+            if (glass_is_own_texture(t) || t == g_rtTex) continue;
+            __try { if (glass_stamp_out_to(t)) dstThis++; }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    InterlockedExchange(&g_inPayload, 0);
+
+    const LONG r = InterlockedIncrement(&rounds);
+    InterlockedAdd(&dstTotal, dstThis);
+    static DWORD lastLog = 0;
+    if ((DWORD)(nowMs - lastLog) > 2000)
+    {
+        lastLog = nowMs;
+        logf("Present前置共享/SRV贴入统计：轮次=%ld 累计贴目标次数=%ld 每轮目标约=%d open池=%ld srv池=%ld（%s）",
+             (long)r, (long)InterlockedCompareExchange(&dstTotal, 0, 0), dstThis,
+             (long)InterlockedCompareExchange(&g_openSharedN, 0, 0), (long)InterlockedCompareExchange(&g_srvPoolN, 0, 0), tag);
+    }
+}
+
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
@@ -6171,7 +6378,7 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
             __except (EXCEPTION_EXECUTE_HANDLER) {}
             InterlockedExchange(&g_inPayload, prevInS);
         }
-        if (id == 15 || id == 47) glass_stamp_present_targets(id, self);
+        if (id == 15 || id == 47) glass_stamp_open_and_srv_pools(id == 15 ? "Present15" : "ExecPresent47");
     }
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，

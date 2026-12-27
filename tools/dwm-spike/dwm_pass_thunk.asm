@@ -291,12 +291,12 @@ DwmCtxThunk47 PROC
     mov     r13, rdx                    ; dst
     mov     r14, r8                     ; src
     call    qword ptr [g_ctxOrig47]
-    sub     rsp, 28h                    ; 累计 0xB0（16 对齐）+ 32 字节 shadow space
+    sub     rsp, 20h                    ; 原 rsp%16=0，减 0x20 保持 16 对齐并提供 32B shadow space
     mov     rcx, r12
     mov     rdx, r13
     mov     r8, r14
     call    DwmCtxPost47
-    add     rsp, 28h
+    add     rsp, 20h
     add     rsp, 70h
     pop     r14
     pop     r13
