@@ -94,6 +94,13 @@ static int g_ctxIndex = 0;
 static ID3D11Texture2D* g_rtTex = nullptr;
 static ID3D11Texture2D* g_band = nullptr;
 static D3D11_TEXTURE2D_DESC g_rtDesc = {};
+// 真机防闪烁：主合成画布（干净模糊源，绝不写入）与最近一次绑定的精确屏幕尺寸后备缓冲（即将上屏的目标）。
+static ID3D11Texture2D* g_cleanMasterTex = nullptr;
+static volatile LONG g_cleanMasterTick = 0;
+static ID3D11Texture2D* g_lastScreenBbTex = nullptr;
+static volatile LONG g_lastScreenBbTick = 0;
+static volatile LONG g_prePresentDrawTick = 0;
+static volatile LONG g_prePresentDrawCount = 0;
 static int g_bandX = 0;
 static int g_bandY = 0;
 
@@ -598,6 +605,32 @@ extern "C" void DwmCtxTick(void* self, int slot)
         if ((uintptr_t)dst < 0x10000 || (uintptr_t)src < 0x10000) return;
         remember_cand_tex(dst);
         remember_cand_tex(src);
+        if (slot == 46)
+        {
+            // 追踪 DWM 主合成画布（CopySubresourceRegion 的源）：DWM 持续把桌面合成画进它，载荷绝不往它写像素，
+            // 因此它是玻璃模糊背景最干净的来源（不混入我们上一帧画的玻璃）。
+            ID3D11Texture2D* mst = nullptr;
+            if (SUCCEEDED(((IUnknown*)src)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&mst)) && mst)
+            {
+                D3D11_TEXTURE2D_DESC md = {};
+                mst->GetDesc(&md);
+                const UINT scrW = (UINT)GetSystemMetrics(SM_CXSCREEN), scrH = (UINT)GetSystemMetrics(SM_CYSCREEN);
+                if (scrW > 0 && scrH > 0 && md.Width == scrW && md.Height >= scrH && md.Height <= scrH + 64 &&
+                    (md.Format == DXGI_FORMAT_B8G8R8A8_UNORM || md.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
+                    md.SampleDesc.Count == 1)
+                {
+                    if (g_cleanMasterTex != mst)
+                    {
+                        mst->AddRef();
+                        ID3D11Texture2D* oldM = g_cleanMasterTex;
+                        g_cleanMasterTex = mst;
+                        if (oldM) oldM->Release();
+                    }
+                    InterlockedExchange(&g_cleanMasterTick, (LONG)GetTickCount());
+                }
+                mst->Release();
+            }
+        }
         const bool dk = is_known_tex(dst), sk = is_known_tex(src);
         if (!dk && !sk) return;
         static struct { void* a; void* b; int slot; } seen[96] = {};
@@ -663,6 +696,40 @@ extern "C" void DwmCtxTick(void* self, int slot)
 
     ID3D11RenderTargetView* rtv = *(ID3D11RenderTargetView**)viewArray;
     if (!rtv) return;
+
+    // 记录最近一次在立即上下文上绑定的精确屏幕尺寸后备缓冲（排除 1472 高的中间画布）。
+    {
+        ID3D11Resource* bRes = nullptr;
+        if (SUCCEEDED(rtv->GetResource(&bRes)) && bRes)
+        {
+            ID3D11Texture2D* bTex = nullptr;
+            if (SUCCEEDED(bRes->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&bTex)) && bTex)
+            {
+                D3D11_TEXTURE2D_DESC bd = {};
+                bTex->GetDesc(&bd);
+                const UINT scrW = (UINT)GetSystemMetrics(SM_CXSCREEN), scrH = (UINT)GetSystemMetrics(SM_CYSCREEN);
+                if (scrW > 0 && bd.Width == scrW && bd.Height == scrH && bd.SampleDesc.Count == 1 &&
+                    (bd.Format == DXGI_FORMAT_B8G8R8A8_UNORM || bd.Format == DXGI_FORMAT_R8G8B8A8_UNORM) &&
+                    bTex != g_cleanMasterTex)
+                {
+                    if (g_lastScreenBbTex != bTex)
+                    {
+                        bTex->AddRef();
+                        ID3D11Texture2D* oldB = g_lastScreenBbTex;
+                        g_lastScreenBbTex = bTex;
+                        if (oldB) oldB->Release();
+                    }
+                    InterlockedExchange(&g_lastScreenBbTick, (LONG)GetTickCount());
+                }
+                bTex->Release();
+            }
+            bRes->Release();
+        }
+    }
+
+    // PrePresent 模式活跃时不再按任意 OMSetRenderTargets 切换自持目标（这是 36 次/秒多目标互切的根源）。
+    if (g_prePresentDrawTick != 0 && (DWORD)(GetTickCount() - (DWORD)g_prePresentDrawTick) < 1000)
+        return;
 
     if (g_rtTex)
     {
@@ -2362,6 +2429,34 @@ static void glass_slot_reset(GlassTargetSlot& s)
 /// 这里一旦确认设备被移除，就把管线/槽位/目标上的旧资源全部松开并清空 g_ctx 与 g_ready：
 /// 等 DWM 建出新设备、新上下文第一次经过挂钩时由 DwmCtxTick 重新捕获（同时清掉 g_devLost），
 /// 再由 prepare()/glass_pipe_ensure() 在新设备上重建整条管线。
+static struct { ID3D11Texture2D* tex; ID3D11RenderTargetView* rtv; } g_rtvCache[8] = {};
+
+static ID3D11RenderTargetView* glass_rtv_for_tex(ID3D11Texture2D* tex)
+{
+    if (!tex || !g_dev) return nullptr;
+    int slot = -1, oldest = 0;
+    static ULONGLONG stamps[8] = {};
+    for (int i = 0; i < 8; i++)
+    {
+        if (g_rtvCache[i].tex == tex && g_rtvCache[i].rtv) return g_rtvCache[i].rtv;
+        if (!g_rtvCache[i].rtv && slot < 0) slot = i;
+    }
+    if (slot < 0)
+    {
+        slot = 0;
+        for (int i = 1; i < 8; i++) if (stamps[i] < stamps[slot]) slot = i;
+        if (g_rtvCache[slot].rtv) { g_rtvCache[slot].rtv->Release(); g_rtvCache[slot].rtv = nullptr; }
+        g_rtvCache[slot].tex = nullptr;
+    }
+    ID3D11RenderTargetView* rtv = nullptr;
+    if (FAILED(g_dev->CreateRenderTargetView(tex, nullptr, &rtv)) || !rtv) return nullptr;
+    g_rtvCache[slot].tex = tex;
+    g_rtvCache[slot].rtv = rtv;
+    static ULONGLONG tick = 0;
+    stamps[slot] = ++tick;
+    return rtv;
+}
+
 static bool glass_device_gone()
 {
     if (InterlockedCompareExchange(&g_devLost, 0, 0) != 0) return true;
@@ -2414,6 +2509,14 @@ static bool glass_device_gone()
     if (g_pendingTarget) { g_pendingTarget->Release(); g_pendingTarget = nullptr; }
     InterlockedExchange(&g_hasPendingTarget, 0);
     if (g_rtTex) { g_rtTex->Release(); g_rtTex = nullptr; }
+    if (g_cleanMasterTex) { g_cleanMasterTex->Release(); g_cleanMasterTex = nullptr; }
+    if (g_lastScreenBbTex) { g_lastScreenBbTex->Release(); g_lastScreenBbTex = nullptr; }
+    for (int i = 0; i < 8; i++)
+    {
+        if (g_rtvCache[i].rtv) { g_rtvCache[i].rtv->Release(); g_rtvCache[i].rtv = nullptr; }
+        g_rtvCache[i].tex = nullptr;
+    }
+    InterlockedExchange(&g_prePresentDrawTick, 0);
     if (g_band) { g_band->Release(); g_band = nullptr; }
     g_rtDesc = {};
     g_bandX = g_bandY = 0;
@@ -3065,11 +3168,13 @@ static void glass_reader_tick()
 }
 
 /// 每帧在合成器内部绘制玻璃。参数来自宿主共享内存，缺失时用默认布置。
-static bool glass_pipe_frame()
+static bool glass_pipe_frame(ID3D11Texture2D* blurSrc = nullptr)
 {
     if (!on_ctx_thread()) return false;
     if (!g_ctx || !g_rtTex || !g_dev) return false;
     if (!glass_pipe_ensure()) return false;
+    ID3D11RenderTargetView* pipeDstRtv = glass_rtv_for_tex(g_rtTex);
+    if (!pipeDstRtv) return false;
 
     if (!glass_read_params() && !g_paramsValid) glass_default_params();
 
@@ -3079,7 +3184,7 @@ static bool glass_pipe_frame()
     {
         // 宿主没有可见玻璃行：把上一帧画上去的玻璃从增量合成的渲染目标里还原，避免残留在屏幕上。
         // 若合成目标已被重绘（旧 clean 过期），则没有东西需要还原，直接清掉状态即可。
-        if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0 && !glass_clean_stale())
+        if (!blurSrc && g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0 && !glass_clean_stale())
         {
             ImState saved;
             save_state(g_ctx, &saved);
@@ -3153,7 +3258,7 @@ static bool glass_pipe_frame()
     // 表现为采样源漂成玻璃色、探测像素与登记值对不上、反复作废且颜色越叠越偏。
     // 探测点仍是登记的旧玻璃像素：先用旧背景备份（内容可能略旧，但一定是背景而非玻璃）把条带还原；
     // 探测点已变成别的像素：说明合成器已重写该处，直接重采样即可。
-    if (g_pipe.rebasePending)
+    if (!blurSrc && g_pipe.rebasePending)
     {
         g_pipe.rebasePending = false;
         unsigned char nowPx[4] = {};
@@ -3198,21 +3303,25 @@ static bool glass_pipe_frame()
     // 被当作桌面背景采样，形成玻璃自己的残影。
     // 若合成器已经重绘过渲染目标（旧 clean 过期），这里跳过还原并让下面重新采样、重新备份；
     // 否则用 clean 还原上一帧玻璃区域，避免玻璃截到自己。
-    if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0 && !glass_clean_stale())
+    if (!blurSrc)
     {
-        for (UINT i = 0; i < g_pipe.lastUsed; i++)
+        // 回退路径（无主画布拷贝链的环境，如软件渲染 E2E）：维持原有 clean 还原与备份。
+        if (g_pipe.clean && g_pipe.cleanValid && g_pipe.lastUsed > 0 && !glass_clean_stale())
         {
-            D3D11_BOX cb = {};
-            cb.left = (UINT)g_pipe.lastX[i];
-            cb.top = (UINT)g_pipe.lastY[i];
-            cb.front = 0;
-            cb.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
-            cb.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
-            cb.back = 1;
-            if (cb.right > cb.left && cb.bottom > cb.top && cb.right <= W && cb.bottom <= H)
+            for (UINT i = 0; i < g_pipe.lastUsed; i++)
             {
-                g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_pipe.lastX[i], (UINT)g_pipe.lastY[i], 0,
-                                             g_pipe.clean, 0, &cb);
+                D3D11_BOX cb = {};
+                cb.left = (UINT)g_pipe.lastX[i];
+                cb.top = (UINT)g_pipe.lastY[i];
+                cb.front = 0;
+                cb.right = (UINT)(g_pipe.lastX[i] + g_pipe.lastW[i]);
+                cb.bottom = (UINT)(g_pipe.lastY[i] + g_pipe.lastH[i]);
+                cb.back = 1;
+                if (cb.right > cb.left && cb.bottom > cb.top && cb.right <= W && cb.bottom <= H)
+                {
+                    g_ctx->CopySubresourceRegion(g_rtTex, 0, (UINT)g_pipe.lastX[i], (UINT)g_pipe.lastY[i], 0,
+                                                 g_pipe.clean, 0, &cb);
+                }
             }
         }
     }
@@ -3227,7 +3336,21 @@ static bool glass_pipe_frame()
     }
 
     STAGE("pipe-src-copy");
-    g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+    if (blurSrc)
+    {
+        // 模糊背景直接从 DWM 干净主画布拷左上角 W×H 可见区（主画布是 1472 高，不能整资源 CopyResource）。
+        D3D11_BOX sb = {};
+        sb.left = 0; sb.top = 0; sb.front = 0;
+        sb.right = (UINT)W; sb.bottom = (UINT)H; sb.back = 1;
+        g_ctx->CopySubresourceRegion(g_pipe.source.tex, 0, 0, 0, 0, blurSrc, 0, &sb);
+        // 从不往屏幕上屏缓冲贴旧 clean，因此不需要维护 clean 探测状态。
+        g_pipe.cleanValid = false;
+        g_pipe.probeValid = false;
+    }
+    else
+    {
+        g_ctx->CopyResource(g_pipe.source.tex, g_rtTex);
+    }
 
     // 一次性导出「画玻璃之前」的整帧，用来判断偏白是采样源本身带的，还是着色器叠出来的。
     static bool srcDumped = false;
@@ -3260,7 +3383,7 @@ static bool glass_pipe_frame()
         }
     }
 
-    if (g_pipe.clean)
+    if (!blurSrc && g_pipe.clean)
     {
         g_ctx->CopyResource(g_pipe.clean, g_rtTex);
         g_pipe.cleanValid = true;
@@ -3572,7 +3695,7 @@ static bool glass_pipe_frame()
         scBand.right = bx[i] + bw[i];
         scBand.bottom = by[i] + bh[i];
 
-        ID3D11RenderTargetView* rtFrame[1] = {g_pipe.frameRtv};
+        ID3D11RenderTargetView* rtFrame[1] = {pipeDstRtv};
         g_ctx->OMSetRenderTargets(1, rtFrame, nullptr);
         g_ctx->RSSetViewports(1, &vpBand);
         g_ctx->RSSetScissorRects(1, &scBand);
@@ -3739,7 +3862,7 @@ static bool glass_pipe_frame()
                         D3D11_RECT scO = {};
                         scO.left = bx[i]; scO.top = by[i];
                         scO.right = bx[i] + bw[i]; scO.bottom = by[i] + bh[i];
-                        ID3D11RenderTargetView* rtF[1] = {g_pipe.frameRtv};
+                        ID3D11RenderTargetView* rtF[1] = {pipeDstRtv};
                         g_ctx->OMSetRenderTargets(1, rtF, nullptr);
                         g_ctx->RSSetViewports(1, &vpO);
                         g_ctx->RSSetScissorRects(1, &scO);
@@ -3830,12 +3953,12 @@ static bool glass_pipe_frame()
     }
 
     // 把画完的整帧另存一份：RenderAndPresent 返回后的轻量回拷从这里取玻璃。
-    if (g_pipe.out) g_ctx->CopyResource(g_pipe.out, g_rtTex);
+    if (!blurSrc && g_pipe.out) g_ctx->CopyResource(g_pipe.out, g_rtTex);
 
     // 记录玻璃输出上的一个探测像素，供下一帧还原前判断渲染目标是否被合成器重绘过。
     // 只要画了玻璃就必须记下探测点：探测点缺失会被判成「备份过期」而跳过还原，玻璃就会截到自己。
     g_pipe.probeValid = false;
-    if (used > 0 && bw[0] >= 8 && bh[0] >= 4)
+    if (!blurSrc && used > 0 && bw[0] >= 8 && bh[0] >= 4)
     {
         const UINT px = (UINT)bx[0] + (UINT)(bw[0] - (bw[0] >= 64 ? 24 : bw[0] / 2));
         const UINT py = (UINT)by[0] + (UINT)(bh[0] / 2);
@@ -3928,6 +4051,10 @@ extern "C" void DwmPassTick(void* self)
     if (!g_ctx) return;
     if (!on_ctx_thread()) return;
     if (glass_device_gone()) return;
+
+    // PrePresent（真实 Present 前置）模式活跃时，PostRender 不再切目标、不再画玻璃，把上屏帧交给唯一入口。
+    if (g_prePresentDrawTick != 0 && (DWORD)(GetTickCount() - (DWORD)g_prePresentDrawTick) < 1000)
+        return;
 
     // 换壁纸时 DWM 会重建呈现资源：新目标可能没有经过挂钩的绑定槽位（或绑定早于挂钩生效），
     // 只靠绑定回调跟不到它，结果载荷继续画进已经不上屏的旧纹理，屏幕上的玻璃就整块消失。
@@ -5270,23 +5397,16 @@ extern "C" void DwmAfterRenderAndPresentTick(void* self)
     if (c <= 4 || c % 240 == 0)
         logf("RenderAndPresent 返回后钩子 #%ld self=%p", (long)c, self);
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
-    if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
-    if (glass_device_gone()) return;
-    // 这里不做任何状态改动，也不重跑着色器：只把上次画好的玻璃条带从输出纹理拷回渲染目标。
-    InterlockedExchange(&g_inPayload, 1);
-    const UINT n = glass_restore_bands_to_rt();
-    InterlockedExchange(&g_inPayload, 0);
-    if (n > 0 && g_pipe.probeValid == false)
+    // 已停用 RenderAndPresent 返回后的盲贴：玻璃统一在真实 Present 前置钩子里画进本帧上屏缓冲，
+    // Present 之后再往目标贴旧 out 会覆盖合成器刚画好的文字并导致跨目标闪屏。
+    if (!g_prePresentDrawTick || (DWORD)(GetTickCount() - (DWORD)g_prePresentDrawTick) > 1000)
     {
-        // 玻璃已重新写回探测点，恢复探测状态，避免下一次绘制前把干净背景当作「仍是我的玻璃」。
-        // 探测像素值仍是上次绘制时记录的，与输出纹理里的玻璃一致。
-        g_pipe.probeValid = true;
-    }
-    static LONG logged = 0;
-    if (n > 0 && logged < 4)
-    {
-        logged++;
-        logf("RenderAndPresent 返回后已把 %u 个玻璃条带从输出纹理拷回渲染目标", n);
+        if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
+        if (glass_device_gone()) return;
+        InterlockedExchange(&g_inPayload, 1);
+        const UINT n = glass_restore_bands_to_rt();
+        InterlockedExchange(&g_inPayload, 0);
+        if (n > 0) g_pipe.probeValid = true;
     }
 }
 
@@ -5323,12 +5443,14 @@ extern "C" void DwmAfterCsSurfacePresentTick(void)
              (long)InterlockedCompareExchange(&g_ctxTid, 0, 0));
     }
     if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    // 同 DwmAfterRenderAndPresentTick：停用 Present 后盲贴旧 out 快照。
+    if (g_prePresentDrawTick && (DWORD)(GetTickCount() - (DWORD)g_prePresentDrawTick) < 1000) return;
     if (!g_ready || !g_ctx || !g_rtTex || !g_pipe.out || g_pipe.lastUsed == 0) return;
     if (glass_device_gone()) return;
     InterlockedExchange(&g_inPayload, 1);
     const UINT n = glass_restore_bands_to_rt();
     InterlockedExchange(&g_inPayload, 0);
-    if (n > 0 && g_pipe.probeValid == false) g_pipe.probeValid = true;
+    if (n > 0) g_pipe.probeValid = true;
     static volatile LONG logged = 0;
     const LONG lc = InterlockedIncrement(&logged);
     if (lc <= 12)
@@ -5448,6 +5570,57 @@ static void dump_this_fields(void* self, size_t maxOff)
     }
 }
 
+// 真实 Present 前置唯一作画入口：把玻璃画到即将上屏的屏幕尺寸后备缓冲（最后绑定的精确屏幕宽×高纹理），
+// 模糊背景取干净主画布（DWM 的合成源纹理），主画布与屏幕上屏缓冲之外的中间目标一律不写。
+static void glass_pre_present_draw()
+{
+    if (!on_ctx_thread()) return;
+    if (InterlockedCompareExchange(&g_ready, 0, 0) == 0) return;
+    if (!g_ctx || !g_dev) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0) return;
+    if (glass_device_gone()) return;
+
+    const DWORD now = GetTickCount();
+    if (g_cleanMasterTex == nullptr || (DWORD)(now - (DWORD)g_cleanMasterTick) > 1000) return;
+    if (g_lastScreenBbTex == nullptr || (DWORD)(now - (DWORD)g_lastScreenBbTick) > 1000) return;
+    if (g_prePresentDrawTick != 0 && (DWORD)(now - (DWORD)g_prePresentDrawTick) < 3) return;
+    if (glass_is_own_texture(g_lastScreenBbTex)) return;
+
+    ID3D11Texture2D* bb = g_lastScreenBbTex;
+    ID3D11Texture2D* master = g_cleanMasterTex;
+    D3D11_TEXTURE2D_DESC bd = {};
+    bb->GetDesc(&bd);
+    const UINT sw = (UINT)GetSystemMetrics(SM_CXSCREEN), sh = (UINT)GetSystemMetrics(SM_CYSCREEN);
+    if (bd.Width != sw || bd.Height != sh || bd.SampleDesc.Count != 1) return;
+    if (bd.Format != DXGI_FORMAT_B8G8R8A8_UNORM && bd.Format != DXGI_FORMAT_R8G8B8A8_UNORM) return;
+
+    InterlockedExchange(&g_inPayload, 1);
+    __try
+    {
+        if (g_rtTex != bb)
+        {
+            bb->AddRef();
+            ID3D11Texture2D* old = g_rtTex;
+            g_rtTex = bb;
+            if (old) old->Release();
+        }
+        bb->GetDesc(&g_rtDesc);
+        const bool drawn = glass_pipe_frame(master);
+        if (drawn)
+        {
+            InterlockedExchange(&g_prePresentDrawTick, (LONG)GetTickCount());
+            const LONG c = InterlockedIncrement(&g_prePresentDrawCount);
+            if (c <= 5 || c % 600 == 0)
+                logf("呈现前玻璃：已绘制累计=%ld dst=%p %ux%u 模糊源=主画布", (long)c, bb, bd.Width, bd.Height);
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER)
+    {
+        logf("呈现前玻璃绘制异常，已保护性跳过");
+    }
+    InterlockedExchange(&g_inPayload, 0);
+}
+
 extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
 {
     (void)arg2; (void)arg3;
@@ -5507,6 +5680,8 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     }
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
+    // 在真实 Present 链入口（COverlayContext::Present / CDDisplaySwapChain::ExecutePresent）画一次本帧玻璃。
+    if (id == 6 || id == 47) glass_pre_present_draw();
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
     if (0 && id == 6 && GetCurrentThreadId() == (DWORD)InterlockedCompareExchange(&g_ctxTid, 0, 0) &&
