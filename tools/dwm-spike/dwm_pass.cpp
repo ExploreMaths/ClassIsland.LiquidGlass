@@ -6381,7 +6381,7 @@ static int g_verifiedScN = 0;
 static void* g_rejectedCand[512] = {};
 static int g_rejectedCandN = 0;
 
-static bool cache_has(void* arr, int n, void* p)
+static bool cache_has(void** arr, int n, void* p)
 {
     for (int i = 0; i < n; i++) if (arr[i] == p) return true;
     return false;
