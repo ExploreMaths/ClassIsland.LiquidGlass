@@ -1002,8 +1002,7 @@ static void hook_open_shared_on_dev()
             logf("OpenSharedResource1 挂钩 目标=%p 创建=%d 启用=%d", fn48, (int)cs, (int)es);
         }
         d1->Release();
-    }    install_dxgi_swapchain_watch();
-}
+    }}
 
 // 被动监控 dxgi 三个 SwapChain 创建导出与 Present(8)/Present1(22)：确认 DWM 是否有任何 DXGI 交换链上屏。
 typedef HRESULT (STDMETHODCALLTYPE *CreateScFn)(void* self, IUnknown* dev, DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** outSc);
@@ -6354,20 +6353,139 @@ static void dump_one_obj_fields(const char* tag, void* obj, int bytes)
     logf("%s", line);
 }
 
+// 严格 vtable 验证：vt 必须属于 d3d11.dll/dxgi.dll 的非执行数据段(.rdata)，且 7 个槽位全部指向两模块可执行代码页，
+// 才允许调用 QI(ID3D11Texture2D)——杜绝把指向 .data 数值的字段误当 COM 接口调用。
+static bool ptr_is_exec_code_in_d3d(void* fn)
+{
+    if (!fn || (uintptr_t)fn < 0x10000) return false;
+    unsigned long rva = 0;
+    const char* m = which_module(fn, &rva);
+    if (!m || (strcmp(m, "d3d11.dll") != 0 && strcmp(m, "dxgi.dll") != 0)) return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(fn, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    return (mbi.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
+}
+
+static bool vt_is_strict_d3d_interface(void* vt)
+{
+    if (!vt || (uintptr_t)vt < 0x10000) return false;
+    unsigned long rva = 0;
+    const char* m = which_module(vt, &rva);
+    if (!m || (strcmp(m, "d3d11.dll") != 0 && strcmp(m, "dxgi.dll") != 0)) return false;
+    MEMORY_BASIC_INFORMATION mbi = {};
+    if (VirtualQuery(vt, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+    if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS | PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) return false;
+    const int idxs[7] = {0, 1, 2, 3, 6, 7, 10};
+    for (int k = 0; k < 7; k++)
+    {
+        void* fn = nullptr;
+        if (!safe_read_ptr((const char*)vt + idxs[k] * 8, &fn) || !ptr_is_exec_code_in_d3d(fn)) return false;
+    }
+    return true;
+}
+
+struct VPoolEnt { ID3D11Texture2D* tex; void* srcPtr; UINT w, h, bind, misc; };
+static VPoolEnt g_vPool[64] = {};
+static volatile LONG g_vPoolN = 0;
+
+struct ProbeCacheEnt { void* p; ID3D11Texture2D* tex; bool done; };
+static ProbeCacheEnt g_probeCache[4096] = {};
+static volatile LONG g_probeCacheN = 0;
+
+static void try_verified_add_texture(void* p, int srcId, UINT offA, UINT offB)
+{
+    if (!p || (uintptr_t)p < 0x10000 || (uintptr_t)p > 0x7FFFFFFFFFFFULL || ((uintptr_t)p & 7) != 0) return;
+    const LONG cn = InterlockedCompareExchange(&g_probeCacheN, 0, 0);
+    for (LONG i = 0; i < cn && i < 4096; i++)
+        if (g_probeCache[i].p == p) return;   // 已判定过（正/负）不再重复 QI
+
+    void* vt = nullptr;
+    if (!safe_read_ptr(p, &vt) || !vt_is_strict_d3d_interface(vt)) return;
+
+    ID3D11Texture2D* t = nullptr;
+    __try
+    {
+        if (FAILED(((IUnknown*)p)->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&t)) || !t) return;
+        D3D11_TEXTURE2D_DESC d = {};
+        t->GetDesc(&d);
+        bool added = false;
+        // 按底层纹理去重：QI 返回接口地址可能不同，用指针或 desc 组合粗查；优先检查池里是否已有同一 t
+        bool dup = false;
+        for (int i = 0; i < 64; i++)
+            if (g_vPool[i].tex == t) { dup = true; break; }
+        if (!dup)
+        {
+            int slot = -1;
+            for (int i = 0; i < 64; i++) if (!g_vPool[i].tex) { slot = i; break; }
+            if (slot >= 0)
+            {
+                // AddRef 持有池引用（QI 返回时已 +1，直接由池持有不 Release）
+                g_vPool[slot].tex = t;
+                g_vPool[slot].srcPtr = p;
+                g_vPool[slot].w = d.Width; g_vPool[slot].h = d.Height;
+                g_vPool[slot].bind = d.BindFlags; g_vPool[slot].misc = d.MiscFlags;
+                added = true;
+                logf("严格验证纹理 #%d（id=%d +0x%x/%x）：t=%p %ux%u usage=%u bind=0x%x misc=0x%x fmt=%u",
+                     slot + 1, srcId, offA, offB, (void*)t, d.Width, d.Height, (unsigned)d.Usage, (unsigned)d.BindFlags, (unsigned)d.MiscFlags, (unsigned)d.Format);
+            }
+        }
+        if (!added) t->Release();   // 重复或池满：释放本次 QI 引用
+            }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return; }
+
+    const LONG cp = InterlockedIncrement(&g_probeCacheN) - 1;
+    if (cp >= 0 && cp < 4096) { g_probeCache[cp].p = p; g_probeCache[cp].done = true; }
+}
+
+static void scan_block_strict_textures(int srcId, const char* tag, void* obj, UINT bytes, UINT depth2Bytes)
+{
+    if (!obj || (uintptr_t)obj < 0x10000) return;
+    for (UINT off = 0; off < bytes; off += 8)
+    {
+        void* p1 = nullptr;
+        if (!safe_read_ptr((const char*)obj + off, &p1) || !p1 || (uintptr_t)p1 < 0x10000 || (uintptr_t)p1 > 0x7FFFFFFFFFFFULL || ((uintptr_t)p1 & 7) != 0) continue;
+        try_verified_add_texture(p1, srcId, off, 0);
+        // 二级：若 p1 指向可读写私有内存（子对象或纹理指针数组），在单块 __try 内直接读前 depth2Bytes 字节
+        MEMORY_BASIC_INFORMATION mbi = {};
+        if (VirtualQuery(p1, &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
+        if (mbi.State != MEM_COMMIT || mbi.Type != MEM_PRIVATE) continue;
+        if (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS)) continue;
+        if (!(mbi.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE))) continue;
+        __try
+        {
+            const void* const* arr = (const void* const*)p1;
+            for (UINT k = 0; k < depth2Bytes / 8; k++)
+                try_verified_add_texture((void*)arr[k], srcId, off, k * 8);
+        }
+        __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    (void)tag;
+}
+
+static void scan_and_stamp_present_pool(int id, void* self, ULONG_PTR arg2, ULONG_PTR arg3);
+
 static void safe_dump_present_obj_fields(int id, void* self, ULONG_PTR arg2, ULONG_PTR arg3)
 {
-    static DWORD lastMs[4] = {};
-    int slotIdx = id == 47 ? 0 : (id == 15 ? 1 : (id == 51 ? 2 : 3));
+    static DWORD lastMs[8] = {};
+    int slotIdx = id & 7;
     const DWORD nowMs = GetTickCount();
-    if ((DWORD)(nowMs - lastMs[slotIdx]) < 5000) return;
+    if ((DWORD)(nowMs - lastMs[slotIdx]) < 4000) return;
     lastMs[slotIdx] = nowMs;
-    char tag[64];
-    snprintf(tag, sizeof(tag), "id=%d self", id);
-    __try { dump_one_obj_fields(tag, self, 0x300); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    snprintf(tag, sizeof(tag), "id=%d arg2", id);
-    __try { dump_one_obj_fields(tag, (void*)arg2, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
-    snprintf(tag, sizeof(tag), "id=%d arg3", id);
-    __try { dump_one_obj_fields(tag, (void*)arg3, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+
+    if (id == 47)
+    {
+        __try { scan_block_strict_textures(id, "scSelf", self, 0x400, 0x200); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        __try { scan_block_strict_textures(id, "scArg2", (void*)arg2, 0x300, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        __try { scan_block_strict_textures(id, "scArg3", (void*)arg3, 0x80, 0x0); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    else if (id == 15)
+    {
+        __try { scan_block_strict_textures(id, "rtSelf", self, 0x200, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
+    else if (id == 51)
+    {
+        __try { scan_block_strict_textures(id, "ensArg2", (void*)arg2, 0x200, 0x100); } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    }
 }
 
 static void glass_stamp_open_and_srv_pools(const char* tag)
@@ -6419,6 +6537,44 @@ static void glass_stamp_open_and_srv_pools(const char* tag)
         logf("Present前置共享/SRV贴入统计：轮次=%ld 累计贴目标次数=%ld 每轮目标约=%d open池=%ld srv池=%ld（%s）",
              (long)r, (long)InterlockedCompareExchange(&dstTotal, 0, 0), dstThis,
              (long)InterlockedCompareExchange(&g_openSharedN, 0, 0), (long)InterlockedCompareExchange(&g_srvPoolN, 0, 0), tag);
+    }
+}
+
+static void stamp_strict_vpool(const char* tag)
+{
+    if (!on_ctx_thread() || !g_ctx || !g_pipe.out || g_pipe.lastUsed == 0) return;
+    if (InterlockedCompareExchange(&g_inPayload, 0, 0) != 0 || glass_device_gone()) return;
+    static DWORD lastMs = 0;
+    const DWORD nowMs = GetTickCount();
+    if ((DWORD)(nowMs - lastMs) < 16) return;
+    lastMs = nowMs;
+
+    InterlockedExchange(&g_inPayload, 1);
+    InterlockedExchange(&g_prePresentDrawTick, (LONG)nowMs);
+    int nStamp = 0;
+    __try
+    {
+        for (int i = 0; i < 64; i++)
+        {
+            ID3D11Texture2D* t = g_vPool[i].tex;
+            if (!t || g_vPool[i].w != g_pipe.W || g_vPool[i].h != g_pipe.H) continue;
+            if (t == g_cleanMasterTex || glass_is_own_texture(t) || t == g_rtTex) continue;
+            __try { if (glass_stamp_out_to(t)) nStamp++; }
+            __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
+    InterlockedExchange(&g_inPayload, 0);
+
+    static volatile LONG rounds = 0, sumTargets = 0;
+    const LONG r = InterlockedIncrement(&rounds);
+    InterlockedAdd(&sumTargets, nStamp);
+    static DWORD lastLog = 0;
+    if ((DWORD)(nowMs - lastLog) > 2000)
+    {
+        lastLog = nowMs;
+        logf("严格验证池前置贴玻璃：轮次=%ld 累计贴入=%ld 本轮目标=%d（%s）",
+             (long)r, (long)InterlockedCompareExchange(&sumTargets, 0, 0), nStamp, tag);
     }
 }
 
@@ -6482,7 +6638,8 @@ extern "C" void DwmDiscTick(void* self, int id, ULONG_PTR arg2, ULONG_PTR arg3)
     if (id == 5 || id == 6 || id == 19 || id == 20 || id == 21 || id == 57 || id == 58)
         glass_watch_state("disc", id);
     if (id == 6 || id == 15 || id == 47) glass_present_probe(id, self);
-    if (id == 15 || id == 47) safe_dump_present_obj_fields(id, self, arg2, arg3);
+    if (id == 15 || id == 47 || id == 51) safe_dump_present_obj_fields(id, self, arg2, arg3);
+    if (id == 15 || id == 47) stamp_strict_vpool(id == 15 ? "Present15" : "Exec47");
     // 主画布拷贝链活跃时玻璃只在 DwmCtxPost46（拷贝完成后）画入本帧目标；CI 无拷贝链则回退 PostRender。
     // 诊断：在 COverlayContext::Present 入口（CVisual::RenderContent 刚把桌面画完）再画一次玻璃，
     // 验证「整帧桌面渲染之后、呈递之前」插入玻璃能否上屏。
