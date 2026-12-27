@@ -74,12 +74,12 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
         {
             "GPU 合成",
             "CPU 合成",
-            "截屏 / 录屏可见",
+            "截屏 /\n录屏可见",
             "独立分层窗口",
-            "与刷新节拍对齐",
-            "帧率不受 CPU 负载影响",
-            "背景→玻璃延迟（60Hz）",
-            "每帧耗时（1200dp 宽）",
+            "刷新节拍\n对齐",
+            "高负载不掉帧",
+            "背景延迟\n（60Hz）",
+            "每帧耗时\n（1200dp 宽）",
         };
         var rows = new (string Name, string[] Cells)[]
         {
