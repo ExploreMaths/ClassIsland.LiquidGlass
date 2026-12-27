@@ -962,6 +962,11 @@ jobs:
           }
           Write-Host ("PASS: 亮度采样区域全部落在玻璃窗口内（{0} 条）" -f $geo.Count)
 
+
+      - name: 校验设置项实时性与主界面显隐联动
+        if: github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude'
+        shell: pwsh
+        run: |
           # 设置项必须实时反馈到主界面：逐项改设置，每项在下一拍校验提交给帧循环的参数版本
           # 是否递增（巡检频率看定时器间隔，启用开关看玻璃是否停止/恢复绘制）。探针自行还原。
           $probeFlag = Join-Path (Resolve-Path "out").Path 'settings-probe.flag'
@@ -992,7 +997,6 @@ jobs:
           # 空白页渲染出来只有一两 KB，必须卡住这个下限，否则拿到的是空图。
           if ($shotLen -lt 30000) { throw ("设置页截图疑似空白：{0} 字节" -f $shotLen) }
           Write-Host ("PASS: 设置页整页截图已生成（{0} 字节）" -f $shotLen)
-
       - name: Check compositor pacing
         if: always()
         shell: pwsh
