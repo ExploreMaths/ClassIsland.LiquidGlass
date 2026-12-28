@@ -102,7 +102,7 @@ public static class LineGlassProbe
         timer.Start();
     }
 
-    /// <summary>把抽屉里的条目按顺序写进日志：截图看不清时用它核对注入位置与开关状态。</summary>
+    /// <summary>把抽屉里的条目按顺序写进日志：截图看不清时用它核对注入位置与下拉框选中项。</summary>
     private static void DumpDrawer()
     {
         var window = _window;
@@ -131,9 +131,12 @@ public static class LineGlassProbe
                     switch (child)
                     {
                         case SettingsExpander { Header: string header } expander:
-                            var state = expander.Footer is ToggleSwitch toggle
-                                ? $"[开关={(toggle.IsChecked == true ? "开" : "关")}]"
-                                : "";
+                            var state = expander.Footer switch
+                            {
+                                ToggleSwitch toggle => $"[开关={(toggle.IsChecked == true ? "开" : "关")}]",
+                                ComboBox combo => $"[选择={ComboText(combo)}]",
+                                _ => ""
+                            };
                             items.Add(header + state);
                             break;
                         case TextBlock { Text: { } text }:
@@ -155,6 +158,16 @@ public static class LineGlassProbe
         {
             Diagnostics.Log($"[LineGlass] 探针：列出抽屉条目失败：{ex.Message}");
         }
+    }
+
+    private static string ComboText(ComboBox combo)
+    {
+        return combo.SelectedItem switch
+        {
+            ComboBoxItem item => item.Content?.ToString() ?? "",
+            null => "",
+            var other => other.ToString() ?? ""
+        };
     }
 
     private static void StopTutorial(string when)

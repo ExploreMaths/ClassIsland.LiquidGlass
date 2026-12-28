@@ -847,10 +847,10 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
-            // 「主界面行设置」里的液态玻璃开关只有显示与不显示两种状态：
-            // 关闭的行整行不产生玻璃，开启的行一律产生玻璃，与任何透明度设置无关。
+            // 「主界面行设置」里的液态玻璃有三档：只有「使用液态玻璃」的行产生玻璃，
+            // 「使用原版界面」与「不显示」都不产生玻璃，与任何透明度设置无关。
             var lineSettings = container.DataContext as MainWindowLineSettings;
-            if (!LineGlassStore.ShouldShowGlass(items, lineSettings))
+            if (LineGlassStore.GetMode(items, lineSettings) != LineGlassMode.Glass)
             {
                 continue;
             }
@@ -879,11 +879,11 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 这一行有没有玻璃完全由行设置里的开关决定，透明度只影响玻璃的 alpha。
+                // 这一行有没有玻璃完全由行设置里的外观模式决定，透明度只影响玻璃的 alpha。
                 // 旧实现按「沿祖先链累乘的不透明度」判定岛屿是否存在，宿主悬停淡出
                 // （整行 Opacity=0.05）会把行从岛屿集合里抹掉，并集宽度阶跃，弹簧随之收缩回弹。
 
-                // 玻璃是否存在只由行设置里的开关决定，不再看该行的「背景不透明度」：
+                // 玻璃是否存在只由行设置里的外观模式决定，不再看该行的「背景不透明度」：
                 // 岛屿的半透明底色已由本插件置空，玻璃若再乘一次 0.5，只会和背后没折射过的
                 // 桌面混叠，把折射、色散全冲淡。
                 // 行的「不透明度」设置与宿主悬停淡出仍作用于玻璃的 alpha（否则会出现

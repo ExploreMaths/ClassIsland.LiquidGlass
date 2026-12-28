@@ -24,6 +24,7 @@ public sealed class LiquidGlassController : IDisposable
     private readonly ILogger<LiquidGlassController>? _logger;
 
     private Window? _window;
+    private ItemsControl? _items;
     private Grid? _root;
     private LiquidGlassSurface? _surface;
     private DispatcherTimer? _attachTimer;
@@ -31,7 +32,16 @@ public sealed class LiquidGlassController : IDisposable
     private bool _themeHandled;
     private bool _patchLogged;
 
-    private readonly Dictionary<Border, (IBrush? Background, Thickness Thickness, BoxShadows Shadow)> _patched = new();
+    private readonly Dictionary<Border, PatchedBorder> _patched = new();
+
+    /// <summary>被本插件隐藏过宿主样式的行背景，记录原值以及是否由本地值提供，便于切回「原版界面」时无损还原。</summary>
+    private readonly record struct PatchedBorder(
+        IBrush? Background,
+        Thickness Thickness,
+        BoxShadows Shadow,
+        bool BackgroundLocal,
+        bool ThicknessLocal,
+        bool ShadowLocal);
 
     public LiquidGlassController(GlassSettings settings, ILogger<LiquidGlassController>? logger = null)
     {
@@ -42,6 +52,8 @@ public sealed class LiquidGlassController : IDisposable
     public void Start()
     {
         _settings.PropertyChanged += OnSettingsChanged;
+        LineGlassStore.Changed -= OnLineGlassChanged;
+        LineGlassStore.Changed += OnLineGlassChanged;
 
         TryAttach();
 
@@ -64,6 +76,7 @@ public sealed class LiquidGlassController : IDisposable
 
             _window = candidate;
             _window.Closed += (_, _) => Dispose();
+            _items ??= FindItemsControl(_window);
             _logger?.LogInformation("[LiquidGlass] 已绑定主窗口");
         }
 
@@ -169,9 +182,34 @@ public sealed class LiquidGlassController : IDisposable
         }
     }
 
+    private void OnLineGlassChanged()
+    {
+        PatchLineBackgrounds();
+    }
+
+    private static ItemsControl? FindItemsControl(Window window)
+    {
+        var byName = window.FindControl<ItemsControl>("RootMainWindowLinesItemsControl");
+        if (byName != null)
+        {
+            return byName;
+        }
+
+        foreach (var visual in window.GetVisualDescendants())
+        {
+            if (visual is ItemsControl { Name: "RootMainWindowLinesItemsControl" } items)
+            {
+                return items;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
-    /// 把每个主界面行的背景改成透明（写本地值，优先级高于任何主题样式），
-    /// 让玻璃层完全显露出来。
+    /// 按每行的外观模式处理宿主行背景（写本地值，优先级高于任何主题样式）：
+    /// 「使用液态玻璃」与「不显示」隐藏宿主行底色/描边/阴影（前者由插件画玻璃，后者只留组件）；
+    /// 「使用原版界面」则还原宿主原本的背景、描边与阴影，且不画玻璃。
     /// </summary>
     private void PatchLineBackgrounds()
     {
@@ -180,6 +218,7 @@ public sealed class LiquidGlassController : IDisposable
             return;
         }
 
+        _items ??= FindItemsControl(_window);
         try
         {
             foreach (var border in _window.GetVisualDescendants().OfType<Border>())
@@ -190,9 +229,21 @@ public sealed class LiquidGlassController : IDisposable
                     continue;
                 }
 
+                if (LineGlassStore.GetModeAt(border, _items) == LineGlassMode.Native)
+                {
+                    RestoreBorder(border);
+                    continue;
+                }
+
                 if (!_patched.ContainsKey(border))
                 {
-                    _patched[border] = (border.Background, border.BorderThickness, border.BoxShadow);
+                    _patched[border] = new PatchedBorder(
+                        border.Background,
+                        border.BorderThickness,
+                        border.BoxShadow,
+                        border.IsSet(Border.BackgroundProperty),
+                        border.IsSet(Border.BorderThicknessProperty),
+                        border.IsSet(Border.BoxShadowProperty));
                 }
 
                 border.Background = Brushes.Transparent;
@@ -218,20 +269,53 @@ public sealed class LiquidGlassController : IDisposable
         }
     }
 
-    private void RestoreLineBackgrounds()
+    private void RestoreBorder(Border border)
     {
-        foreach (var (border, original) in _patched)
+        if (!_patched.Remove(border, out var original))
         {
-            try
+            return;
+        }
+
+        try
+        {
+            if (original.BackgroundLocal)
             {
                 border.Background = original.Background;
+            }
+            else
+            {
+                border.ClearValue(Border.BackgroundProperty);
+            }
+
+            if (original.ThicknessLocal)
+            {
                 border.BorderThickness = original.Thickness;
+            }
+            else
+            {
+                border.ClearValue(Border.BorderThicknessProperty);
+            }
+
+            if (original.ShadowLocal)
+            {
                 border.BoxShadow = original.Shadow;
             }
-            catch (Exception)
+            else
             {
-                // ignored
+                border.ClearValue(Border.BoxShadowProperty);
             }
+        }
+        catch (Exception)
+        {
+            // ignored
+        }
+    }
+
+    private void RestoreLineBackgrounds()
+    {
+        foreach (var border in _patched.Keys.ToList())
+        {
+            RestoreBorder(border);
         }
         _patched.Clear();
     }
@@ -243,9 +327,11 @@ public sealed class LiquidGlassController : IDisposable
         _patchTimer?.Stop();
         _patchTimer = null;
         _settings.PropertyChanged -= OnSettingsChanged;
+        LineGlassStore.Changed -= OnLineGlassChanged;
         Detach();
         RestoreLineBackgrounds();
         _window = null;
+        _items = null;
         _root = null;
     }
 }
