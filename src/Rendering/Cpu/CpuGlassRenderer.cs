@@ -26,7 +26,7 @@ internal sealed class CpuGlassRenderer : IDisposable
 
     private struct BandData
     {
-        public float X, Y, W, H, Hx, Hy, R, Opacity, Style;
+        public float X, Y, W, H, Hx, Hy, R, Opacity;
     }
 
     private readonly CpuScreenCapture _capture;
@@ -139,8 +139,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                 X = b.Rect.X, Y = b.Rect.Y, W = b.Rect.Width, H = b.Rect.Height,
                 Hx = b.Rect.Width * 0.5f, Hy = b.Rect.Height * 0.5f,
                 R = MathF.Max(1f, (float)b.CornerRadius),
-                Opacity = Math.Clamp((float)b.Opacity, 0f, 1f),
-                Style = 0f // 普通玻璃层（双层胶囊属 Issue #7 分支，本分支不含）
+                Opacity = Math.Clamp((float)b.Opacity, 0f, 1f)
             };
         }
 
@@ -609,8 +608,6 @@ internal sealed class CpuGlassRenderer : IDisposable
                         continue;
                     }
 
-                    var pill = b.Style > 0.5f;
-
                     // 1. 背景：折射带内做 circleMap 位移 + 七次采样色散
                     Vector3 col;
                     var refracted = (-sd < c.RefractionHeight) && c.RefractionAmount != 0f;
@@ -689,12 +686,6 @@ internal sealed class CpuGlassRenderer : IDisposable
                     }
 
                     // 3. 表面（SurfaceOpacity）
-                    var bgLum = col.X * 0.213f + col.Y * 0.715f + col.Z * 0.072f;
-                    if (pill)
-                    {
-                        col = col + (Vector3.One - col) * 0.12f;
-                    }
-
                     col = col + (Vector3.One - col) * c.Opacity;
 
                     var cr = col.X * alpha;
@@ -713,10 +704,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                     var dot45 = elen > 1e-12f ? (egx * N45 + egy * N45) / elen : 0f;
                     var intensity2 = MathF.Abs(dot45);
 
-                    var lightBg = SmoothStep(0.70f, 0.92f, bgLum);
-                    var whiteFade = 1f - 0.85f * lightBg;
-                    var hiMul = pill ? 1.75f : 1f;
-                    var inten = Sat(pill ? intensity2 + (1f - intensity2) * 0.55f : intensity2);
+                    var inten = intensity2;
 
                     // 5. 内阴影
                     var innerVal = SampleF(inner, hw, hh, coordX * hw / (float)width - 0.5f, coordY * hh / (float)height - 0.5f);
@@ -729,7 +717,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                     if (c.HighlightStyle > 1)
                     {
                         // Plain：纯白 0.38 描边，Plus
-                        var rim = cov * 0.38f * c.HighlightOpacity * whiteFade * hiMul;
+                        var rim = cov * 0.38f * c.HighlightOpacity;
                         cr += rim * alpha;
                         cg += rim * alpha;
                         cb += rim * alpha;
@@ -739,7 +727,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                     {
                         // Ambient：只取正半边，SrcOver
                         var amb = dot45 > 0f ? intensity2 : 0f;
-                        var kk = Sat(cov * amb * 0.38f * c.HighlightOpacity * whiteFade * hiMul);
+                        var kk = Sat(cov * amb * 0.38f * c.HighlightOpacity);
                         cr = cr * (1f - kk) + 1f * kk * alpha;
                         cg = cg * (1f - kk) + 1f * kk * alpha;
                         cb = cb * (1f - kk) + 1f * kk * alpha;
@@ -748,22 +736,11 @@ internal sealed class CpuGlassRenderer : IDisposable
                     else
                     {
                         // Default：45° 双向，Plus
-                        var rim = cov * inten * 0.5f * c.HighlightOpacity * whiteFade * hiMul;
+                        var rim = cov * inten * 0.5f * c.HighlightOpacity;
                         cr += rim * alpha;
                         cg += rim * alpha;
                         cb += rim * alpha;
                         aOut = Sat(contentAlpha + rim * alpha);
-                    }
-
-                    if (lightBg > 0f)
-                    {
-                        // Issue #6：浅色背景上的深色细描边
-                        var rimAll = Sat(cov * (0.45f + 0.55f * inten) * 0.26f * c.HighlightOpacity *
-                                         lightBg * (pill ? 1.4f : 1.0f));
-                        var keep = 1f - rimAll;
-                        cr *= keep;
-                        cg *= keep;
-                        cb *= keep;
                     }
 
                     // 层叠（预乘 alpha）
