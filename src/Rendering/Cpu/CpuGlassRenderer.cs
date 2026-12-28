@@ -27,6 +27,7 @@ internal sealed class CpuGlassRenderer : IDisposable
     private struct BandData
     {
         public float X, Y, W, H, Hx, Hy, R, Opacity;
+        public int Style;
     }
 
     private readonly CpuScreenCapture _capture;
@@ -139,7 +140,8 @@ internal sealed class CpuGlassRenderer : IDisposable
                 X = b.Rect.X, Y = b.Rect.Y, W = b.Rect.Width, H = b.Rect.Height,
                 Hx = b.Rect.Width * 0.5f, Hy = b.Rect.Height * 0.5f,
                 R = MathF.Max(1f, (float)b.CornerRadius),
-                Opacity = Math.Clamp((float)b.Opacity, 0f, 1f)
+                Opacity = Math.Clamp((float)b.Opacity, 0f, 1f),
+                Style = b.Style
             };
         }
 
@@ -605,6 +607,41 @@ internal sealed class CpuGlassRenderer : IDisposable
                     var alpha = Sat(0.5f - sd) * Sat(b.Opacity);
                     if (alpha <= 0f)
                     {
+                        continue;
+                    }
+
+                    // 第二层（Issue #7）：按上游 Bottom Tabs 样式，只在外层行玻璃上叠 10%
+                    // 明暗表面（浅底压暗、深底提亮），无折射、无玻璃边框/边光、无内阴影。
+                    if (b.Style == 1)
+                    {
+                        float baseLum;
+                        if (outAlpha > 0.0001f)
+                        {
+                            baseLum = (outR * 0.213f + outG * 0.715f + outB * 0.072f) / outAlpha;
+                        }
+                        else
+                        {
+                            var sb = SampleSrc(coordX, coordY);
+                            baseLum = sb.X * 0.213f + sb.Y * 0.715f + sb.Z * 0.072f;
+                        }
+
+                        var tint = 1f - SmoothStep(0.35f, 0.65f, baseLum);
+                        var pa = alpha * 0.10f;
+                        if (outAlpha > 0.0001f)
+                        {
+                            outR = tint * pa + outR * (1f - pa);
+                            outG = tint * pa + outG * (1f - pa);
+                            outB = tint * pa + outB * (1f - pa);
+                            outAlpha = pa + outAlpha * (1f - pa);
+                        }
+                        else
+                        {
+                            var bs = SampleSrc(coordX, coordY);
+                            outR = (bs.X * (1f - pa) + tint * pa) * alpha;
+                            outG = (bs.Y * (1f - pa) + tint * pa) * alpha;
+                            outB = (bs.Z * (1f - pa) + tint * pa) * alpha;
+                            outAlpha = alpha;
+                        }
                         continue;
                     }
 

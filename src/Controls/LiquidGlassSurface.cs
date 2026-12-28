@@ -120,7 +120,7 @@ public sealed class LiquidGlassSurface : Control
     private List<GlassRect> _pillRects = new();
     // 被胶囊替代的宿主选中项高亮底（PART_ContentPresenter），插件停用/失活时逐个还原。
     private readonly List<ContentPresenter> _suppressedSelection = new();
-    private readonly List<Canvas> _suppressedProgress = new();
+    private readonly Dictionary<Canvas, Thickness> _suppressedProgress = new();
     private int _lastPillCount = -1;
     private GlassRect _lastPillRect;
     private Rect _lastPillItemRect;
@@ -831,10 +831,11 @@ public sealed class LiquidGlassSurface : Control
         var list = new List<GlassRect>();
         _measuredPills = new List<GlassRect>();
         var pillPresenters = new List<ContentPresenter>();
+        var pillProgress = new Dictionary<Canvas, Thickness>();
         var items = _itemsControl;
         if (items == null || !items.IsEffectivelyVisible)
         {
-            SyncSuppressedSelection(pillPresenters);
+            SyncSuppressedSelection(pillPresenters, pillProgress);
             return list;
         }
 
@@ -932,13 +933,15 @@ public sealed class LiquidGlassSurface : Control
                 shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, alpha));
             }
 
-            // 正在上的那节课（Issue #7）：在当前行内找课表列表的选中项，换算为浮起的胶囊带。
+            // 正在上的那节课（Issue #7）：外层行玻璃是「Tab 栏」，选中胶囊的高度由外层决定，
+            // 当前课程项只提供横向槽位，不再跟随课程项自身高度。
             var pillAlpha = Math.Clamp(
                 RowOpacity(container) / Math.Max(ReadRowSettingOpacity(container), 0.000001), 0.0, 1.0);
-            CollectLessonPills(container, pillAlpha, pillPresenters);
-
             if (shapes.Count > 0)
             {
+                var row = Union(shapes);
+                CollectLessonPills(container, new Rect(row.X, row.Y, row.Width, row.Height),
+                    pillAlpha, pillPresenters, pillProgress);
                 list.AddRange(shapes);
                 continue;
             }
@@ -952,6 +955,7 @@ public sealed class LiquidGlassSurface : Control
 
             var rect = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
                 .TransformToAABB(matrix.Value);
+            CollectLessonPills(container, rect, pillAlpha, pillPresenters, pillProgress);
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
         }
 
@@ -961,12 +965,12 @@ public sealed class LiquidGlassSurface : Control
         _anyIslandRowVisible = visible.Count > 0;
         if (visible.Count == 0)
         {
-            SyncSuppressedSelection(new List<ContentPresenter>());
+            SyncSuppressedSelection(new List<ContentPresenter>(), new Dictionary<Canvas, Thickness>());
             _measuredPills = new List<GlassRect>();
             return new List<GlassRect>();
         }
 
-        SyncSuppressedSelection(pillPresenters);
+        SyncSuppressedSelection(pillPresenters, pillProgress);
         if (_lastPillCount != _measuredPills.Count)
         {
             _lastPillCount = _measuredPills.Count;
@@ -987,8 +991,11 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>
     /// 收集一行内课表列表当前选中项（正在上的那节课）的胶囊玻璃带，并记录其宿主高亮底。
     /// 通过类型全名识别宿主 LessonsListBox，插件与宿主程序集版本解耦。
+    /// 几何遵循上游 Bottom Tabs：外层行玻璃提供高度，内层胶囊上下固定内缩、水平按当前课程槽位并
+    /// 夹到外层范围内；课程项过高/过矮都不会让胶囊溢出或缩成小点，波纹/弹簧期间也始终在外层里面。
     /// </summary>
-    private void CollectLessonPills(Visual container, double alpha, List<ContentPresenter> presenters)
+    private void CollectLessonPills(Visual container, Rect rowRect, double alpha,
+        List<ContentPresenter> presenters, Dictionary<Canvas, Thickness> progressMargins)
     {
         foreach (var visual in container.GetVisualDescendants())
         {
@@ -1020,7 +1027,7 @@ public sealed class LiquidGlassSurface : Control
                 continue;
             }
 
-            // 选中项原本的实心主题高亮底由透明玻璃胶囊替代（仅在本帧胶囊绘制期间隐藏）。
+            // 选中项原本的实心主题高亮底由胶囊替代（仅在本帧胶囊绘制期间隐藏）。
             var presenter = item.GetVisualDescendants().OfType<ContentPresenter>()
                 .FirstOrDefault(p => p.Name == "PART_ContentPresenter");
             if (presenter != null)
@@ -1028,28 +1035,65 @@ public sealed class LiquidGlassSurface : Control
                 presenters.Add(presenter);
             }
 
-            // 内嵌 Tab 栏样式：四边统一向内收，整个第二层严格落在选中项（及其所在行玻璃）之内，
-            // 上下不再外扩；圆角取短边半长成胶囊形，像 Tab 栏里被选中的那个标签。
-            const double insetX = 3.0;
-            const double insetY = 3.0;
-            var w = r.Width - insetX * 2.0;
-            var h = r.Height - insetY * 2.0;
-            if (w < 8.0 || h < 8.0)
+            // 内嵌 Tab 栏样式：与上游 Bottom Tabs 一致，外层定高、内层上下各收 4 DIP；
+            // 横向仍以当前课程槽位为准，但夹在外层玻璃内，保证不会横向溢出。
+            const double insetX = 4.0;
+            const double insetY = 4.0;
+            const double minPill = 8.0;
+            var pillY = rowRect.Y + insetY;
+            var pillH = rowRect.Height - insetY * 2.0;
+            var minX = rowRect.X + insetX;
+            var maxRight = rowRect.Right - insetX;
+            var desiredW = r.Width - insetX * 2.0;
+            if (pillH < minPill || maxRight - minX < minPill || desiredW < minPill)
             {
                 continue;
             }
-            var pill = new GlassRect(r.X + insetX, r.Y + insetY, w, h, Math.Min(w, h) * 0.5, alpha, 1);
+
+            var pillX = Math.Max(minX, Math.Min(r.X + insetX, maxRight - minPill));
+            var pillW = Math.Min(desiredW, maxRight - pillX);
+            if (pillW < minPill)
+            {
+                continue;
+            }
+
+            var pill = new GlassRect(pillX, pillY, pillW, pillH, Math.Min(pillW, pillH) * 0.5, alpha, 1);
             _measuredPills.Add(pill);
             if (_measuredPills.Count == 1)
             {
                 _lastPillRect = pill;
                 _lastPillItemRect = r;
             }
+
+            // 蓝色课程进度条是选中项的前景：把宿主 ProgressContainer 也收进胶囊内部，
+            // 不再露在胶囊下面/两侧（仅胶囊绘制期间生效，失活时恢复）。
+            var progress = item.GetVisualDescendants().OfType<Canvas>()
+                .FirstOrDefault(c => c.Name == "ProgressContainer");
+            if (progress != null)
+            {
+                var pillBottomAbs = pillY + pillH;
+                var itemBottomAbs = r.Y + r.Height;
+                // 进度条底部离胶囊底边留 4 DIP，避开胶囊下圆角。
+                const double barClearance = 4.0;
+                var desiredBarBottomAbs = pillBottomAbs - barClearance;
+                var bottomMargin = Math.Max(0.0, itemBottomAbs - desiredBarBottomAbs);
+                // 胶囊两端是半圆，底部附近横向也要留出圆角避让。
+                const double cornerPad = 6.0;
+                var leftMargin = Math.Max(0.0, pillX - r.X) + cornerPad;
+                var rightMargin = Math.Max(0.0, r.Right - (pillX + pillW)) + cornerPad;
+                var maxSide = Math.Max(0.0, (r.Width - 8.0) * 0.5);
+                leftMargin = Math.Min(leftMargin, maxSide);
+                rightMargin = Math.Min(rightMargin, maxSide);
+                progressMargins[progress] = new Thickness(leftMargin, 0, rightMargin, bottomMargin);
+            }
         }
     }
 
-    private void SyncSuppressedSelection(List<ContentPresenter> active)
+    private void SyncSuppressedSelection(List<ContentPresenter> active,
+        Dictionary<Canvas, Thickness>? activeProgress = null)
     {
+        activeProgress ??= new Dictionary<Canvas, Thickness>();
+
         for (var i = _suppressedSelection.Count - 1; i >= 0; i--)
         {
             var presenter = _suppressedSelection[i];
@@ -1087,11 +1131,47 @@ public sealed class LiquidGlassSurface : Control
                 // ignored
             }
         }
+
+        foreach (var canvas in _suppressedProgress.Keys.ToList())
+        {
+            if (activeProgress.ContainsKey(canvas))
+            {
+                continue;
+            }
+
+            try
+            {
+                canvas.ClearValue(Avalonia.Layout.Layoutable.MarginProperty);
+            }
+            catch
+            {
+                // 控件已脱离可视树时忽略
+            }
+
+            _suppressedProgress.Remove(canvas);
+        }
+
+        foreach (var pair in activeProgress)
+        {
+            try
+            {
+                if (!_suppressedProgress.TryGetValue(pair.Key, out var applied) || applied != pair.Value)
+                {
+                    pair.Key.SetCurrentValue(Avalonia.Layout.Layoutable.MarginProperty, pair.Value);
+                }
+
+                _suppressedProgress[pair.Key] = pair.Value;
+            }
+            catch
+            {
+                // ignored
+            }
+        }
     }
 
     private void RestoreSuppressedSelection()
     {
-        SyncSuppressedSelection(new List<ContentPresenter>());
+        SyncSuppressedSelection(new List<ContentPresenter>(), new Dictionary<Canvas, Thickness>());
     }
 
     /// <summary>
@@ -2948,7 +3028,10 @@ public sealed class LiquidGlassSurface : Control
         var forceAlpha = float.TryParse(Environment.GetEnvironmentVariable("LG_FORCE_ALPHA"), out var fa)
             ? Math.Clamp(fa, 0f, 1f)
             : (float?)null;
-        foreach (var r in rects)
+        var all = new List<GlassRect>(rects.Count + _pillRects.Count);
+        all.AddRange(rects);
+        all.AddRange(_pillRects);
+        foreach (var r in all)
         {
             if (r.Width < 2 || r.Height < 2) continue;
             // 玻璃带坐标随窗口外扩相同数值，以保持与控件本地的相对位置。
@@ -2957,7 +3040,8 @@ public sealed class LiquidGlassSurface : Control
                     (int)Math.Round(r.X * scale) + margin, (int)Math.Round(r.Y * scale) + margin,
                     (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
                 r.Radius * scale,
-                forceAlpha ?? r.Opacity));
+                forceAlpha ?? r.Opacity,
+                r.Style));
         }
 
         if (bands.Count == 0) return false;
@@ -2965,7 +3049,7 @@ public sealed class LiquidGlassSurface : Control
         if (Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1")
         {
             var sb = new System.Text.StringBuilder();
-            foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}；");
+            foreach (var b in bands) sb.Append($"({b.Rect.X},{b.Rect.Y}) {b.Rect.Width}×{b.Rect.Height} α={b.Opacity:0.00}{(b.Style > 0 ? " 双层" : string.Empty)}；");
             Diagnostics.Log($"[GEOM] 控件={Bounds.Width:F0}×{Bounds.Height:F0} 像素={pxI.X},{pxI.Y} {pxI.Width}×{pxI.Height} 带={sb.ToString().TrimEnd('；')}");
         }
 

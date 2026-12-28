@@ -238,7 +238,7 @@ internal sealed class BackdropWindow : IDisposable
         public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7;
         public Vector4 BandO0, BandO1;   // 每条带子的不透明度（沿用行自身设置）
         public float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7;
-        public Vector4 BandS0, BandS1;   // 条带样式标记（1=当前课程的双层玻璃胶囊）
+        public Vector4 BandS0, BandS1;   // 条带样式标记（1=当前课程的内嵌选中胶囊，无边框表面叠层）
     }
 
     private readonly IntPtr _hwnd;

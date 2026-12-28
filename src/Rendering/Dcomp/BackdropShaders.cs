@@ -339,9 +339,30 @@ internal static class BackdropShaders
                 alpha *= saturate(BandOpacityOf(k));
                 if (alpha <= 0.0) continue;
 
-                // 第二层玻璃（Issue #7）：当前课程选中项是内嵌在行玻璃里的 Tab 栏标签，
-                // 与底座同处一层（不浮起），不再画「浮起投影」；改用叠加表面与更亮的边光表现层次。
+                // 第二层（Issue #7）：当前课程选中项按上游 Bottom Tabs 样式处理——
+                // 它只是叠在外层行玻璃上的一层淡色表面（浅底压暗 10%、深底提亮 10%），
+                // 不做折射、不画玻璃边框/边光/内阴影，避免两层玻璃长得重复。
                 bool pill = BandStyleOf(k) > 0.5;
+                if (pill)
+                {
+                    float baseLum = outAlpha > 0.0001
+                        ? dot(outColor / max(outAlpha, 0.0001), float3(0.213, 0.715, 0.072))
+                        : dot(SampleSrc(coord).rgb, float3(0.213, 0.715, 0.072));
+                    float3 tint = lerp(1.0.xxx, 0.0.xxx, smoothstep(0.35, 0.65, baseLum));
+                    float pa = alpha * 0.10;
+                    if (outAlpha > 0.0001)
+                    {
+                        outColor = tint * pa + outColor * (1.0 - pa);
+                        outAlpha = pa + outAlpha * (1.0 - pa);
+                    }
+                    else
+                    {
+                        float3 base = SampleSrc(coord).rgb;
+                        outColor = (base * (1.0 - pa) + tint * pa) * alpha;
+                        outAlpha = alpha;
+                    }
+                    continue;
+                }
 
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
                 float3 col;
@@ -410,11 +431,6 @@ internal static class BackdropShaders
                 // 浅色背景自适应边框（Issue #6）：用叠加表面色之前的背景亮度判断底色，
                 // 否则 Surface 预设的白底叠加会把深色壁纸也误判成浅色。
                 float bgLum = dot(col, float3(0.213, 0.715, 0.072));
-                if (pill)
-                {
-                    // 内嵌 Tab 比底座多一层乳白高光，表现出第二层玻璃的层次差。
-                    col = lerp(col, 1.0.xxx, 0.12);
-                }
                 col = lerp(col, 1.0.xxx, Opacity);
 
                 float3 contentPremul = col * alpha;
@@ -433,9 +449,7 @@ internal static class BackdropShaders
                 // 深色/中等亮度背景下 lightBg=0，与上游公式逐项一致。
                 float lightBg = smoothstep(0.70, 0.92, bgLum);
                 float whiteFade = 1.0 - 0.85 * lightBg;
-                float hiMul = pill ? 1.75 : 1.0;
-                float inten = pill ? lerp(intensity, 1.0, 0.55) : intensity;
-                inten = saturate(inten);
+                float inten = saturate(intensity);
 
                 // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
                 float inner = InnerTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
@@ -446,7 +460,7 @@ internal static class BackdropShaders
                 if (HighlightStyle > 1.5)
                 {
                     // Plain：纯白 0.38 描边，Plus
-                    float rim = cov * 0.38 * HighlightOpacity * whiteFade * hiMul;
+                    float rim = cov * 0.38 * HighlightOpacity * whiteFade;
                     contentPremul += rim * alpha;
                     aOut = saturate(contentAlpha + rim * alpha);
                 }
@@ -454,24 +468,22 @@ internal static class BackdropShaders
                 {
                     // Ambient：只取正半边，SrcOver（上游 Ambient 的白色 alpha 固定 0.38）
                     float amb = dot45 > 0.0 ? intensity : 0.0;
-                    float k = saturate(cov * amb * 0.38 * HighlightOpacity * whiteFade * hiMul);
+                    float k = saturate(cov * amb * 0.38 * HighlightOpacity * whiteFade);
                     contentPremul = contentPremul * (1.0 - k) + 1.0 * k * alpha;
                     aOut = saturate(contentAlpha * (1.0 - k) + k * alpha);
                 }
                 else
                 {
                     // Default：45° 双向，Plus（上游 Highlight.Default 白色 alpha 0.5）
-                    float rim = cov * inten * 0.5 * HighlightOpacity * whiteFade * hiMul;
+                    float rim = cov * inten * 0.5 * HighlightOpacity * whiteFade;
                     contentPremul += rim * alpha;
                     aOut = saturate(contentAlpha + rim * alpha);
                 }
 
                 if (lightBg > 0.0)
                 {
-                    // 白底上的深色细描边：整圈均有（45° 方向加权只保留少量明暗变化），
-                    // 胶囊比普通行描边略重一档。
-                    float rimAll = cov * (0.45 + 0.55 * inten) * 0.26 * HighlightOpacity *
-                                   lightBg * (pill ? 1.4 : 1.0);
+                    // 白底上的深色细描边：整圈均有（45° 方向加权只保留少量明暗变化）。
+                    float rimAll = cov * (0.45 + 0.55 * inten) * 0.26 * HighlightOpacity * lightBg;
                     contentPremul *= (1.0 - saturate(rimAll));
                 }
 
