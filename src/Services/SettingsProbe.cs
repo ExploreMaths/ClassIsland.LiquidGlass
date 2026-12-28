@@ -331,7 +331,7 @@ public static class SettingsProbe
                 if (page.ProbeLineCount != lines.Count)
                     return $"「组件」页行数不符：页面={page.ProbeLineCount}，实际={lines.Count}";
                 var titles = page.ProbeTitles;
-                if (titles.Count == 0 || titles[0] != "行一")
+                if (titles.Count == 0 || titles[0] != "主界面1")
                     return $"行标题异常：[{string.Join(", ", titles)}]";
                 var combos = page.ProbeComboTexts;
                 if (combos.Count != lines.Count || combos[0] != LineGlassStore.DisplayName(LineGlassStore.GetMode(lines, lines[0])))

@@ -23,7 +23,7 @@ namespace ClassIsland.LiquidGlass.Views;
 /// <summary>
 /// 侧边栏「液态玻璃」下拉里的「组件」子页（位于「基本」与「高级」之间）：
 /// 按主界面行列出该行可配置的液态玻璃外观，作为行设置抽屉的便捷入口。
-/// 第 1 行显示「行一」，下面一张「液态玻璃」卡片读写同一个 <see cref="LineGlassStore"/>，
+/// 第 1 行显示「主界面1」，下面一张「液态玻璃」卡片读写同一个 <see cref="LineGlassStore"/>，
 /// 因此这里与主界面行设置抽屉双向同步；后续新增行级/组件级设置项时也在对应标题下追加。
 /// </summary>
 [Group("classisland.liquidglass")]
@@ -192,7 +192,13 @@ public class LiquidGlassComponentsSettingsPage : SettingsPageBase
         {
             var line = lines[i];
             var index = i;
-            _panel.Children.Add(LiquidGlassSettingsPage.Group(LineTitle(index), "\uE06F"));
+            _panel.Children.Add(new TextBlock
+            {
+                Text = LineTitle(index),
+                FontSize = 14,
+                FontWeight = Avalonia.Media.FontWeight.SemiBold,
+                Margin = new Thickness(0, 12, 0, 6)
+            });
 
             var combo = new ComboBox
             {
@@ -257,26 +263,6 @@ public class LiquidGlassComponentsSettingsPage : SettingsPageBase
 
     private static string LineTitle(int zeroBasedIndex)
     {
-        return "行" + ChineseNumber(zeroBasedIndex + 1);
-    }
-
-    /// <summary>1~99 转中文数字（行一、行二……行十一），超出范围退回阿拉伯数字。</summary>
-    private static string ChineseNumber(int value)
-    {
-        const string digits = "零一二三四五六七八九";
-        if (value <= 0 || value >= 100)
-        {
-            return value.ToString();
-        }
-
-        if (value < 10)
-        {
-            return digits[value].ToString();
-        }
-
-        var tens = value / 10;
-        var ones = value % 10;
-        var prefix = tens == 1 ? "十" : digits[tens] + "十";
-        return ones == 0 ? prefix : prefix + digits[ones];
+        return "主界面" + (zeroBasedIndex + 1);
     }
 }
