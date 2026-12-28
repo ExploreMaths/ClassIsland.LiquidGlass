@@ -257,6 +257,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                 h = h * 31 + b.Rect.Width;
                 h = h * 31 + b.Rect.Height;
                 h = h * 31 + (int)b.CornerRadius;
+                h = h * 31 + b.Style;
             }
 
             return h;
@@ -501,6 +502,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                 for (var k = 0; k < bands.Length; k++)
                 {
                     var b = bands[k];
+                    if (b.Style == 1) continue;
                     var r = MathF.Min(b.R, MathF.Min(b.Hx, b.Hy));
                     var sdShifted = SdRoundedRect(cx - b.X - b.Hx, cy - b.Y - b.Hy - c.ShadowOy, b.Hx, b.Hy, r);
                     var sdOrigin = SdRoundedRect(cx - b.X - b.Hx, cy - b.Y - b.Hy, b.Hx, b.Hy, r);
@@ -525,6 +527,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                 for (var k = 0; k < bands.Length; k++)
                 {
                     var b = bands[k];
+                    if (b.Style == 1) continue;
                     var r = MathF.Min(b.R, MathF.Min(b.Hx, b.Hy));
                     var sdOrigin = SdRoundedRect(cx - b.X - b.Hx, cy - b.Y - b.Hy, b.Hx, b.Hy, r);
                     var sdShifted = SdRoundedRect(cx - b.X - b.Hx, cy - b.Y - b.Hy - c.InnerSigma, b.Hx, b.Hy, r);
@@ -580,6 +583,7 @@ internal sealed class CpuGlassRenderer : IDisposable
         var shadowScale = 0f;
         for (var k = 0; k < bands.Length; k++)
         {
+            if (bands[k].Style == 1) continue;
             shadowScale = Math.Max(shadowScale, bands[k].Opacity);
         }
 

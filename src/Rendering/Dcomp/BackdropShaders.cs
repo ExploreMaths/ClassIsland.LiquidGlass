@@ -252,6 +252,8 @@ internal static class BackdropShaders
             for (int k = 0; k < 8; k++)
             {
                 if (k >= (int)BandCount) break;
+                // Issue #7：内层选中胶囊不产生独立投影（避免投影从外层玻璃底下/波纹里溢出来）。
+                if (BandStyleOf(k) > 0.5) continue;
                 float4 b = BandOf(k);
                 float r = min(BandRadiusOf(k), min(b.z, b.w) * 0.5);
                 float2 halfSize = b.zw * 0.5;
@@ -271,6 +273,7 @@ internal static class BackdropShaders
             for (int k = 0; k < 8; k++)
             {
                 if (k >= (int)BandCount) break;
+                if (BandStyleOf(k) > 0.5) continue;
                 float4 b = BandOf(k);
                 float r = min(BandRadiusOf(k), min(b.z, b.w) * 0.5);
                 float2 halfSize = b.zw * 0.5;
@@ -499,6 +502,7 @@ internal static class BackdropShaders
             for (int k = 0; k < 8; k++)
             {
                 if (k >= (int)BandCount) break;
+                if (BandStyleOf(k) > 0.5) continue;
                 shadowScale = max(shadowScale, BandOpacityOf(k));
             }
             outAlpha = outAlpha + shadow * shadowScale * (1.0 - outAlpha);
