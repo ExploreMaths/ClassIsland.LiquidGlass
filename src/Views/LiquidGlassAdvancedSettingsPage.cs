@@ -72,8 +72,7 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
         // 单元格 "✓"/"✗" 渲染为彩色图标，其余按简短文本（数值/占位）居中显示。
         var rows = new (string Label, string Api, string Dcomp)[]
         {
-            ("CPU", "✓", "✗"),
-            ("GPU", "✗", "✓"),
+            ("合成", "CPU", "GPU"),
             ("截屏 / 录屏可见", "✓", "✗"),
             ("独立分层窗口", "✗", "✓"),
             ("刷新节拍对齐", "✗", "✓"),
