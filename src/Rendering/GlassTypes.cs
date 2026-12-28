@@ -24,6 +24,32 @@ internal enum HighlightStyle
 internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0);
 
 /// <summary>
+/// 一次背景亮度采样的结果：<see cref="Average"/> 供材质与兼容回退使用，
+/// <see cref="Columns"/> 是沿玻璃水平方向均分的 5 个采样列（自左向右，已叠加玻璃表面色），
+/// 用于让同一行玻璃按分段独立决定文字黑/白，而不必整行统一取平均。
+/// </summary>
+internal sealed class LuminanceSample
+{
+    public const int ColumnCount = 5;
+
+    public LuminanceSample(double average, double[] columns)
+    {
+        Average = average;
+        Columns = columns;
+    }
+
+    public double Average { get; }
+    public double[] Columns { get; }
+
+    public static LuminanceSample Uniform(double value)
+    {
+        var columns = new double[ColumnCount];
+        Array.Fill(columns, value);
+        return new LuminanceSample(value, columns);
+    }
+}
+
+/// <summary>
 /// 一帧玻璃的材质参数。默认值对应 AndroidLiquidGlass 的
 /// vibrancy + blur(4dp) + lens(12dp, 24dp) + 0.5dp 白色边光 + 24dp 内外阴影。
 /// </summary>

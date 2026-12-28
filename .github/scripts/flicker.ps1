@@ -33,6 +33,11 @@ if ($Mode -eq 'bw') {
     if ($IntervalMs -lt 500) { $IntervalMs = 2000 }
 }
 
+# Mode = 'split'：静态左白右黑（垂直中线切分），用于验证同一行玻璃左右分段独立反色。
+if ($Mode -eq 'split') {
+    $script:palette = @([System.Drawing.Color]::FromArgb(255, 255, 255), [System.Drawing.Color]::FromArgb(0, 0, 0))
+}
+
 $script:index = 0
 $script:lastLog = [DateTime]::MinValue
 
@@ -56,6 +61,20 @@ $script:timer.Add_Tick({
     }
 })
 
+if ($Mode -eq 'split') {
+    $script:form.BackColor = [System.Drawing.Color]::FromArgb(0, 0, 0)
+    $script:form.Add_Paint({
+        param($sender, $e)
+        $w = $sender.ClientSize.Width
+        $h = $sender.ClientSize.Height
+        $half = [int]($w / 2)
+        $e.Graphics.FillRectangle([System.Drawing.Brushes]::White, 0, 0, $half, $h)
+        $e.Graphics.FillRectangle([System.Drawing.Brushes]::Black, $half, 0, $w - $half, $h)
+    })
+}
+
 $script:form.Show()
-$script:timer.Start()
+if ($Mode -ne 'split') {
+    $script:timer.Start()
+}
 [System.Windows.Forms.Application]::Run($script:form)

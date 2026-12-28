@@ -108,7 +108,7 @@ public sealed class LiquidGlassSurface : Control
     private Rect _cpuDest;
     private int _cpuBitmapW;
     private int _cpuBitmapH;
-    private double _cpuPendingLuminance = -1;
+    private LuminanceSample? _cpuPendingSample;
     private DateTime _cpuRetryAt = DateTime.MinValue;
     private int _cpuVersion;
     private int _lastCpuBandCount;
@@ -126,6 +126,14 @@ public sealed class LiquidGlassSurface : Control
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
 
+    // 水平 5 段独立反色（Issue #16）：采样列来自渲染器 5×5 降采样的 5 列，
+    // 每段各自维护亮度目标/平滑值与双阈值迟滞档位，同一行玻璃可以左黑右白。
+    private readonly float[] _segmentLuminanceTarget = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
+    private readonly float[] _segmentLuminanceCurrent = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
+    private readonly double[] _segmentGray = { -1, -1, -1, -1, -1 };
+    private bool _segmentColorsDirty;
+    private PanelRect _glassBounds;
+
     // 文字反色的同帧门控：亮度判定需要切换档位时先行挂起，待 DComp 循环将携带新参数的帧
     // Present 上屏（PresentedVersion ≥ 提交时的参数版本）后，再于同一 UI tick 内修改文字颜色，
     // 使该帧玻璃明暗与该帧文字颜色同时生效。
@@ -139,6 +147,8 @@ public sealed class LiquidGlassSurface : Control
     // 「压在宿主自绘底板上的文字」（天气预警徽标「低温」等）：记录钉在 TextBlock 上的局部画刷实例，
     // 用引用是否仍相等来判断局部值有没有被宿主换掉，而不是比颜色（比颜色会与上一档的继承值撞色）。
     private readonly ConditionalWeakTable<TextBlock, OwnBackdropPin> _ownBackdropPinned = new();
+    // 记录插件为分段自适应写进每个 TextBlock 的本地画刷，避免每秒兜底同步时重复分配/重绘。
+    private readonly ConditionalWeakTable<TextBlock, SolidColorBrush> _adaptiveTextBrushes = new();
 
     private sealed class OwnBackdropPin
     {
@@ -370,7 +380,7 @@ public sealed class LiquidGlassSurface : Control
         _cpuBitmap = null;
         _cpuBitmapW = 0;
         _cpuBitmapH = 0;
-        _cpuPendingLuminance = -1;
+        _cpuPendingSample = null;
         _cpuVersion = 0;
         _lastCpuBandCount = 0;
         _cpuRetryAt = DateTime.MinValue;
@@ -551,11 +561,11 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        // CPU 路径：上一拍渲染时采到的亮度在本拍开头生效（对应 DComp 的 Luminance 回调）。
-        if (cpuPath && _cpuPendingLuminance >= 0)
+        // CPU 路径：上一拍渲染时采到的亮度采样在本拍开头生效（对应 DComp 的 Luminance 回调）。
+        if (cpuPath && _cpuPendingSample != null)
         {
-            _luminanceTarget = (float)_cpuPendingLuminance;
-            _cpuPendingLuminance = -1;
+            ApplyLuminanceSample(_cpuPendingSample);
+            _cpuPendingSample = null;
             StepAdaptiveForeground(0);
         }
 
@@ -620,6 +630,10 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _rects = rects;
+        if (rects.Count > 0)
+        {
+            _glassBounds = Union(rects);
+        }
 
         var ver = cpuPath ? ForwardToCpu(rects) : ForwardToBackdrop(rects);
         if (ver > 0)
@@ -1397,6 +1411,7 @@ public sealed class LiquidGlassSurface : Control
             // 没收遮罩就继续按玻璃背后的背景亮度自适应。
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
+            ResetSegmentForegroundLevels();
             Diagnostics.Log(AccentMaskActive()
                 ? "[NOTIFY] 开始：遮罩"
                 : "[NOTIFY] 开始：无遮罩");
@@ -1406,6 +1421,7 @@ public sealed class LiquidGlassSurface : Control
             // 提醒结束：遮罩已收回，重新测量背景亮度并按需写回自适应前景色。
             SetMaskOpen(AccentMaskActive());
             _appliedGray = -1;
+            ResetSegmentForegroundLevels();
             _freezeLifted = false;
             Diagnostics.Log("[NOTIFY] 结束");
         }
@@ -1490,7 +1506,12 @@ public sealed class LiquidGlassSurface : Control
         // 仅限 E2E：合成亮度阶跃（0.08↔0.95，1.5s 切换一次），用于确定性验证「文字反色同帧」。
         if (Environment.GetEnvironmentVariable("LG_FAKE_LUM_SWING") == "1" && _backdrop != null)
         {
-            _luminanceTarget = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
+            var fake = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
+            _luminanceTarget = fake;
+            for (var i = 0; i < _segmentLuminanceTarget.Length; i++)
+            {
+                _segmentLuminanceTarget[i] = fake;
+            }
         }
 
         // 分区赋值的边界：插件只对「岛行文本」负责，提醒自己的文字一律不碰。
@@ -1514,6 +1535,7 @@ public sealed class LiquidGlassSurface : Control
             }
 
             _appliedGray = -1;
+            ResetSegmentForegroundLevels();
             _pendingGray = -1;
             _pendingAckVersion = 0;
             return;
@@ -1522,11 +1544,17 @@ public sealed class LiquidGlassSurface : Control
         // 平滑值仅用于材质（Adaptive Full 的 brightness/contrast/blur）；文字取色使用本帧原始采样，
         // 且不再经时间窗确认，采样当拍即写入前景色。
         var before = _luminanceCurrent;
-        _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * (float)Math.Min(1.0, dt / 0.3);
+        var factor = (float)Math.Min(1.0, dt / 0.3);
+        _luminanceCurrent += (_luminanceTarget - _luminanceCurrent) * factor;
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" &&
             Math.Abs(_luminanceTarget - before) > 0.05)
         {
             Diagnostics.Log($"[LUM] 目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}");
+        }
+
+        for (var i = 0; i < _segmentLuminanceCurrent.Length; i++)
+        {
+            _segmentLuminanceCurrent[i] += (_segmentLuminanceTarget[i] - _segmentLuminanceCurrent[i]) * factor;
         }
 
         // 文本颜色取哪个亮度由设置决定：instant 用本帧原始采样（当拍切换），
@@ -1550,7 +1578,34 @@ public sealed class LiquidGlassSurface : Control
             level = lum <= ToWhite ? 1.0 : 0.0;
         }
 
-        if (Math.Abs(level - _appliedGray) < 0.001)
+        // 水平 5 段各自做同样的双阈值迟滞：左亮右暗时，同一行可同时出现黑字段与白字段。
+        var segmentChanged = false;
+        for (var i = 0; i < _segmentGray.Length; i++)
+        {
+            var segLum = _settings.TextTransitionSmooth
+                ? _segmentLuminanceCurrent[i]
+                : _segmentLuminanceTarget[i];
+            var segWasWhite = _segmentGray[i] >= 0 ? _segmentGray[i] >= 0.5 : segLum <= ToWhite;
+            var segLevel = segWasWhite
+                ? (segLum >= ToBlack ? 0.0 : 1.0)
+                : (segLum <= ToWhite ? 1.0 : 0.0);
+            if (Math.Abs(segLevel - _segmentGray[i]) >= 0.001)
+            {
+                _segmentGray[i] = segLevel;
+                segmentChanged = true;
+            }
+        }
+
+        if (segmentChanged)
+        {
+            _segmentColorsDirty = true;
+            var levels = string.Join(",", _segmentGray.Select(g => g >= 0.5 ? "白" : "黑"));
+            var lums = string.Join(",", _segmentLuminanceTarget.Select(v => v.ToString("F2")));
+            Diagnostics.Log($"[FG] 分段 档位=[{levels}] 亮度=[{lums}]");
+        }
+
+        var globalChanged = Math.Abs(level - _appliedGray) >= 0.001;
+        if (!globalChanged && !segmentChanged)
         {
             // 已经是对的档位：撤销没落地的挂起
             _pendingGray = -1;
@@ -1562,7 +1617,41 @@ public sealed class LiquidGlassSurface : Control
         // 也不等携带新参数的玻璃帧上屏——那一等就是文字比画面慢一帧的另一半原因。
         // 防抖只靠上面那对带迟滞的阈值（白→黑 0.60、黑→白 0.42），
         // 边缘抖动不会来回翻色，但真正的明暗反转当拍就到。
-        ApplyForegroundLevel(level);
+        if (globalChanged)
+        {
+            ApplyForegroundLevel(level);
+        }
+        else
+        {
+            SyncTextForeground();
+        }
+    }
+
+    /// <summary>接收渲染器的一帧亮度采样：更新总体亮度目标与 5 个水平分段的亮度目标。</summary>
+    private void ApplyLuminanceSample(LuminanceSample sample)
+    {
+        _luminanceTarget = (float)sample.Average;
+        if (_segmentLuminanceTarget.Length != LuminanceSample.ColumnCount ||
+            sample.Columns.Length != LuminanceSample.ColumnCount)
+        {
+            return;
+        }
+
+        for (var i = 0; i < LuminanceSample.ColumnCount; i++)
+        {
+            _segmentLuminanceTarget[i] = (float)Math.Clamp(sample.Columns[i], 0.0, 1.0);
+        }
+    }
+
+    /// <summary>清空分段档位，使下一次采样重新按当前背景判定各段黑白。</summary>
+    private void ResetSegmentForegroundLevels()
+    {
+        for (var i = 0; i < _segmentGray.Length; i++)
+        {
+            _segmentGray[i] = -1;
+        }
+
+        _segmentColorsDirty = true;
     }
 
     /// <summary>将文字切换至指定档位（写入宿主前景色并记录档位，由 SyncTextForeground 重刷）。</summary>
@@ -1732,6 +1821,70 @@ public sealed class LiquidGlassSurface : Control
         scope.ClearValue(TextElement.ForegroundProperty);
     }
 
+    /// <summary>把指定文字块钉到当前分段的目标色；已由插件写成同色同 alpha 的本地画刷时跳过。</summary>
+    private bool ApplyAdaptiveTextBrush(TextBlock tb, Color color, byte alpha)
+    {
+        var want = Color.FromArgb(alpha, color.R, color.G, color.B);
+        if (_adaptiveTextBrushes.TryGetValue(tb, out var existing) &&
+            ReferenceEquals(tb.Foreground, existing) &&
+            existing.Color == want)
+        {
+            return false;
+        }
+
+        RememberText(tb, tb.Foreground);
+        var brush = new SolidColorBrush(want);
+        _adaptiveTextBrushes.Remove(tb);
+        _adaptiveTextBrushes.Add(tb, brush);
+        tb.Foreground = brush;
+        return true;
+    }
+
+    /// <summary>按可视元素的位置取所在水平分段的当前档位；未就绪时回退到整体档位。</summary>
+    private double ResolveForegroundLevel(Visual visual)
+    {
+        var index = SegmentIndexFor(visual);
+        if (index >= 0 && _segmentGray[index] >= 0)
+        {
+            return _segmentGray[index];
+        }
+
+        return _appliedGray;
+    }
+
+    /// <summary>
+    /// 计算可视元素中心落在玻璃水平 5 段中的第几段。
+    /// 渲染器采样的是玻璃带并集中间 70% 的宽度，5 列均分该区间，因此先把中心归一化到
+    /// 玻璃带并集 [0,1]，再映射到采样窗口 [0.15, 0.85]。
+    /// </summary>
+    private int SegmentIndexFor(Visual visual)
+    {
+        if (_glassBounds.Width < 2 || _glassBounds.Height < 2)
+        {
+            return -1;
+        }
+
+        var center = visual.TranslatePoint(new Point(visual.Bounds.Width / 2, visual.Bounds.Height / 2), this);
+        if (center == null)
+        {
+            return -1;
+        }
+
+        var normalized = (center.Value.X - _glassBounds.X) / _glassBounds.Width;
+        var t = (normalized - 0.15) / 0.70;
+        if (t <= 0)
+        {
+            return 0;
+        }
+
+        if (t >= 0.9999)
+        {
+            return LuminanceSample.ColumnCount - 1;
+        }
+
+        return Math.Clamp((int)(t * LuminanceSample.ColumnCount), 0, LuminanceSample.ColumnCount - 1);
+    }
+
     private void SyncTextForeground()
     {
         if (!_settings.ActiveAdaptiveForeground)
@@ -1756,9 +1909,12 @@ public sealed class LiquidGlassSurface : Control
         // 布局变化（宽度变化、文本重建）同样需要立即补色一次：新建 TextBlock 携带宿主默认画刷，
         // 若等待 1 秒兜底，将出现「宽度变化时文本短暂显示为白色」。
         var grayChanged = Math.Abs(_appliedGray - _lastTextSyncGray) > 0.001;
+        var segmentDirty = _segmentColorsDirty;
+        _segmentColorsDirty = false;
+        var colorChanged = grayChanged || segmentDirty;
         var layoutDirty = _layoutTextDirty;
         _layoutTextDirty = false;
-        if (!grayChanged && !layoutDirty && (now - _lastTextSync).TotalSeconds < 1)
+        if (!colorChanged && !layoutDirty && (now - _lastTextSync).TotalSeconds < 1)
         {
             return;
         }
@@ -1777,10 +1933,6 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
-        var wantWhite = _appliedGray >= 0.5;
-        var adaptiveTarget = wantWhite ? Colors.White : Colors.Black;
-        var adaptiveLum = wantWhite ? 1.0 : 0.0;
-
         // 玻璃上的文字（岛行、提醒覆盖层）一律按玻璃背后的背景亮度自适应取色。
         // 遮罩内的文字由宿主按 TextOnAccentFillColorPrimaryBrush 绘制，插件完全跳过；
         // 遮罩铺开期间岛行已被宿主隐藏（GridContentRoot 不透明度 0），遮罩收拢时露出的
@@ -1797,8 +1949,11 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                var target = adaptiveTarget;
-                var targetLum = adaptiveLum;
+                // 按文字块水平位置取对应分段档位：同一行玻璃左亮右暗时，左侧黑字、右侧白字。
+                var blockLevel = ResolveForegroundLevel(tb);
+                var wantWhite = blockLevel >= 0.5;
+                var target = wantWhite ? Colors.White : Colors.Black;
+                var targetLum = wantWhite ? 1.0 : 0.0;
 
                 // 提醒覆盖层（下课/课前倒计时）的文字由插件统一接管：
                 // 覆盖层底下没有彩色色块，全部是单色文字，但带说明样式的标签
@@ -1813,11 +1968,10 @@ public sealed class LiquidGlassSurface : Control
                         // 次级标签（「下节课是：」「本节」等）沿用宿主原本的次级 alpha，
                         // 深色背景下保持偏灰的层次，不拉成和主文字一样的纯白。
                         var overlayAlpha = IsSecondaryText(tb) && ob.Color.A < 250 ? ob.Color.A : (byte)255;
-                        if (Math.Abs((0.2126 * ob.Color.R + 0.7152 * ob.Color.G + 0.0722 * ob.Color.B) / 255.0
-                                     - targetLum) >= 0.12 || ob.Color.A != overlayAlpha)
+                        // 必须落成本地画刷：窗口级资源覆盖的是另一段的整体档位色，
+                        // 若这里仅因当前颜色刚好相同而跳过，资源覆盖会把文字染成邻段颜色。
+                        if (ApplyAdaptiveTextBrush(tb, target, overlayAlpha))
                         {
-                            RememberText(tb, tb.Foreground);
-                            tb.Foreground = new SolidColorBrush(Color.FromArgb(overlayAlpha, target.R, target.G, target.B));
                             repainted++;
                         }
                     }
@@ -1864,10 +2018,6 @@ public sealed class LiquidGlassSurface : Control
 
                 // 次级标签保留宿主原本的次级 alpha，深色背景下为偏灰的白，不拉成纯白。
                 var textAlpha = IsSecondaryText(tb) && c.A < 250 ? c.A : (byte)255;
-                if (Math.Abs(lum - targetLum) < 0.12 && c.A == textAlpha)
-                {
-                    continue;
-                }
 
                 // 彩色胶囊上的白字不可跟随背景亮度：「明天」「生信语体化道英数」等绘制于
                 // 自身色块之上，色块颜色与玻璃外部明暗无关。强制改为黑字将形成
@@ -1921,9 +2071,10 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                RememberText(tb, tb.Foreground);
-                tb.Foreground = new SolidColorBrush(Color.FromArgb(textAlpha, target.R, target.G, target.B));
-                repainted++;
+                if (ApplyAdaptiveTextBrush(tb, target, textAlpha))
+                {
+                    repainted++;
+                }
             }
         }
         finally
@@ -1931,7 +2082,7 @@ public sealed class LiquidGlassSurface : Control
             _syncingText = false;
         }
 
-        // 课程表「分割线」（SeparatorComponent 内的 Line）和文字一样按同一个档位直接改 Stroke。
+        // 课程表「分割线」（SeparatorComponent 内的 Line）和文字一样按所在分段档位直接改 Stroke。
         // 只处理岛行容器内、非遮罩内、灰阶描边的 Line；彩色描边（进度条等）保持原样。
         var lines = _itemsControl?.GetVisualDescendants().OfType<Line>();
         if (lines != null)
@@ -1961,15 +2112,16 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
+                var lineTarget = ResolveForegroundLevel(line) >= 0.5 ? Colors.White : Colors.Black;
                 // 即使当前描边已经是目标色也要落成本地画刷：提醒/遮罩期间资源覆盖会被撤销，
                 // 若仍依赖 TextFillColorSecondaryBrush，撤销瞬间会退回宿主色，等覆盖恢复才又变回来。
                 RememberLine(line, line.Stroke);
                 // 保留原画刷的 alpha（次级前景约 0.78），只把颜色压到当前档位。
-                line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
+                line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, lineTarget.R, lineTarget.G, lineTarget.B));
             }
         }
 
-        if (layoutDirty && !grayChanged && repainted > 0)
+        if (layoutDirty && !colorChanged && repainted > 0)
         {
             Diagnostics.Log($"[TEXT] 布局补色 n={repainted}");
         }
@@ -2225,11 +2377,7 @@ public sealed class LiquidGlassSurface : Control
             // 行内标签 Run（l-instructive/l-secondary）原本是半透明次级前景；反色时保留宿主原 alpha，
             // 否则深色背景下「本节」等会被硬改成纯白，和主文字一样亮。
             var runAlpha = c.A < 250 ? c.A : (byte)255;
-            if (Math.Abs(lum - adaptiveLum) < 0.12 && c.A == runAlpha)
-            {
-                continue;
-            }
-
+            // 与 TextBlock 同理：始终落成本地画刷，避免全局资源按整体档位覆盖分段结果。
             RememberRun(run, run.Foreground);
             run.Foreground = new SolidColorBrush(Color.FromArgb(runAlpha, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
         }
@@ -2274,6 +2422,8 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>关闭自适应时将修改过的文字颜色还原。</summary>
     private void RestorePatchedText()
     {
+        _appliedGray = -1;
+        ResetSegmentForegroundLevels();
         if (_patchedText.Count == 0 && _patchedRuns.Count == 0 && _patchedLines.Count == 0)
         {
             return;
@@ -2551,9 +2701,8 @@ public sealed class LiquidGlassSurface : Control
                 _backdrop = window;
                 // DComp 路径不读取 _frame（该字段属旧抓屏烘焙路径），亮度必须取自交换链的
                 // 8×8 降采样回读；否则自适应前景与背景将始终停留在 0.5，文字不会反色。
-                _backdrop.Luminance += v =>
+                _backdrop.Luminance += sample =>
                 {
-                    _luminanceTarget = (float)v;
                     // 采样一到就立即在 UI 线程做一次反色判断，不再等下一个 tick。
                     // dt=0 表示不推进材质/背景的指数平滑（_luminanceCurrent 原地不动），
                     // 只用刚到的采样即时换文字色；阈值数值不动。
@@ -2562,6 +2711,7 @@ public sealed class LiquidGlassSurface : Control
                     {
                         try
                         {
+                            ApplyLuminanceSample(sample);
                             StepAdaptiveForeground(0);
                         }
                         catch (Exception ex)
@@ -2667,9 +2817,9 @@ public sealed class LiquidGlassSurface : Control
             }
 
             UpdateCpuBitmap(_cpu.Pixels, pxI.Width, pxI.Height);
-            if (luminance >= 0)
+            if (luminance != null)
             {
-                _cpuPendingLuminance = luminance;
+                _cpuPendingSample = luminance;
             }
 
             _lastCpuBandCount = bands.Count;
@@ -2723,7 +2873,7 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>收起 CPU 玻璃画面（不可见/编辑模式/无可见行时）。</summary>
     private void ClearCpuFrame()
     {
-        _cpuPendingLuminance = -1;
+        _cpuPendingSample = null;
         _lastCpuBandCount = 0;
         if (_cpuBitmap == null)
         {

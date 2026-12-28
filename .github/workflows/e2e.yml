@@ -23,9 +23,9 @@ on:
         options: ['on', 'off']
         default: 'off'
       flicker:
-        description: '运动背景'
+        description: '运动背景：on=黑白整块交替（验证文字反色同帧）；split=左白右黑分段（验证分段独立反色）；off=关闭'
         type: choice
-        options: ['on', 'off']
+        options: ['on', 'off', 'split']
         default: 'on'
       opacity:
         description: '强制行透明度 0~1（留空=按设置；诊断折射时填 1）'
@@ -568,11 +568,12 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            # 固定黑白 2s 交替：这是验证「文字反色与背景同帧」唯一需要的模式。
+            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑（验证分段独立反色）。
+            $flickMode = if ('${{ github.event.inputs.flicker }}' -eq 'split') { 'split' } else { 'bw' }
             $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-              (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', 'bw', '-IntervalMs', '2000')
+              (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', $flickMode, '-IntervalMs', '2000')
             $flickProc = Start-Process pwsh -ArgumentList $flickArgs -PassThru -WindowStyle Hidden
-            Write-Host "运动背景进程 pid=$($flickProc.Id)"
+            Write-Host "运动背景进程 pid=$($flickProc.Id) 模式=$flickMode"
           } else {
             Write-Host "运动背景已关闭：让条纹壁纸透过来，折射/色散才看得出来"
             $flickProc = $null
@@ -853,6 +854,52 @@ jobs:
             $bmp.Dispose()
           } else { Write-Host "未找到 shot-15s.png（截图缺失，仅靠日志断言）" }
           Write-Host ("PASS: CPU 渲染路径已出图，渲染日志 " + $rendered.Count + " 条")
+
+      - name: 校验分段独立反色（左白右黑）
+        if: github.event.inputs.flicker == 'split'
+        shell: pwsh
+        run: |
+          $logs = @(Get-ChildItem out -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
+          if ($logs.Count -eq 0) {
+            $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+            $logs = @(Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
+          }
+          if ($logs.Count -eq 0) { throw '没有诊断日志，无法校验分段反色' }
+          $log = $logs[0].FullName
+          $lines = @(Select-String -Path $log -Pattern '\[FG\] 分段 档位=')
+          if ($lines.Count -eq 0) { throw '日志里没有 [FG] 分段 档位：分段反色未生效' }
+          # 背景窗口在截图后会被关闭，日志末尾会回到纯白桌面；因此要检查全程是否出现过正确的
+          # 左黑右白分段结果，而不是只看最后一条。
+          $matched = $null
+          $matchedLevels = $null
+          foreach ($line in $lines) {
+            $m = [regex]::Match($line.Line, '档位=\[([黑白,]+)\]')
+            if (-not $m.Success) { continue }
+            $lv = $m.Groups[1].Value.Split(',')
+            if ($lv.Length -ne 5) { continue }
+            if (-not (($lv -contains '黑') -and ($lv -contains '白'))) { continue }
+            if ($lv[0] -ne '黑' -or $lv[-1] -ne '白') { continue }
+            $seenWhite = $false
+            $reversed = $false
+            foreach ($v in $lv) {
+              if ($v -eq '白') { $seenWhite = $true }
+              elseif ($seenWhite -and $v -eq '黑') { $reversed = $true }
+            }
+            if ($reversed) { continue }
+            $matched = $line.Line
+            $matchedLevels = $lv
+            break
+          }
+          if ($null -eq $matched) {
+            $sample = ($lines | Select-Object -Last 5 | ForEach-Object { $_.Line }) -join ' || '
+            throw ("未找到左黑右白的 5 段混合档位记录，最近样本：{0}" -f $sample)
+          }
+          Write-Host $matched
+          $lumLines = @(Select-String -Path $log -Pattern '分段=\[')
+          if ($lumLines.Count -gt 0) {
+            Write-Host "分段采样样本 $($lumLines.Count) 条，至少一条已独立分段"
+          }
+          Write-Host ("PASS: 同一行玻璃按水平 5 段独立反色（{0}）" -f ($matchedLevels -join ','))
 
       - name: 导出 DComp 图层（旧路径已移除，只留一张）
         if: ${{ github.event.inputs.render == 'both' }}
