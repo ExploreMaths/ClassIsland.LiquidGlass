@@ -64,35 +64,28 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
     }
 
     /// <summary>
-    /// 渲染路径对比表：横向为对比项、纵向为 DComp / Magnification API 两条路径，
-    /// 单元格用彩色对勾、叉或简短数值表示；表头浅底加粗，整体一张圆角卡片。
+    /// 渲染路径对比表：左列为对比项，Magnification API / DComp 两列用对勾、叉或简短数值表示，
+    /// 表头浅底加粗，单元格之间用卡片描边色分隔，整体一张圆角卡片。
     /// </summary>
     private static Control RenderPathCompareTable()
     {
-        // 首列是路径名称，其余列是各对比项。单元格 "✓"/"✗" 渲染为彩色图标，其余按简短文本居中显示。
-        var columns = new[]
+        // 单元格 "✓"/"✗" 渲染为彩色图标，其余按简短文本（数值/占位）居中显示。
+        var rows = new (string Label, string Api, string Dcomp)[]
         {
-            "CPU 合成",
-            "GPU 合成",
-            "截屏 /\n录屏可见",
-            "独立分层窗口",
-            "刷新节拍\n对齐",
-            "高负载不掉帧",
-            "背景延迟\n（60Hz）",
-            "每帧耗时\n（1200dp 宽）",
-        };
-        var rows = new (string Name, string[] Cells)[]
-        {
-            ("Magnification API", new[] { "✓", "✗", "✓", "✗", "✗", "✗", "≈27–50 ms", "10–16 ms" }),
-            ("DComp", new[] { "✗", "✓", "✗", "✓", "✓", "✓", "17–33 ms", "—" }),
+            ("CPU", "✓", "✗"),
+            ("GPU", "✗", "✓"),
+            ("截屏 / 录屏可见", "✓", "✗"),
+            ("独立分层窗口", "✗", "✓"),
+            ("刷新节拍对齐", "✗", "✓"),
+            ("高负载不掉帧", "✗", "✓"),
+            ("背景延迟（60Hz）", "≈27–50 ms", "17–33 ms"),
+            ("每帧耗时（1200dp 宽）", "10–16 ms", "—"),
         };
 
         var okBrush = new SolidColorBrush(Color.Parse("#0F7B0F"));
         var failBrush = new SolidColorBrush(Color.Parse("#C42B1C"));
 
-        var colDefs = "Auto";
-        for (var i = 0; i < columns.Length; i++) colDefs += ",*";
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions(colDefs) };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,*") };
         for (var i = 0; i <= rows.Length; i++)
         {
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
@@ -113,12 +106,11 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
                 body = new TextBlock
                 {
                     Text = text,
-                    TextWrapping = header && c > 0 ? TextWrapping.Wrap : TextWrapping.NoWrap,
-                    TextAlignment = header && c > 0 ? TextAlignment.Center : TextAlignment.Left,
+                    TextWrapping = TextWrapping.NoWrap,
                     FontSize = 13,
                     LineHeight = 20,
                     FontWeight = header || c == 0 ? FontWeight.SemiBold : FontWeight.Normal,
-                    HorizontalAlignment = c > 0 ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
+                    HorizontalAlignment = c > 0 ? HorizontalAlignment.Center : HorizontalAlignment.Left,
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 if (!header && c > 0)
@@ -130,18 +122,14 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
             var cell = new Border
             {
                 Child = body,
-                Padding = new Thickness(10, 7, 10, 7),
+                Padding = new Thickness(12, 7, 12, 7),
                 // 只画内部的分隔线：最后一列不画右边，最后一行不画底边，外框交给外层 Border。
-                BorderThickness = new Thickness(0, 0, c < columns.Length ? 1 : 0, r < rows.Length ? 1 : 0)
+                BorderThickness = new Thickness(0, 0, c < 2 ? 1 : 0, r < rows.Length ? 1 : 0)
             };
             cell[!Border.BorderBrushProperty] = new DynamicResourceExtension("CardStrokeColorDefaultBrush");
             if (header)
             {
                 cell[!Border.BackgroundProperty] = new DynamicResourceExtension("SubtleFillColorSecondaryBrush");
-            }
-            if (!header && c > 0)
-            {
-                body.HorizontalAlignment = HorizontalAlignment.Center;
             }
 
             Grid.SetRow(cell, r);
@@ -149,19 +137,15 @@ public class LiquidGlassAdvancedSettingsPage : SettingsPageBase
             grid.Children.Add(cell);
         }
 
-        // 左上角表头留空，列头为各对比项。
+        // 左上角表头留空，列头为先 Magnification API、后 DComp。
         AddCell(0, 0, "", true);
-        for (var c = 0; c < columns.Length; c++)
+        AddCell(0, 1, "Magnification API", true);
+        AddCell(0, 2, "DComp", true);
+        for (var i = 0; i < rows.Length; i++)
         {
-            AddCell(0, c + 1, columns[c], true);
-        }
-        for (var r = 0; r < rows.Length; r++)
-        {
-            AddCell(r + 1, 0, rows[r].Name, false);
-            for (var c = 0; c < columns.Length; c++)
-            {
-                AddCell(r + 1, c + 1, rows[r].Cells[c], false);
-            }
+            AddCell(i + 1, 0, rows[i].Label, false);
+            AddCell(i + 1, 1, rows[i].Api, false);
+            AddCell(i + 1, 2, rows[i].Dcomp, false);
         }
 
         var border = new Border
