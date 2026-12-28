@@ -19,7 +19,10 @@ namespace ClassIsland.LiquidGlass.Controls;
 /// </summary>
 public class LineGlassExpander : SettingsExpander
 {
-    private static readonly string[] Labels =
+    internal const string HeaderText = "液态玻璃";
+    internal const string DescriptionText = "使用液态玻璃显示玻璃效果；使用原版界面保留主界面默认外观；不显示时隐藏玻璃和主界面样式，只显示组件。";
+
+    internal static readonly string[] ModeLabels =
     {
         "使用液态玻璃",
         "使用原版界面",
@@ -41,13 +44,13 @@ public class LineGlassExpander : SettingsExpander
     {
         _items = items;
 
-        Header = "液态玻璃";
-        Description = "使用液态玻璃显示玻璃效果；使用原版界面保留主界面默认外观；不显示时隐藏玻璃和主界面样式，只显示组件。";
+        Header = HeaderText;
+        Description = DescriptionText;
         IconSource = new FluentIconSource("\uEE69");
 
         _combo = new ComboBox
         {
-            ItemsSource = Labels,
+            ItemsSource = ModeLabels,
             Width = 200,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -55,6 +58,23 @@ public class LineGlassExpander : SettingsExpander
         Footer = _combo;
 
         DataContextChanged += (_, _) => Reload();
+    }
+
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        LineGlassStore.Changed += OnStoreChanged;
+    }
+
+    protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        LineGlassStore.Changed -= OnStoreChanged;
+        base.OnDetachedFromVisualTree(e);
+    }
+
+    private void OnStoreChanged()
+    {
+        Reload();
     }
 
     private void OnComboSelectionChanged(object? sender, SelectionChangedEventArgs e)

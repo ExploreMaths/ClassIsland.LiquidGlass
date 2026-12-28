@@ -234,6 +234,11 @@ public static class SettingsProbe
                     return "「高级」子页注册信息异常";
                 if (about == null || about.Name != "关于" || about.GroupId != "classisland.liquidglass")
                     return "「关于」子页注册信息异常";
+                var components = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.components");
+                if (components == null || components.Name != "组件" || components.GroupId != null)
+                    return "顶层「组件」设置页注册信息异常";
+                if (components.UnSelectedIconGlyph != "\uE06F")
+                    return $"「组件」设置页图标不是宿主默认组件图标：{components.UnSelectedIconGlyph}";
                 return null;
             }
         });
@@ -283,6 +288,59 @@ public static class SettingsProbe
                 if (parentItem.MenuItems.Count != 3 || childNames.Count != 3
                     || childNames[0] != "基本" || childNames[1] != "高级" || childNames[2] != "关于")
                     return $"下拉子菜单不符：共 {parentItem.MenuItems.Count} 项 [{string.Join(", ", childNames)}]";
+                return null;
+            }
+        });
+        Steps.Add(new Step
+        {
+            Name = "顶层「组件」页渲染行标题与液态玻璃设置项，并与行设置共用同一状态",
+            Apply = () =>
+            {
+                splitNavErr = null;
+                try
+                {
+                    ClassIsland.Shared.IAppHost.GetService<ClassIsland.Core.Abstractions.Services.IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.components"));
+                }
+                catch (Exception ex) { splitNavErr = ex.Message; }
+            },
+            Settle = 8,
+            Verify = () =>
+            {
+                if (splitNavErr != null) return "导航异常：" + splitNavErr;
+                var lifetime = Avalonia.Application.Current?.ApplicationLifetime as
+                    Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+                if (lifetime == null) return "非桌面生命周期";
+
+                LiquidGlassComponentsSettingsPage? page = null;
+                foreach (var w in lifetime.Windows)
+                {
+                    page = w.GetVisualDescendants().OfType<LiquidGlassComponentsSettingsPage>().FirstOrDefault();
+                    if (page != null) break;
+                }
+                if (page == null) return "切到「组件」页后未在可视树中找到 LiquidGlassComponentsSettingsPage";
+
+                var compSvc = ClassIsland.Shared.IAppHost.GetService<IComponentsService>();
+                var lines = compSvc.CurrentComponents.Lines;
+                if (lines.Count == 0) return "没有主界面行可验证";
+                if (page.ProbeLineCount != lines.Count)
+                    return $"「组件」页行数不符：页面={page.ProbeLineCount}，实际={lines.Count}";
+                var titles = page.ProbeTitles;
+                if (titles.Count == 0 || titles[0] != "行一")
+                    return $"行标题异常：[{string.Join(", ", titles)}]";
+                var combos = page.ProbeComboTexts;
+                if (combos.Count != lines.Count || combos[0] != LineGlassStore.DisplayName(LineGlassStore.GetMode(lines, lines[0])))
+                    return $"液态玻璃下拉未按当前状态回填：[{string.Join(", ", combos)}]";
+
+                // 在组件页改下拉，应直接写入行设置共用的 LineGlassStore；再改回原值。
+                var original = page.ProbeModeAt(0);
+                var target = original == LineGlassMode.None ? LineGlassMode.Native : LineGlassMode.None;
+                page.ProbeSelectAt(0, target);
+                if (LineGlassStore.GetMode(lines, lines[0]) != target)
+                    return "在「组件」页修改下拉后，行设置存储未同步";
+                page.ProbeSelectAt(0, original);
+                if (LineGlassStore.GetMode(lines, lines[0]) != original)
+                    return "在「组件」页恢复下拉后，行设置存储未恢复";
                 return null;
             }
         });

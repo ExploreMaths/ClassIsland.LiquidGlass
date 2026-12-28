@@ -62,6 +62,10 @@ public class Plugin : PluginBase
             .AddSettingsPage<LiquidGlassAdvancedSettingsPage>()
             .AddSettingsPage<LiquidGlassAboutSettingsPage>();
 
+        // 侧边栏顶层「组件」页：沿用宿主组件页的默认图标，按主界面行列出行级设置（如液态玻璃外观），
+        // 与行设置抽屉读写同一份 LineGlassStore。
+        services.AddSettingsPage<LiquidGlassComponentsSettingsPage>();
+
         // 仅供 CI：把设置页整页离屏渲染成 PNG，方便对照设置项挑图标。
         SettingsShotProbe.StartIfRequested();
 

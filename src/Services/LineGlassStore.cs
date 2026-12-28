@@ -130,30 +130,31 @@ public static class LineGlassStore
         return (line.IsMainLine ? "M|" : "L|") + string.Join(",", ids);
     }
 
-    private static int IndexOf(ItemsControl? items, MainWindowLineSettings line)
+    private static IEnumerable<MainWindowLineSettings>? SourceOf(ItemsControl? items)
     {
-        if (items?.ItemsSource is IEnumerable<MainWindowLineSettings> source)
+        if (items == null)
         {
-            var i = 0;
-            foreach (var item in source)
-            {
-                if (ReferenceEquals(item, line))
-                {
-                    return i;
-                }
-
-                i++;
-            }
+            return null;
         }
 
-        if (items == null)
+        if (items.ItemsSource is IEnumerable<MainWindowLineSettings> source)
+        {
+            return source;
+        }
+
+        // 未绑定 ItemsSource 时退回容器集合本身。
+        return items.Items.OfType<MainWindowLineSettings>();
+    }
+
+    private static int IndexOf(IEnumerable<MainWindowLineSettings>? source, MainWindowLineSettings line)
+    {
+        if (source == null)
         {
             return -1;
         }
 
-        // 未绑定 ItemsSource 时退回容器集合本身。
         var index = 0;
-        foreach (var item in items.Items)
+        foreach (var item in source)
         {
             if (ReferenceEquals(item, line))
             {
@@ -164,6 +165,11 @@ public static class LineGlassStore
         }
 
         return -1;
+    }
+
+    private static int IndexOf(ItemsControl? items, MainWindowLineSettings line)
+    {
+        return IndexOf(SourceOf(items), line);
     }
 
     /// <summary>指定控件列表是否包含该行，用于在多个界面中定位同一行对应的列表。</summary>
@@ -178,12 +184,18 @@ public static class LineGlassStore
     /// </summary>
     public static LineGlassMode GetMode(ItemsControl? items, MainWindowLineSettings? line)
     {
+        return GetMode(SourceOf(items), line);
+    }
+
+    /// <summary>按行集合查询外观模式（供不持有 ItemsControl 的设置页使用）。</summary>
+    public static LineGlassMode GetMode(IEnumerable<MainWindowLineSettings>? lines, MainWindowLineSettings? line)
+    {
         if (line == null)
         {
             return LineGlassMode.Glass;
         }
 
-        var index = IndexOf(items, line);
+        var index = IndexOf(lines, line);
         if (index < 0 || !Entries.TryGetValue(index.ToString(), out var entry) || entry == null)
         {
             return LineGlassMode.Glass;
@@ -228,12 +240,18 @@ public static class LineGlassStore
 
     public static void Set(ItemsControl? items, MainWindowLineSettings? line, LineGlassMode mode)
     {
+        Set(SourceOf(items), line, mode);
+    }
+
+    /// <summary>按行集合写入外观模式（供不持有 ItemsControl 的设置页使用）。</summary>
+    public static void Set(IEnumerable<MainWindowLineSettings>? lines, MainWindowLineSettings? line, LineGlassMode mode)
+    {
         if (line == null)
         {
             return;
         }
 
-        var index = IndexOf(items, line);
+        var index = IndexOf(lines, line);
         if (index < 0)
         {
             return;
