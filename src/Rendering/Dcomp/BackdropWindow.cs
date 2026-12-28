@@ -650,7 +650,8 @@ internal sealed class BackdropWindow : IDisposable
     /// <summary>当前已提交给帧循环的玻璃带数量（E2E 验证隐藏某一行后旧带已移出渲染端）。</summary>
     public int ProbeBandCount
     {
-        get { lock (_gate) { return _bands.Length; } }
+        // 只统计外层行玻璃；Issue #7 的内嵌选中胶囊（Style=1）不计入「行玻璃带数」。
+        get { lock (_gate) { return _bands.Count(b => b.Style == 0); } }
     }
 
     /// <summary>

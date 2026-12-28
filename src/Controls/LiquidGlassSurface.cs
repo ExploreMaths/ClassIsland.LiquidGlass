@@ -2935,7 +2935,7 @@ public sealed class LiquidGlassSurface : Control
                 _cpuPendingLuminance = luminance;
             }
 
-            _lastCpuBandCount = bands.Count;
+            _lastCpuBandCount = bands.Count(b => b.Style == 0);
             InvalidateVisual();
             return ++_cpuVersion;
         }
