@@ -55,14 +55,12 @@ public class Plugin : PluginBase
 
         services.AddSingleton(Settings);
         services.AddSingleton<LiquidGlassController>();
-        // 侧边栏顶层「组件」页：沿用宿主组件页的默认图标，按主界面行列出行级设置（如液态玻璃外观），
-        // 与行设置抽屉读写同一份 LineGlassStore。注册在分组之前，让顶层入口排在「液态玻璃」分组上方。
-        services.AddSettingsPage<LiquidGlassComponentsSettingsPage>();
-
-        // 侧边栏下拉分组：点击「液态玻璃」展开「基本」「高级」「关于」三个子菜单（与 ExtraIsland / SystemTools 一致）。
-        // 「基本」保留原设置页 id，既有 classisland://app/settings/classisland.liquidglass.settings 深链接继续直达。
+        // 侧边栏下拉分组：点击「液态玻璃」展开「基本」「组件」「高级」「关于」四个子菜单（与 ExtraIsland / SystemTools 一致）。
+        // 「基本」保留原设置页 id，既有 classisland://app/settings/classisland.liquidglass.settings 深链接继续直达；
+        // 「组件」使用宿主默认组件图标，按主界面行列出行级设置并与行设置抽屉共用 LineGlassStore。
         services.AddSettingsPageGroup("classisland.liquidglass", "\uEE69", "液态玻璃")
             .AddSettingsPage<LiquidGlassSettingsPage>()
+            .AddSettingsPage<LiquidGlassComponentsSettingsPage>()
             .AddSettingsPage<LiquidGlassAdvancedSettingsPage>()
             .AddSettingsPage<LiquidGlassAboutSettingsPage>();
 

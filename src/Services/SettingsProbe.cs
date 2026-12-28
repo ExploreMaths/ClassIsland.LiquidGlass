@@ -215,7 +215,7 @@ public static class SettingsProbe
         string? splitNavErr = null;
         Steps.Add(new Step
         {
-            Name = "设置侧边栏分组「液态玻璃」与三个子页注册",
+            Name = "设置侧边栏分组「液态玻璃」与四个子页注册",
             Apply = () => { },
             Settle = 1,
             Verify = () =>
@@ -235,16 +235,20 @@ public static class SettingsProbe
                 if (about == null || about.Name != "关于" || about.GroupId != "classisland.liquidglass")
                     return "「关于」子页注册信息异常";
                 var components = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.components");
-                if (components == null || components.Name != "组件" || components.GroupId != null)
-                    return "顶层「组件」设置页注册信息异常";
+                if (components == null || components.Name != "组件" || components.GroupId != "classisland.liquidglass")
+                    return "「组件」子页注册信息异常";
                 if (components.UnSelectedIconGlyph != "\uE06F")
                     return $"「组件」设置页图标不是宿主默认组件图标：{components.UnSelectedIconGlyph}";
+                var ordered = regSvc.Where(x => x.GroupId == "classisland.liquidglass").Select(x => x.Name).ToList();
+                var expected = new[] { "基本", "组件", "高级", "关于" };
+                if (!ordered.SequenceEqual(expected))
+                    return $"「液态玻璃」下拉子页顺序不符：[{string.Join(", ", ordered)}]";
                 return null;
             }
         });
         Steps.Add(new Step
         {
-            Name = "关于子页导航渲染与侧边栏下拉三项菜单",
+            Name = "关于子页导航渲染与侧边栏下拉四项菜单",
             Apply = () =>
             {
                 splitNavErr = null;
@@ -285,15 +289,16 @@ public static class SettingsProbe
                 var childNames = parentItem.MenuItems
                     .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>()
                     .Select(x => x.Content as string).ToList();
-                if (parentItem.MenuItems.Count != 3 || childNames.Count != 3
-                    || childNames[0] != "基本" || childNames[1] != "高级" || childNames[2] != "关于")
+                if (parentItem.MenuItems.Count != 4 || childNames.Count != 4
+                    || childNames[0] != "基本" || childNames[1] != "组件"
+                    || childNames[2] != "高级" || childNames[3] != "关于")
                     return $"下拉子菜单不符：共 {parentItem.MenuItems.Count} 项 [{string.Join(", ", childNames)}]";
                 return null;
             }
         });
         Steps.Add(new Step
         {
-            Name = "顶层「组件」页渲染行标题与液态玻璃设置项，并与行设置共用同一状态",
+            Name = "「组件」子页渲染行标题与液态玻璃设置项，并与行设置共用同一状态",
             Apply = () =>
             {
                 splitNavErr = null;
@@ -318,7 +323,7 @@ public static class SettingsProbe
                     page = w.GetVisualDescendants().OfType<LiquidGlassComponentsSettingsPage>().FirstOrDefault();
                     if (page != null) break;
                 }
-                if (page == null) return "切到「组件」页后未在可视树中找到 LiquidGlassComponentsSettingsPage";
+                if (page == null) return "切到「组件」子页后未在可视树中找到 LiquidGlassComponentsSettingsPage";
 
                 var compSvc = ClassIsland.Shared.IAppHost.GetService<IComponentsService>();
                 var lines = compSvc.CurrentComponents.Lines;
