@@ -2,6 +2,7 @@ using ClassIsland.LiquidGlass.Rendering.Cpu;
 using ClassIsland.LiquidGlass.Rendering.Dcomp;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -126,13 +127,21 @@ public sealed class LiquidGlassSurface : Control
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
 
-    // 水平 5 段独立反色（Issue #16）：采样列来自渲染器 5×5 降采样的 5 列，
-    // 每段各自维护亮度目标/平滑值与双阈值迟滞档位，同一行玻璃可以左黑右白。
-    private readonly float[] _segmentLuminanceTarget = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
-    private readonly float[] _segmentLuminanceCurrent = { 0.5f, 0.5f, 0.5f, 0.5f, 0.5f };
-    private readonly double[] _segmentGray = { -1, -1, -1, -1, -1 };
+    // 水平 128 列采样、逐字独立反色（Issue #16）：渲染器降采样得到 128 个水平亮度列，
+    // 每列各自维护亮度目标/平滑值与双阈值迟滞档位；每个字符按自身中心所在列取黑/白，
+    // 同一行甚至同一个 TextBlock 内都能逐字左黑右白。
+    private readonly float[] _segmentLuminanceTarget = CreateSampleArray(0.5f);
+    private readonly float[] _segmentLuminanceCurrent = CreateSampleArray(0.5f);
+    private readonly double[] _segmentGray = CreateSampleArray(-1.0);
     private bool _segmentColorsDirty;
     private PanelRect _glassBounds;
+
+    private static T[] CreateSampleArray<T>(T value)
+    {
+        var array = new T[LuminanceSample.ColumnCount];
+        Array.Fill(array, value);
+        return array;
+    }
 
     // 文字反色的同帧门控：亮度判定需要切换档位时先行挂起，待 DComp 循环将携带新参数的帧
     // Present 上屏（PresentedVersion ≥ 提交时的参数版本）后，再于同一 UI tick 内修改文字颜色，
@@ -149,6 +158,19 @@ public sealed class LiquidGlassSurface : Control
     private readonly ConditionalWeakTable<TextBlock, OwnBackdropPin> _ownBackdropPinned = new();
     // 记录插件为分段自适应写进每个 TextBlock 的本地画刷，避免每秒兜底同步时重复分配/重绘。
     private readonly ConditionalWeakTable<TextBlock, SolidColorBrush> _adaptiveTextBrushes = new();
+
+    // 普通多字符 TextBlock 的逐字反色状态：把文本临时拆成同色组 Run，每个 Run 的 Foreground
+    // 按组内字符中心所在采样列决定；只处理原本没有 Inlines 的纯文本块，带绑定 Run 的复杂内容保持不变。
+    private sealed class SplitTextState
+    {
+        public string Source = string.Empty;
+        public string Pattern = string.Empty;
+        public byte Alpha = 255;
+        public bool Synthetic;
+        public string LastLogged = string.Empty;
+    }
+
+    private readonly ConditionalWeakTable<TextBlock, SplitTextState> _splitTextStates = new();
 
     private sealed class OwnBackdropPin
     {
@@ -1578,7 +1600,7 @@ public sealed class LiquidGlassSurface : Control
             level = lum <= ToWhite ? 1.0 : 0.0;
         }
 
-        // 水平 5 段各自做同样的双阈值迟滞：左亮右暗时，同一行可同时出现黑字段与白字段。
+        // 水平 128 列各自做同样的双阈值迟滞：每个字符按自身中心所在列取色，可逐字独立黑/白。
         var segmentChanged = false;
         for (var i = 0; i < _segmentGray.Length; i++)
         {
@@ -1599,9 +1621,21 @@ public sealed class LiquidGlassSurface : Control
         if (segmentChanged)
         {
             _segmentColorsDirty = true;
-            var levels = string.Join(",", _segmentGray.Select(g => g >= 0.5 ? "白" : "黑"));
-            var lums = string.Join(",", _segmentLuminanceTarget.Select(v => v.ToString("F2")));
-            Diagnostics.Log($"[FG] 分段 档位=[{levels}] 亮度=[{lums}]");
+            var black = 0;
+            var white = 0;
+            var flips = 0;
+            var firstFlip = -1;
+            for (var i = 0; i < _segmentGray.Length; i++)
+            {
+                if (_segmentGray[i] >= 0.5) white++; else black++;
+                if (i > 0 && (_segmentGray[i] >= 0.5) != (_segmentGray[i - 1] >= 0.5))
+                {
+                    if (firstFlip < 0) firstFlip = i;
+                    flips++;
+                }
+            }
+            Diagnostics.Log($"[FG] 分段 列={_segmentGray.Length} 黑={black} 白={white} 翻转={flips} 首翻={firstFlip} " +
+                            $"左={(_segmentGray[0] >= 0.5 ? "白" : "黑")} 右={(_segmentGray[^1] >= 0.5 ? "白" : "黑")}");
         }
 
         var globalChanged = Math.Abs(level - _appliedGray) >= 0.001;
@@ -1627,7 +1661,7 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>接收渲染器的一帧亮度采样：更新总体亮度目标与 5 个水平分段的亮度目标。</summary>
+    /// <summary>接收渲染器的一帧亮度采样：更新总体亮度目标与 128 个水平采样列的亮度目标。</summary>
     private void ApplyLuminanceSample(LuminanceSample sample)
     {
         _luminanceTarget = (float)sample.Average;
@@ -1643,7 +1677,7 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>清空分段档位，使下一次采样重新按当前背景判定各段黑白。</summary>
+    /// <summary>清空水平采样列档位，使下一次采样重新按当前背景判定每列（逐字）黑白。</summary>
     private void ResetSegmentForegroundLevels()
     {
         for (var i = 0; i < _segmentGray.Length; i++)
@@ -1840,10 +1874,27 @@ public sealed class LiquidGlassSurface : Control
         return true;
     }
 
-    /// <summary>按可视元素的位置取所在水平分段的当前档位；未就绪时回退到整体档位。</summary>
+    /// <summary>按可视元素中心位置取所在水平采样列的当前档位；未就绪时回退到整体档位。</summary>
     private double ResolveForegroundLevel(Visual visual)
     {
-        var index = SegmentIndexFor(visual);
+        if (_glassBounds.Width < 2 || _glassBounds.Height < 2)
+        {
+            return _appliedGray;
+        }
+
+        var center = visual.TranslatePoint(new Point(visual.Bounds.Width / 2, visual.Bounds.Height / 2), this);
+        if (center == null)
+        {
+            return _appliedGray;
+        }
+
+        return ResolveForegroundLevelAtX(center.Value.X);
+    }
+
+    /// <summary>取玻璃内横向位置 surfaceX 所在采样列的当前档位；列未就绪时回退到整体档位。</summary>
+    private double ResolveForegroundLevelAtX(double surfaceX)
+    {
+        var index = ColumnIndexForX(surfaceX);
         if (index >= 0 && _segmentGray[index] >= 0)
         {
             return _segmentGray[index];
@@ -1853,24 +1904,17 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 计算可视元素中心落在玻璃水平 5 段中的第几段。
-    /// 渲染器采样的是玻璃带并集中间 70% 的宽度，5 列均分该区间，因此先把中心归一化到
-    /// 玻璃带并集 [0,1]，再映射到采样窗口 [0.15, 0.85]。
+    /// 计算玻璃内横向位置落在哪个水平采样列。渲染器采样的是玻璃带并集中间 70% 的宽度，
+    /// 128 列均分该区间：先把位置归一化到玻璃带并集 [0,1]，再映射到采样窗口 [0.15, 0.85]。
     /// </summary>
-    private int SegmentIndexFor(Visual visual)
+    private int ColumnIndexForX(double surfaceX)
     {
         if (_glassBounds.Width < 2 || _glassBounds.Height < 2)
         {
             return -1;
         }
 
-        var center = visual.TranslatePoint(new Point(visual.Bounds.Width / 2, visual.Bounds.Height / 2), this);
-        if (center == null)
-        {
-            return -1;
-        }
-
-        var normalized = (center.Value.X - _glassBounds.X) / _glassBounds.Width;
+        var normalized = (surfaceX - _glassBounds.X) / _glassBounds.Width;
         var t = (normalized - 0.15) / 0.70;
         if (t <= 0)
         {
@@ -1883,6 +1927,215 @@ public sealed class LiquidGlassSurface : Control
         }
 
         return Math.Clamp((int)(t * LuminanceSample.ColumnCount), 0, LuminanceSample.ColumnCount - 1);
+    }
+
+    /// <summary>取已有的逐字拆分状态；若宿主更新了 Text 导致 TextBlock 自动清空合成 Inlines，则同步回纯文本状态。</summary>
+    private SplitTextState? GetExistingSplitState(TextBlock tb)
+    {
+        if (!_splitTextStates.TryGetValue(tb, out var state))
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrEmpty(tb.Text) && tb.Text != state.Source)
+        {
+            state.Source = tb.Text!;
+            state.Synthetic = false;
+            state.Pattern = string.Empty;
+            state.LastLogged = string.Empty;
+        }
+
+        return state;
+    }
+
+    /// <summary>
+    /// 为普通纯文本 TextBlock（没有宿主 Inlines、至少 2 个字符）创建逐字拆分状态。
+    /// 单字符 TextBlock 本身就能按自身中心精确取列，无需拆分；宿主自带 Inlines/绑定 Run 的复杂内容不碰，
+    /// 继续走原有 SyncInlineRuns 逻辑，避免破坏倒计时等绑定更新。
+    /// </summary>
+    private SplitTextState? TryCreateSplitState(TextBlock tb)
+    {
+        if (_splitTextStates.TryGetValue(tb, out var existing))
+        {
+            return existing;
+        }
+
+        if (tb.Inlines != null && tb.Inlines.Count > 0)
+        {
+            return null;
+        }
+
+        var text = tb.Text;
+        if (string.IsNullOrEmpty(text) || text.Length <= 1)
+        {
+            return null;
+        }
+
+        var state = new SplitTextState { Source = text };
+        _splitTextStates.Add(tb, state);
+        return state;
+    }
+
+    /// <summary>
+    /// 按每个字符（字素簇）中心所在采样列的当前档位，把 TextBlock 拆成连续的「同色组」Run。
+    /// 只有档位模式或 alpha 变化时才重建 Inlines；稳定时每秒兜底仅做一次轻量命中扫描。
+    /// </summary>
+    private void SyncSplitTextBlock(TextBlock tb, SplitTextState state, byte alpha)
+    {
+        if (!string.IsNullOrEmpty(tb.Text) && tb.Text != state.Source)
+        {
+            state.Source = tb.Text!;
+            state.Synthetic = false;
+            state.Pattern = string.Empty;
+            state.LastLogged = string.Empty;
+        }
+
+        var text = string.IsNullOrEmpty(tb.Text) ? state.Source : tb.Text!;
+        if (string.IsNullOrEmpty(text) || text.Length <= 1)
+        {
+            RestoreSplitTextBlock(tb, state);
+            return;
+        }
+
+        var origin = tb.TranslatePoint(new Point(0, 0), this);
+        if (origin == null)
+        {
+            return;
+        }
+
+        var layout = tb.TextLayout;
+        var paddingLeft = tb.Padding.Left;
+        var entries = new List<(int Start, int Length, bool White)>();
+        var pattern = new StringBuilder();
+        var idx = 0;
+        while (idx < text.Length)
+        {
+            var len = StringInfo.GetNextTextElementLength(text, idx);
+            if (len <= 0)
+            {
+                len = 1;
+            }
+
+            if (idx + len > text.Length)
+            {
+                len = text.Length - idx;
+            }
+
+            double centerLocalX = 0;
+            var gotRect = false;
+            if (layout != null)
+            {
+                foreach (var rect in layout.HitTestTextRange(idx, len))
+                {
+                    if (rect.Width > 0.01 || rect.Height > 0.01)
+                    {
+                        centerLocalX = rect.X + rect.Width * 0.5;
+                        gotRect = true;
+                        break;
+                    }
+                }
+            }
+
+            if (!gotRect)
+            {
+                var layoutWidth = layout?.Width ?? tb.Bounds.Width;
+                centerLocalX = layoutWidth * ((idx + len * 0.5) / text.Length);
+            }
+
+            var surfaceX = origin.Value.X + paddingLeft + centerLocalX;
+            var white = ColumnIndexForX(surfaceX) >= 0
+                ? ResolveForegroundLevelAtX(surfaceX) >= 0.5
+                : ResolveForegroundLevel(tb) >= 0.5;
+            entries.Add((idx, len, white));
+            pattern.Append(white ? '1' : '0');
+            idx += len;
+        }
+
+        var patternKey = pattern.ToString();
+        if (state.Synthetic && state.Pattern == patternKey && state.Alpha == alpha)
+        {
+            return;
+        }
+
+        if (!state.Synthetic)
+        {
+            // 普通纯文本 TextBlock 切到 Inlines 时由 InlineCollection 内部调用 ClearTextInternal：
+            // 它用 SetCurrentValue(TextProperty, null) 置空当前值，不破坏宿主写在 Text 上的绑定。
+            // 这次 Add 会先把原 Text 自动转成一个 Run，随后 Clear 掉，只保留我们重建的逐字组。
+            tb.Inlines.Add(new Run(string.Empty));
+            tb.Inlines.Clear();
+            state.Synthetic = true;
+        }
+        else
+        {
+            tb.Inlines.Clear();
+        }
+
+        var i = 0;
+        while (i < entries.Count)
+        {
+            var white = entries[i].White;
+            var start = entries[i].Start;
+            var end = entries[i].Start + entries[i].Length;
+            i++;
+            while (i < entries.Count && entries[i].White == white)
+            {
+                end = entries[i].Start + entries[i].Length;
+                i++;
+            }
+
+            var color = white ? Colors.White : Colors.Black;
+            var runText = text.Substring(start, end - start);
+            tb.Inlines.Add(new Run(runText)
+            {
+                Foreground = new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B))
+            });
+        }
+
+        state.Pattern = patternKey;
+        state.Alpha = alpha;
+
+        var hasBlack = false;
+        var hasWhite = false;
+        foreach (var entry in entries)
+        {
+            if (entry.White) hasWhite = true; else hasBlack = true;
+        }
+
+        if (hasBlack && hasWhite)
+        {
+            var logKey = $"{text}:{patternKey}:{alpha}";
+            if (state.LastLogged != logKey)
+            {
+                state.LastLogged = logKey;
+                var preview = text.Length > 24 ? text[..24] + "…" : text;
+                preview = preview.Replace("\r", " ").Replace("\n", " ");
+                var levels = new StringBuilder(entries.Count);
+                foreach (var entry in entries)
+                {
+                    levels.Append(entry.White ? '白' : '黑');
+                }
+
+                Diagnostics.Log($"[FG] 逐字 \"{preview}\" 档位={levels}");
+            }
+        }
+    }
+
+    /// <summary>撤销逐字拆分，恢复原始 Text（用 SetCurrentValue 保留绑定）并回到普通文本块。</summary>
+    private void RestoreSplitTextBlock(TextBlock tb, SplitTextState state)
+    {
+        if (state.Synthetic)
+        {
+            tb.Inlines.Clear();
+            if (!string.IsNullOrEmpty(state.Source))
+            {
+                tb.SetCurrentValue(TextBlock.TextProperty, state.Source);
+            }
+
+            state.Synthetic = false;
+        }
+
+        _splitTextStates.Remove(tb);
     }
 
     private void SyncTextForeground()
@@ -1949,7 +2202,10 @@ public sealed class LiquidGlassSurface : Control
                     continue;
                 }
 
-                // 按文字块水平位置取对应分段档位：同一行玻璃左亮右暗时，左侧黑字、右侧白字。
+                // 已进入逐字拆分的 TextBlock 单独处理：合成 Inlines 不能被普通的行内 Run 同步改回单色。
+                var splitState = GetExistingSplitState(tb);
+
+                // 按文字块水平位置取对应采样列档位：同一行玻璃左亮右暗时，左侧黑字、右侧白字。
                 var blockLevel = ResolveForegroundLevel(tb);
                 var wantWhite = blockLevel >= 0.5;
                 var target = wantWhite ? Colors.White : Colors.Black;
@@ -1962,6 +2218,20 @@ public sealed class LiquidGlassSurface : Control
                 // 宿主资源写回后才变（Issue #5 第 2.2 条）。这里对覆盖层放宽彩色保护直接压到目标色。
                 if (IsInsideNotificationOverlay(tb))
                 {
+                    splitState ??= TryCreateSplitState(tb);
+                    if (splitState != null)
+                    {
+                        if (tb.Foreground is ISolidColorBrush overlayBrush && overlayBrush.Color.A != 0)
+                        {
+                            var splitOverlayAlpha = IsSecondaryText(tb) && overlayBrush.Color.A < 250
+                                ? overlayBrush.Color.A
+                                : (byte)255;
+                            SyncSplitTextBlock(tb, splitState, splitOverlayAlpha);
+                        }
+
+                        continue;
+                    }
+
                     SyncInlineRuns(tb, target, targetLum);
                     if (tb.Foreground is ISolidColorBrush ob && ob.Color.A != 0)
                     {
@@ -1981,7 +2251,10 @@ public sealed class LiquidGlassSurface : Control
 
                 // 先处理行内 Run：带说明样式的标签（距上课还剩/秒/本节/长）前景独立于 TextBlock，
                 // 即使 TextBlock 本身已接近目标色被跳过，这些 Run 也要单独反色。
-                SyncInlineRuns(tb, target, targetLum);
+                if (splitState == null)
+                {
+                    SyncInlineRuns(tb, target, targetLum);
+                }
 
                 if (tb.Foreground is not ISolidColorBrush brush)
                 {
@@ -2068,6 +2341,13 @@ public sealed class LiquidGlassSurface : Control
                         LogTextSkip(tb, ownColor == Colors.Black ? "自有底块→黑字" : "自有底块→白字");
                     }
 
+                    continue;
+                }
+
+                splitState ??= TryCreateSplitState(tb);
+                if (splitState != null)
+                {
+                    SyncSplitTextBlock(tb, splitState, textAlpha);
                     continue;
                 }
 
@@ -2424,6 +2704,19 @@ public sealed class LiquidGlassSurface : Control
     {
         _appliedGray = -1;
         ResetSegmentForegroundLevels();
+
+        // 逐字拆分修改过 TextBlock.Inlines 的，先恢复原始单文本（保留 Text 绑定）再还原字色。
+        var splitEntries = new List<KeyValuePair<TextBlock, SplitTextState>>();
+        foreach (var entry in _splitTextStates)
+        {
+            splitEntries.Add(entry);
+        }
+
+        foreach (var entry in splitEntries)
+        {
+            RestoreSplitTextBlock(entry.Key, entry.Value);
+        }
+
         if (_patchedText.Count == 0 && _patchedRuns.Count == 0 && _patchedLines.Count == 0)
         {
             return;

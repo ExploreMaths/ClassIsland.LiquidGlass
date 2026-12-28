@@ -562,7 +562,7 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>玻璃区域亮度采样（总体 + 5 个水平分段），自适应预设据此计算材质、文字分段反色。</summary>
+    /// <summary>玻璃区域亮度采样（总体 + 水平 128 列），自适应预设据此计算材质、文字逐字反色。</summary>
     public event Action<LuminanceSample>? Luminance;
 
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
@@ -1744,7 +1744,7 @@ internal sealed class BackdropWindow : IDisposable
     private int _lumFailStreak;
     private long _lastLumFailLogAt;
 
-    /// <summary>把当前桌面副本的指定区域降采样到 5×5 并拷入暂存纹理，结果留待下一轮帧循环非阻塞取回。</summary>
+    /// <summary>把当前桌面副本的指定区域降采样到 128×5 并拷入暂存纹理，结果留待下一轮帧循环非阻塞取回。</summary>
     private unsafe void SampleRegionOnce(Rectangle region, BackdropStyle p, ID3D11ShaderResourceView source)
     {
         if (region.Width < 2 || region.Height < 2) return;
@@ -1755,7 +1755,7 @@ internal sealed class BackdropWindow : IDisposable
         {
             var desc = new Texture2DDescription
             {
-                Width = 5,
+                Width = LuminanceSample.ColumnCount,
                 Height = 5,
                 MipLevels = 1,
                 ArraySize = 1,
@@ -1770,7 +1770,7 @@ internal sealed class BackdropWindow : IDisposable
             _lumRtv = _device.CreateRenderTargetView(_lumTex);
             _lumStaging = _device.CreateTexture2D(new Texture2DDescription
             {
-                Width = 5,
+                Width = LuminanceSample.ColumnCount,
                 Height = 5,
                 MipLevels = 1,
                 ArraySize = 1,
@@ -1785,12 +1785,12 @@ internal sealed class BackdropWindow : IDisposable
 
         SetConstants(region, Array.Empty<GlassLayer>(), p, Vector2.Zero);
         _context.OMSetRenderTargets(_lumRtv!);
-        _context.RSSetViewport(new Viewport(0, 0, 5, 5));
+        _context.RSSetViewport(new Viewport(0, 0, LuminanceSample.ColumnCount, 5));
         _context.PSSetShader(_psDown);
         _context.PSSetShaderResource(0, source);
         _context.Draw(3, 0);
 
-        // 只把 5×5 结果拷进 staging 就返回，读回放到下一次调用再取。
+        // 只把 128×5 结果拷进 staging 就返回，读回放到下一次调用再取。
         // 直接 Map 会等 GPU 完成整条队列，而亮度采样频率提高到 70ms 之后，这个同步点
         // 恰好压在合成拍附近，把提交整体推后（实测平均拍后相位从 14ms 涨到 22ms）。
         _context.CopyResource(_lumStaging!, _lumTex);
@@ -1803,8 +1803,8 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>非阻塞地取出上一次采样结果；未就绪返回 null。GPU 还没算完时不得阻塞等待。</summary>
     /// <remarks>
-    /// 5×5 降采样的 5 列直接作为水平 5 段的亮度样本返回，不再只取整块平均：
-    /// 同一行玻璃左亮右暗时，各段可独立决定黑字/白字。
+    /// 128×5 降采样的 128 列直接作为水平采样列返回，不再只取整块平均：
+    /// 同一行玻璃左亮右暗时，每个字符可按自身中心所在列独立决定黑字/白字。
     /// </remarks>
     private unsafe LuminanceSample? DrainLuminance()
     {
@@ -1815,7 +1815,7 @@ internal sealed class BackdropWindow : IDisposable
 
         try
         {
-            const int cols = 5;
+            const int cols = LuminanceSample.ColumnCount;
             const int rows = 5;
             double sum = 0;
             var colSum = new double[LuminanceSample.ColumnCount];
@@ -2013,7 +2013,7 @@ internal sealed class BackdropWindow : IDisposable
     }
 
     /// <summary>
-    /// 把一次 5×5 降采样的原始亮度换算为玻璃表面等效亮度并发布。
+    /// 把一次 128×5 降采样的原始亮度换算为玻璃表面等效亮度并发布。
     /// 不再做三点中位数：中位数要等满三个样本才对新值过半响应，等于再给文字换色加一拍延迟；
     /// 背景噪点已由文字取色的双阈值迟滞（0.60/0.42）和材质侧的 0.3s 平滑吸收。
     /// </summary>
@@ -2035,8 +2035,9 @@ internal sealed class BackdropWindow : IDisposable
     {
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
         {
-            var cols = string.Join(",", sample.Columns.Select(c => c.ToString("F2")));
-            Diagnostics.Log($"[LUM] {sample.Average:F3} 分段=[{cols}] n={_lumLogged}");
+            var c = sample.Columns;
+            var mid = c.Length / 2;
+            Diagnostics.Log($"[LUM] {sample.Average:F3} 列={c.Length} 首={c[0]:F2} 中={c[mid]:F2} 末={c[^1]:F2} n={_lumLogged}");
         }
         _lumLogged++;
         _lumFailStreak = 0;

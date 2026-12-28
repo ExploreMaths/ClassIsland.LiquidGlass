@@ -23,7 +23,7 @@ on:
         options: ['on', 'off']
         default: 'off'
       flicker:
-        description: '运动背景：on=黑白整块交替（验证文字反色同帧）；split=左白右黑分段（验证分段独立反色）；off=关闭'
+        description: '运动背景：on=黑白整块交替（验证文字反色同帧）；split=左白右黑分段（验证逐字独立反色）；off=关闭'
         type: choice
         options: ['on', 'off', 'split']
         default: 'on'
@@ -568,7 +568,7 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑（验证分段独立反色）。
+            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 40% 切分（验证逐字独立反色）。
             $flickMode = if ('${{ github.event.inputs.flicker }}' -eq 'split') { 'split' } else { 'bw' }
             $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
               (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', $flickMode, '-IntervalMs', '2000')
@@ -855,7 +855,7 @@ jobs:
           } else { Write-Host "未找到 shot-15s.png（截图缺失，仅靠日志断言）" }
           Write-Host ("PASS: CPU 渲染路径已出图，渲染日志 " + $rendered.Count + " 条")
 
-      - name: 校验分段独立反色（左白右黑）
+      - name: 校验逐字独立反色（左白右黑）
         if: github.event.inputs.flicker == 'split'
         shell: pwsh
         run: |
@@ -864,42 +864,43 @@ jobs:
             $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
             $logs = @(Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue)
           }
-          if ($logs.Count -eq 0) { throw '没有诊断日志，无法校验分段反色' }
+          if ($logs.Count -eq 0) { throw '没有诊断日志，无法校验逐字反色' }
           $log = $logs[0].FullName
-          $lines = @(Select-String -Path $log -Pattern '\[FG\] 分段 档位=')
-          if ($lines.Count -eq 0) { throw '日志里没有 [FG] 分段 档位：分段反色未生效' }
-          # 背景窗口在截图后会被关闭，日志末尾会回到纯白桌面；因此要检查全程是否出现过正确的
-          # 左黑右白分段结果，而不是只看最后一条。
+          $lines = @(Select-String -Path $log -Pattern '\[FG\] 逐字 ')
+          if ($lines.Count -eq 0) { throw '日志里没有 [FG] 逐字：逐字反色未生效' }
+          # 背景窗口在截图后会被关闭，日志末尾会回到纯白桌面；因此要检查全程是否出现过
+          # 同一个 TextBlock 内同时含黑字与白字的逐字记录，而不是只看最后一条。
           $matched = $null
           $matchedLevels = $null
           foreach ($line in $lines) {
-            $m = [regex]::Match($line.Line, '档位=\[([黑白,]+)\]')
+            $m = [regex]::Match($line.Line, '档位=([黑白]+)')
             if (-not $m.Success) { continue }
-            $lv = $m.Groups[1].Value.Split(',')
-            if ($lv.Length -ne 5) { continue }
-            if (-not (($lv -contains '黑') -and ($lv -contains '白'))) { continue }
-            if ($lv[0] -ne '黑' -or $lv[-1] -ne '白') { continue }
+            $levels = $m.Groups[1].Value
+            if ($levels.Length -lt 2) { continue }
+            if (-not (($levels.Contains('黑')) -and ($levels.Contains('白')))) { continue }
+            # 左白右黑：期望同一个文本块内从左到右为黑字后转白字，不应反转
             $seenWhite = $false
             $reversed = $false
-            foreach ($v in $lv) {
-              if ($v -eq '白') { $seenWhite = $true }
-              elseif ($seenWhite -and $v -eq '黑') { $reversed = $true }
+            foreach ($ch in $levels.ToCharArray()) {
+              if ($ch -eq '白') { $seenWhite = $true }
+              elseif ($seenWhite -and $ch -eq '黑') { $reversed = $true }
             }
             if ($reversed) { continue }
+            if (-not $levels.StartsWith('黑') -or -not $levels.EndsWith('白')) { continue }
             $matched = $line.Line
-            $matchedLevels = $lv
+            $matchedLevels = $levels
             break
           }
           if ($null -eq $matched) {
             $sample = ($lines | Select-Object -Last 5 | ForEach-Object { $_.Line }) -join ' || '
-            throw ("未找到左黑右白的 5 段混合档位记录，最近样本：{0}" -f $sample)
+            throw ("未找到左黑右白逐字混排记录，最近样本：{0}" -f $sample)
           }
           Write-Host $matched
-          $lumLines = @(Select-String -Path $log -Pattern '分段=\[')
+          $lumLines = @(Select-String -Path $log -Pattern '\[LUM\] .*列=128')
           if ($lumLines.Count -gt 0) {
-            Write-Host "分段采样样本 $($lumLines.Count) 条，至少一条已独立分段"
+            Write-Host "128 列采样样本 $($lumLines.Count) 条，已按逐字分辨率采样"
           }
-          Write-Host ("PASS: 同一行玻璃按水平 5 段独立反色（{0}）" -f ($matchedLevels -join ','))
+          Write-Host ("PASS: 同一 TextBlock 内逐字独立反色（{0}）" -f $matchedLevels)
 
       - name: 导出 DComp 图层（旧路径已移除，只留一张）
         if: ${{ github.event.inputs.render == 'both' }}

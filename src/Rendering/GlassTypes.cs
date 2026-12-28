@@ -25,12 +25,12 @@ internal readonly record struct GlassRect(double X, double Y, double Width, doub
 
 /// <summary>
 /// 一次背景亮度采样的结果：<see cref="Average"/> 供材质与兼容回退使用，
-/// <see cref="Columns"/> 是沿玻璃水平方向均分的 5 个采样列（自左向右，已叠加玻璃表面色），
-/// 用于让同一行玻璃按分段独立决定文字黑/白，而不必整行统一取平均。
+/// <see cref="Columns"/> 是沿玻璃水平方向均分的 128 个采样列（自左向右，已叠加玻璃表面色），
+/// 分辨率足以按每个字符的中心位置独立决定黑/白，不必整行或按大段统一取平均。
 /// </summary>
 internal sealed class LuminanceSample
 {
-    public const int ColumnCount = 5;
+    public const int ColumnCount = 128;
 
     public LuminanceSample(double average, double[] columns)
     {

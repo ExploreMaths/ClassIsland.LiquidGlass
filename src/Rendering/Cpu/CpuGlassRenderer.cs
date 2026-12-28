@@ -205,7 +205,7 @@ internal sealed class CpuGlassRenderer : IDisposable
             Composite(frame, width, height, hw, hh, bd, c, p, mode, minX, minY, maxX, maxY);
         }
 
-        // 5) 亮度（自适应前景/背景）：总体平均 + 5 个水平分段
+        // 5) 亮度（自适应前景/背景）：总体平均 + 水平 128 列
         luminance = ComputeLuminance(frame, width, height, bd, p);
 
         LastMs = sw.Elapsed.TotalMilliseconds;
@@ -802,7 +802,7 @@ internal sealed class CpuGlassRenderer : IDisposable
         var contrast = (float)p.Contrast;
         var bias = 0.5f - contrast * 0.5f + bright;
 
-        const int cols = 5;
+        const int cols = LuminanceSample.ColumnCount;
         const int rows = 5;
         double sum = 0;
         var colSum = new double[LuminanceSample.ColumnCount];
