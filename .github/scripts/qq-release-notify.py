@@ -3,7 +3,6 @@
 
 import json
 import os
-import re
 import sys
 import urllib.error
 import urllib.request
@@ -58,37 +57,23 @@ def require_env(name):
     return value
 
 
-def clean_markdown(text):
-    """把 Release 说明转成适合 QQ 文本消息的可读摘要，保留原有换行与分段。"""
-    lines = []
-    in_code = False
-    for raw in text.splitlines():
-        line = raw.strip()
-        if line.startswith("```"):
-            in_code = not in_code
-            continue
-        if in_code:
-            continue
-        if not line:
-            if lines and lines[-1] != "":
-                lines.append("")
-            continue
-        if line.startswith("#"):
-            heading = line.lstrip("#").strip()
-            if heading:
-                if lines and lines[-1] != "":
-                    lines.append("")
-                lines.append(heading)
-            continue
-        line = re.sub(r"^[-*+]\s+", "• ", line)
-        line = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", line)
-        line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
-        line = line.replace("**", "").replace("__", "").replace("`", "")
-        line = re.sub(r"\s+", " ", line).strip()
-        if line:
-            lines.append(line)
-    while lines and lines[-1] == "":
-        lines.pop()
+def build_message(tag, name, url, body, prerelease):
+    """一级标题 Release + 原样保留 Release 正文格式。"""
+    heading = "# Release（预发布）" if prerelease else "# Release"
+    lines = [heading]
+    if body:
+        # QQ 文本消息长度有限，超长时按行截断，尽量不破坏原有排版。
+        body_text = body.strip()
+        if len(body_text) > 1500:
+            cut = body_text[:1500]
+            if "\n" in cut:
+                cut = cut.rsplit("\n", 1)[0]
+            body_text = cut.rstrip() + "…"
+        lines.append(body_text)
+    else:
+        lines.append(f"{name or 'ClassIsland.LiquidGlass'} {tag}".strip())
+    if url:
+        lines.append(url)
     return "\n".join(lines)
 
 
@@ -135,20 +120,7 @@ def main():
         print(f"::error::failed to get QQ access token (HTTP {status}): {token_resp}", file=sys.stderr)
         sys.exit(1)
 
-    title = name if name and name != tag else f"ClassIsland.LiquidGlass {tag}"
-    lines = [f"【{'预发布' if prerelease else '新版本发布'}】{title}"]
-    if name and name != tag:
-        lines.append(f"版本：{tag}")
-    summary = clean_markdown(body) if body else ""
-    if summary:
-        if len(summary) > 600:
-            cut = summary[:600]
-            if "\n" in cut:
-                cut = cut.rsplit("\n", 1)[0]
-            summary = cut.rstrip() + "…"
-        lines.append(f"摘要：{summary}")
-    if url:
-        lines.append(url)
+    content = build_message(tag, name, url, body, prerelease)
 
     def send(content):
         return post_json(
@@ -158,14 +130,13 @@ def main():
             timeout=15,
         )
 
-    content = "\n".join(lines)
     print("QQ message preview:\n" + content, flush=True)
     status, resp = send(content)
     ok = status == 200 and isinstance(resp, dict) and bool(resp.get("id"))
     if not ok and url:
         # QQ 官方要求消息内 URL 先在控制台配置白名单；未配置时退回纯文本，至少把发版消息送达。
         print(f"::warning::send with URL failed (HTTP {status}): {resp}; retrying without URL", file=sys.stderr)
-        lines = [line for line in lines if line != url]
+        lines = [line for line in content.splitlines() if line != url]
         status, resp = send("\n".join(lines))
         ok = status == 200 and isinstance(resp, dict) and bool(resp.get("id"))
 
