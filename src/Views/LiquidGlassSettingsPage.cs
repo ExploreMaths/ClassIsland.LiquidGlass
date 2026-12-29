@@ -384,21 +384,19 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
     private Border? _captureNotice;
     private TextBlock? _captureNoticeIcon;
-    private TextBlock? _captureNoticeTitle;
     private Button? _captureNoticeJump;
     private INotifyPropertyChanged? _captureSettingSource;
 
-    private const string CaptureNoticeBlockedText =
-        "ClassIsland 开启「阻止截图」后，液态玻璃背景会变黑。想看到正常的玻璃效果，请先关闭「阻止截图」。";
+    // 提醒块文案固定不动：一行说明开启时的影响，换行说明关闭时的影响。
+    private const string CaptureNoticeOnText =
+        "开启「阻止截图」时：液态玻璃背景会变黑，想看到正常的玻璃效果请先关闭「阻止截图」。";
 
-    private const string CaptureNoticeOkText = "「阻止截图」已关闭，液态玻璃背景显示正常。";
-
-    private const string CaptureNoticeSafetyText =
-        "关闭后也不用担心被截到：使用本插件后，玻璃和主界面永远不会出现在截屏、录屏中。";
+    private const string CaptureNoticeOffText =
+        "关闭「阻止截图」时：液态玻璃背景显示正常；使用本插件后，玻璃和主界面永远不会出现在截屏、录屏中。";
 
     /// <summary>
-    /// 设置页顶部的「阻止截图」提醒块：开启时是黄色警告（右侧按钮跳到该开关）；
-    /// 用户关掉后不再是警告，换成普通的正常状态提示。第二行始终说明不会被截到。
+    /// 设置页顶部的「阻止截图」提醒块：背景色、图标与右侧跳转按钮仍随开关状态变化，
+    /// 但说明文字固定展示「开启时 / 关闭时」两行，不随开关切换文字。
     /// </summary>
     private Control CaptureBlockingNotice()
     {
@@ -408,22 +406,21 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         icon.Margin = new Thickness(0, 2, 10, 0);
         _captureNoticeIcon = icon;
 
-        var title = new TextBlock
+        var onText = new TextBlock
         {
-            Text = CaptureNoticeBlockedText,
+            Text = CaptureNoticeOnText,
             TextWrapping = TextWrapping.Wrap
         };
-        _captureNoticeTitle = title;
-        var safety = new TextBlock
+        var offText = new TextBlock
         {
-            Text = CaptureNoticeSafetyText,
+            Text = CaptureNoticeOffText,
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.78,
             Margin = new Thickness(0, 2, 0, 0)
         };
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(title);
-        text.Children.Add(safety);
+        text.Children.Add(onText);
+        text.Children.Add(offText);
         Grid.SetColumn(text, 1);
 
         var jump = new Button
@@ -457,7 +454,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return border;
     }
 
-    /// <summary>按宿主的「阻止截图」开关刷新提醒块：开=黄色警告，关=正常状态（不再是警告）。</summary>
+    /// <summary>按宿主的「阻止截图」开关刷新提醒块外观：开=黄色警告，关=正常状态；文案保持固定不变。</summary>
     private void RefreshCaptureNotice()
     {
         var blocked = ReadCaptureBlockingSetting();
@@ -467,7 +464,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 blocked ? "SystemFillColorCautionBackgroundBrush" : "SystemFillColorSuccessBackgroundBrush");
         }
         if (_captureNoticeIcon != null) _captureNoticeIcon.Text = blocked ? "\uE7BA" : "\uE73E";
-        if (_captureNoticeTitle != null) _captureNoticeTitle.Text = blocked ? CaptureNoticeBlockedText : CaptureNoticeOkText;
         if (_captureNoticeJump != null) _captureNoticeJump.IsVisible = blocked;
     }
 
