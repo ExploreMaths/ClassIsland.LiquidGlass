@@ -3,12 +3,14 @@
 
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
 
 TOKEN_URL = "https://bots.qq.com/app/getAppAccessToken"
 API_BASE = "https://api.sgroup.qq.com"
+GITHUB_API = "https://api.github.com"
 
 
 def post_json(url, payload, headers, timeout=15):
@@ -35,12 +37,48 @@ def post_json(url, payload, headers, timeout=15):
         return e.code, body
 
 
+def get_json(url, headers, timeout=15):
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        try:
+            return e.code, json.loads(raw)
+        except json.JSONDecodeError:
+            return e.code, {"raw": raw}
+
+
 def require_env(name):
     value = os.environ.get(name, "").strip()
     if not value:
         print(f"::error::missing required secret/env: {name}", file=sys.stderr)
         sys.exit(1)
     return value
+
+
+def clean_markdown(text):
+    """把 Release 说明转成适合 QQ 文本消息的可读摘要。"""
+    lines = []
+    in_code = False
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not line:
+            continue
+        if line.startswith("#"):
+            continue
+        line = re.sub(r"^[-*+]\s+", "", line)
+        line = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", line)
+        line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
+        line = line.replace("**", "").replace("__", "").replace("`", "")
+        line = re.sub(r"\s+", " ", line).strip()
+        if line:
+            lines.append(line)
+    return " ".join(lines)
 
 
 def main():
@@ -53,6 +91,27 @@ def main():
     url = os.environ.get("RELEASE_URL", "").strip()
     body = os.environ.get("RELEASE_BODY", "").strip()
     prerelease = os.environ.get("RELEASE_PRERELEASE", "").strip().lower() == "true"
+
+    # 手动 workflow_dispatch 测试时事件里没有 Release 详情，按 tag 补查一次。
+    if (not url or not body) and tag != "未知版本":
+        gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        gh_repo = os.environ.get("GITHUB_REPOSITORY", "").strip()
+        if gh_token and gh_repo:
+            status, release = get_json(
+                f"{GITHUB_API}/repos/{gh_repo}/releases/tags/{tag}",
+                {
+                    "Authorization": f"Bearer {gh_token}",
+                    "Accept": "application/vnd.github+json",
+                    "X-GitHub-Api-Version": "2022-11-28",
+                },
+            )
+            if status == 200 and isinstance(release, dict):
+                name = name or (release.get("name") or "").strip()
+                url = url or (release.get("html_url") or "").strip()
+                body = body or (release.get("body") or "").strip()
+                prerelease = prerelease or bool(release.get("prerelease"))
+            else:
+                print(f"::warning::failed to fetch release {tag} (HTTP {status}): {release}", file=sys.stderr)
 
     status, token_resp = post_json(
         TOKEN_URL,
@@ -69,11 +128,11 @@ def main():
     lines = [f"【{'预发布' if prerelease else '新版本发布'}】{title}"]
     if name and name != tag:
         lines.append(f"版本：{tag}")
-    if body:
-        summary = " ".join(body.split())
+    summary = clean_markdown(body) if body else ""
+    if summary:
         if len(summary) > 360:
             summary = summary[:360].rstrip() + "…"
-        lines.append(summary)
+        lines.append(f"摘要：{summary}")
     if url:
         lines.append(url)
 
@@ -86,6 +145,7 @@ def main():
         )
 
     content = "\n".join(lines)
+    print("QQ message preview:\n" + content, flush=True)
     status, resp = send(content)
     ok = status == 200 and isinstance(resp, dict) and bool(resp.get("id"))
     if not ok and url:
