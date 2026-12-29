@@ -542,6 +542,10 @@ internal sealed class CpuGlassRenderer : IDisposable
     {
         var useHalf = mode == SourceMode.Blur;
         var applyColor = mode == SourceMode.ColorOnly;
+        // 主体无形（折射关闭、无模糊/色控/表面/内阴影）：不采样抓屏背景，
+        // 直接让真实桌面透出来，背景与屏幕完全同步
+        // （恢复旧 CPU 路径在 Adaptive 关闭边缘折射/反射后的行为）。
+        var bodyInvisible = p.BodyPassthrough && mode == SourceMode.Sharp;
         var outBuf = _out;
         var shadow = _shadowA;
         var inner = _innerA;
@@ -608,6 +612,15 @@ internal sealed class CpuGlassRenderer : IDisposable
                         continue;
                     }
 
+                    float cr, cg, cb, contentAlpha;
+                    if (bodyInvisible)
+                    {
+                        // 主体透明：只保留边光/投影，背景真实桌面直接透出。
+                        cr = cg = cb = 0f;
+                        contentAlpha = 0f;
+                    }
+                    else
+                    {
                     // 1. 背景：折射带内做 circleMap 位移 + 七次采样色散
                     Vector3 col;
                     var refracted = (-sd < c.RefractionHeight) && c.RefractionAmount != 0f;
@@ -688,10 +701,11 @@ internal sealed class CpuGlassRenderer : IDisposable
                     // 3. 表面（SurfaceOpacity）
                     col = col + (Vector3.One - col) * c.Opacity;
 
-                    var cr = col.X * alpha;
-                    var cg = col.Y * alpha;
-                    var cb = col.Z * alpha;
-                    var contentAlpha = alpha;
+                    cr = col.X * alpha;
+                    cg = col.Y * alpha;
+                    cb = col.Z * alpha;
+                    contentAlpha = alpha;
+                    }
 
                     // 4. 边光
                     var dEdge = MathF.Abs(sd);
@@ -706,12 +720,15 @@ internal sealed class CpuGlassRenderer : IDisposable
 
                     var inten = intensity2;
 
-                    // 5. 内阴影
-                    var innerVal = SampleF(inner, hw, hh, coordX * hw / (float)width - 0.5f, coordY * hh / (float)height - 0.5f);
-                    var innerK = Sat(innerVal * 0.15f * c.InnerShadowOpacity) * alpha;
-                    cr += (0f - cr) * innerK;
-                    cg += (0f - cg) * innerK;
-                    cb += (0f - cb) * innerK;
+                    // 5. 内阴影（主体透明时 InnerShadowOpacity 为 0，无需处理）
+                    if (!bodyInvisible)
+                    {
+                        var innerVal = SampleF(inner, hw, hh, coordX * hw / (float)width - 0.5f, coordY * hh / (float)height - 0.5f);
+                        var innerK = Sat(innerVal * 0.15f * c.InnerShadowOpacity) * alpha;
+                        cr += (0f - cr) * innerK;
+                        cg += (0f - cg) * innerK;
+                        cb += (0f - cb) * innerK;
+                    }
 
                     float aOut;
                     if (c.HighlightStyle > 1)
