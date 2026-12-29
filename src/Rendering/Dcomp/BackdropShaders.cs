@@ -44,7 +44,8 @@ internal static class BackdropShaders
             float BlurTaps;            // 稠密模糊的抽头数（背景趟专用）
             float BlurStepTex;         // 相邻抽头的间隔（背景纹理的 texel）
             float BlurSigmaTex;        // 模糊 sigma（背景纹理的 texel）
-            float Pad1, Pad2;
+            float BodyInvisible;       // 1=主体无形，跳过背景采样直接透出真实桌面
+            float Pad2;
             float PointerX, PointerY;  // 光标位置（屏幕像素）
             float PointerR;            // 需要绕开光标的半径（像素）
             float PointerOn;           // 1=本帧画面里带着光标
@@ -312,6 +313,10 @@ internal static class BackdropShaders
             float3 outColor = 0;
             float outAlpha = 0;
 
+            // 主体无形（折射关闭、无模糊/色控/表面/内阴影）：不采样抓屏背景，
+            // 直接透出真实桌面，背景与屏幕完全同步。
+            bool bodyInvisible = BodyInvisible > 0.5;
+
             [unroll]
             for (int k = 0; k < 8; k++)
             {
@@ -327,6 +332,10 @@ internal static class BackdropShaders
                 alpha *= saturate(BandOpacityOf(k));
                 if (alpha <= 0.0) continue;
 
+                float3 contentPremul = 0.0;
+                float contentAlpha = 0.0;
+                if (!bodyInvisible)
+                {
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
                 float3 col;
                 bool refracted = (-sd < RefractionHeight) && (RefractionAmount != 0.0);
@@ -393,8 +402,14 @@ internal static class BackdropShaders
                 // 3. 表面（SurfaceOpacity）
                 col = lerp(col, 1.0.xxx, Opacity);
 
-                float3 contentPremul = col * alpha;
-                float contentAlpha = alpha;
+                contentPremul = col * alpha;
+                contentAlpha = alpha;
+
+                // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
+                float inner = InnerTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
+                contentPremul = lerp(contentPremul, 0.0.xxx,
+                                     saturate(inner * 0.15 * InnerShadowOpacity) * alpha);
+                }
 
                 // 4. 边光：带宽 = StrokeWidth，边缘按 StrokeBlur 软化；强度 pow(|dot(grad,45°)|,1)
                 float2 n45 = normalize(float2(0.7071, 0.7071));
@@ -404,11 +419,6 @@ internal static class BackdropShaders
                 float dot45 = dot(normalize(gradSdRoundedRect(c, halfSize,
                                         min(radius * 1.5, min(halfSize.x, halfSize.y))) + 0.0001), n45);
                 float intensity = pow(abs(dot45), 1.0);
-
-                // 5. 内阴影：离屏遮罩（已模糊）按黑色 0.15*opacity SrcOver
-                float inner = InnerTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
-                contentPremul = lerp(contentPremul, 0.0.xxx,
-                                     saturate(inner * 0.15 * InnerShadowOpacity) * alpha);
 
                 float aOut;
                 if (HighlightStyle > 1.5)
