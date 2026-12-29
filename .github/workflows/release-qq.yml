@@ -19,6 +19,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安装 Markdown 解析库
+        run: python3 -m pip install --quiet markdown-it-py
+
       - name: 发送 QQ 群消息
         env:
           QQ_BOT_APP_ID: ${{ secrets.QQ_BOT_APP_ID }}
