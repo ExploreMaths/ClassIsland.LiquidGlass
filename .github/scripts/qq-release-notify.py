@@ -59,7 +59,7 @@ def require_env(name):
 
 
 def clean_markdown(text):
-    """把 Release 说明转成适合 QQ 文本消息的可读摘要。"""
+    """把 Release 说明转成适合 QQ 文本消息的可读摘要，保留原有换行与分段。"""
     lines = []
     in_code = False
     for raw in text.splitlines():
@@ -67,18 +67,29 @@ def clean_markdown(text):
         if line.startswith("```"):
             in_code = not in_code
             continue
-        if in_code or not line:
+        if in_code:
+            continue
+        if not line:
+            if lines and lines[-1] != "":
+                lines.append("")
             continue
         if line.startswith("#"):
+            heading = line.lstrip("#").strip()
+            if heading:
+                if lines and lines[-1] != "":
+                    lines.append("")
+                lines.append(heading)
             continue
-        line = re.sub(r"^[-*+]\s+", "", line)
+        line = re.sub(r"^[-*+]\s+", "• ", line)
         line = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", line)
         line = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", line)
         line = line.replace("**", "").replace("__", "").replace("`", "")
         line = re.sub(r"\s+", " ", line).strip()
         if line:
             lines.append(line)
-    return " ".join(lines)
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
 
 
 def main():
@@ -130,8 +141,11 @@ def main():
         lines.append(f"版本：{tag}")
     summary = clean_markdown(body) if body else ""
     if summary:
-        if len(summary) > 360:
-            summary = summary[:360].rstrip() + "…"
+        if len(summary) > 600:
+            cut = summary[:600]
+            if "\n" in cut:
+                cut = cut.rsplit("\n", 1)[0]
+            summary = cut.rstrip() + "…"
         lines.append(f"摘要：{summary}")
     if url:
         lines.append(url)
