@@ -220,7 +220,7 @@ def build_markdown_content(tag, name, url, body, prerelease):
         lines.append(f"{name or 'ClassIsland.LiquidGlass'} {tag}".strip())
     content = "\n".join(lines)
     if url:
-        content += f"\n\n[🔗Release 页面]({url})"
+        content += f"\n\n[🔗点击前往 release 页面]({url})"
     if len(content) > MAX_MARKDOWN_LENGTH:
         cut = content[:MAX_MARKDOWN_LENGTH]
         if "\n" in cut:
