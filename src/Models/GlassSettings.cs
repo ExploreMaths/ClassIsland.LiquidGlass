@@ -313,6 +313,13 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public double ActiveRefractionAmount =>
         IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionAmount ?? _refractionAmount);
+    /// <summary>
+    /// 玻璃边缘厚度（DIP）。即使关闭边缘折射（直通模式），也沿用预设的折射高度，
+    /// 让直通时仍有一圈与前折折射带同宽的厚度表现。
+    /// </summary>
+    [JsonIgnore]
+    public double ActiveEdgeThickness =>
+        IsLensPreset ? (ActivePreset?.RefractionHeight ?? _refractionHeight) : ActiveRefractionHeight;
     [JsonIgnore]
     public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
     [JsonIgnore]

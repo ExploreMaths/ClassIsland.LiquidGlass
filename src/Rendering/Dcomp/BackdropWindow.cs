@@ -18,6 +18,7 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 internal readonly record struct BackdropStyle(
     double CornerRadius,
     double RefractionHeight,
+    double EdgeThickness,
     double RefractionAmount,
     double BlurRadius,
     double Saturation,
@@ -246,7 +247,7 @@ internal sealed class BackdropWindow : IDisposable
         public float BlurTaps;
         public float BlurStepTex;
         public float BlurSigmaTex;
-        public float BodyInvisible, Pad2;
+        public float BodyInvisible, EdgeThickness;
         public float PointerX, PointerY;
         public float PointerR;
         public float PointerOn;
@@ -2962,6 +2963,7 @@ internal sealed class BackdropWindow : IDisposable
             InnerSigma = (float)Math.Max(1.0, p.ShadowRadius),
             FullRes = fullRes,
             BodyInvisible = p.BodyPassthrough ? 1f : 0f,
+            EdgeThickness = (float)Math.Max(1, p.EdgeThickness),
             ApplyColor = applyColor ? 1f : 0f,
             BlurTaps = blurTaps,
             BlurStepTex = blurStepTex,
