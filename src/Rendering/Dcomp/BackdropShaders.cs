@@ -45,7 +45,7 @@ internal static class BackdropShaders
             float BlurStepTex;         // 相邻抽头的间隔（背景纹理的 texel）
             float BlurSigmaTex;        // 模糊 sigma（背景纹理的 texel）
             float BodyInvisible;       // 1=主体无形，跳过背景采样直接透出真实桌面
-            float Pad2;
+            float EdgeThickness;       // 直通模式的非折射边缘厚度带宽度（像素）
             float PointerX, PointerY;  // 光标位置（屏幕像素）
             float PointerR;            // 需要绕开光标的半径（像素）
             float PointerOn;           // 1=本帧画面里带着光标
@@ -419,6 +419,17 @@ internal static class BackdropShaders
                 float dot45 = dot(normalize(gradSdRoundedRect(c, halfSize,
                                         min(radius * 1.5, min(halfSize.x, halfSize.y))) + 0.0001), n45);
                 float intensity = pow(abs(dot45), 1.0);
+
+                if (bodyInvisible)
+                {
+                    // 直通主体的非折射边缘厚度带：宽度沿用预设折射高度，
+                    // 用轻内阴影 + 向内衰减的白色边光表现厚度，不采样背景。
+                    float t = saturate(1.0 - dEdge / max(EdgeThickness, 1.0));
+                    float glow = smoothstep(0.15, 1.0, t) * 0.10 * HighlightOpacity * alpha;
+                    float shade = t * (1.0 - smoothstep(0.45, 1.0, t)) * 0.05 * alpha;
+                    contentPremul = glow.xxx;
+                    contentAlpha = saturate(glow + shade);
+                }
 
                 float aOut;
                 if (HighlightStyle > 1.5)

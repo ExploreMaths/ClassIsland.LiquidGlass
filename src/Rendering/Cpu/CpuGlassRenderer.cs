@@ -71,7 +71,7 @@ internal sealed class CpuGlassRenderer : IDisposable
     /// <summary>一帧玻璃参数的常量（对应 SetConstants 的标量）。</summary>
     private readonly struct Constants
     {
-        public readonly float RefractionHeight, RefractionAmount, Saturation, Brightness, Contrast;
+        public readonly float RefractionHeight, RefractionAmount, EdgeThickness, Saturation, Brightness, Contrast;
         public readonly float Opacity, HighlightOpacity, InnerShadowOpacity;
         public readonly float StrokeWidth, StrokeBlur;
         public readonly float ShadowOy, InnerSigma;
@@ -82,6 +82,7 @@ internal sealed class CpuGlassRenderer : IDisposable
         {
             RefractionHeight = MathF.Max(1f, (float)p.RefractionHeight);
             RefractionAmount = (float)p.RefractionAmount;
+            EdgeThickness = MathF.Max(1f, (float)p.EdgeThickness);
             Saturation = (float)p.Saturation;
             Brightness = (float)p.Brightness;
             Contrast = (float)p.Contrast;
@@ -719,6 +720,16 @@ internal sealed class CpuGlassRenderer : IDisposable
                     var intensity2 = MathF.Abs(dot45);
 
                     var inten = intensity2;
+
+                    if (bodyInvisible)
+                    {
+                        // 与 DComp 着色器一致：直通时保留非折射边缘厚度带。
+                        var t = Sat(1f - dEdge / MathF.Max(c.EdgeThickness, 1f));
+                        var glow = SmoothStep(0.15f, 1f, t) * 0.10f * c.HighlightOpacity * alpha;
+                        var shade = t * (1f - SmoothStep(0.45f, 1f, t)) * 0.05f * alpha;
+                        cr = cg = cb = glow;
+                        contentAlpha = Sat(glow + shade);
+                    }
 
                     // 5. 内阴影（主体透明时 InnerShadowOpacity 为 0，无需处理）
                     if (!bodyInvisible)
