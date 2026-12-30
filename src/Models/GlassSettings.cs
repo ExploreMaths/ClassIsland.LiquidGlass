@@ -398,9 +398,10 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
-    /// 天气图标颜色模式（Issue #11）：default=保持宿主配色；follow=跟随玻璃文字白/黑档位；
-    /// invert=与文字反色（文字白时图标黑、文字黑时图标白）；white/black=固定纯白/纯黑。
-    /// 只作用于天气主图标（WeatherPackIconControl）内部图形/文字，不影响其他组件。
+    /// 天气图标颜色模式（Issue #11）：default=跟随所在文字颜色（自适应文字开启时随玻璃明暗变白/黑，
+    /// 遮罩内跟随遮罩文字对比色，自适应文字关闭时保持宿主配色）；invert=与文字反色；
+    /// white/black=固定纯白/纯黑。旧配置里的 follow 归一化为 default。
+    /// 作用于所有天气图标（主界面与逐小时天气预报弹窗的 WeatherPackIconControl），不影响其他组件。
     /// </summary>
     public string WeatherIconColorMode
     {
@@ -429,7 +430,7 @@ public class GlassSettings : INotifyPropertyChanged
         string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
 
     private static string NormalizeWeatherIconMode(string? value) =>
-        value is "follow" or "invert" or "white" or "black" ? value : "default";
+        value is "invert" or "white" or "black" ? value : "default";
 
     private static string NormalizeLogRoute(string? value) =>
         value is "filebin" or "qu.ax" or "gofile" ? value : "auto";

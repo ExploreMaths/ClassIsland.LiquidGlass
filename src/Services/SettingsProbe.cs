@@ -498,7 +498,7 @@ public static class SettingsProbe
             Name = "天气图标颜色模式实时生效（Issue #11）",
             Apply = () =>
             {
-                _settings.WeatherIconColorMode = weatherModeOrig == "follow" ? "invert" : "follow";
+                _settings.WeatherIconColorMode = weatherModeOrig == "default" ? "invert" : "default";
             },
             Settle = 2,
             Verify = () =>

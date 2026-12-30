@@ -549,6 +549,8 @@ jobs:
           # 设置项实时性探针：等前面的延迟与交互门禁跑完、标志文件出现后才逐项改设置，
           # 每项都在下一拍校验参数版本是否递增，结束时还原。
           $env:LG_SETTINGS_PROBE = (Resolve-Path "out").Path + "\settings-probe.flag"
+          # 逐小时天气预报天气图标反色回归探针（Issue #11）：真实触发提醒，校验遮罩与覆盖层图标颜色。
+          $env:LG_WEATHER_HOURLY_PROBE = (Resolve-Path "out").Path + "\weather-hourly-probe.flag"
           # 设置页整页截图：离屏渲染，方便对照真实设置项挑图标。
           $env:LG_SETTINGS_SHOT = (Resolve-Path "out").Path + "\settings-shot.flag"
           $env:LG_SETTINGS_SHOT_OUT = (Resolve-Path "out").Path + "\settings-page.png"
@@ -1113,6 +1115,22 @@ jobs:
           }
           if (-not (Test-Path $sideReal) -or (Get-Item $sideReal).Length -lt 10000) { throw '侧栏真实截图未生成或疑似空白' }
           Write-Host ("PASS: 侧边栏真实截图已生成（" + (Get-Item $sideReal).Length + " 字节）")
+
+          # Issue #11 回归：真实触发逐小时天气预报提醒，校验遮罩 1 图标与覆盖层 6 个逐小时图标的颜色自动跟随。
+          $weatherFlag = Join-Path (Resolve-Path "out").Path 'weather-hourly-probe.flag'
+          New-Item -ItemType File -Force $weatherFlag | Out-Null
+          $wDeadline = (Get-Date).AddSeconds(60)
+          $wVerdict = $null
+          while ((Get-Date) -lt $wDeadline) {
+            $wLines = @(Select-String -Path $log.FullName -Pattern '\[WeatherHourlyProbe\]')
+            $wVerdict = $wLines | Where-Object { $_.Line -match '\[WeatherHourlyProbe\] (PASS|FAIL)' } | Select-Object -Last 1
+            if ($wVerdict) { break }
+            Start-Sleep -Seconds 1
+          }
+          @(Select-String -Path $log.FullName -Pattern '\[WeatherHourlyProbe\]') | ForEach-Object { Write-Host $_.Line }
+          if (-not $wVerdict) { throw '逐小时天气预报天气图标探针没有输出结论（60s 超时）' }
+          if ($wVerdict.Line -notmatch '\[WeatherHourlyProbe\] PASS') { throw ("逐小时天气预报天气图标仍未自动变色：{0}" -f $wVerdict.Line) }
+          Write-Host 'PASS: 逐小时天气预报天气图标在遮罩与覆盖层中均随文字颜色自动变色'
       - name: Check compositor pacing
         if: always() && github.event.inputs.render != 'cpu'
         shell: pwsh
