@@ -123,8 +123,8 @@ public static class WeatherHourlyProbe
             UpdateTimeUnix = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
             ForecastHourly = new ForecastHourly
             {
-                // 使用 104（雨）等不同天气代码，覆盖宿主 :rainy 蓝色伪类；插件应以本地前景色覆盖它。
-                Weather = new StatusValueBase<List<int>> { Value = new List<int> { 104, 101, 102, 103, 104, 101 } },
+                // 3=阵雨、7=小雨、9=大雨、19=冻雨、0=晴、301=雨：同时覆盖雨天蓝色与普通图标的跟随变色。
+                Weather = new StatusValueBase<List<int>> { Value = new List<int> { 3, 7, 9, 19, 0, 301 } },
                 Temperature = new StatusValueBase<List<int>> { Value = new List<int> { 23, 24, 22, 21, 20, 19 } }
             },
             ForecastDaily = new ForecastDaily
@@ -132,7 +132,7 @@ public static class WeatherHourlyProbe
                 Weather = new StatusValueBase<List<RangedValue>>
                 {
                     Value = Enumerable.Range(0, 3)
-                        .Select(_ => new RangedValue { From = "104", To = "104" })
+                        .Select(_ => new RangedValue { From = "3", To = "3" })
                         .ToList()
                 }
             }

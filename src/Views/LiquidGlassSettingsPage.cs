@@ -133,7 +133,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(backgroundTransitionRow);
 
         panel.Children.Add(Row("天气图标颜色",
-            "调整课表天气图标与逐小时天气预报图标的配色。默认跟随所在文字颜色：玻璃深色背景自动变白、浅色背景自动变黑，遮罩内跟随遮罩文字对比色；自适应文字关闭时保持宿主原配色。也可设为「与文字反色」或固定纯白/纯黑。",
+            "调整课表天气图标与逐小时天气预报图标的配色。默认跟随所在文字颜色：玻璃深色背景自动变白、浅色背景自动变黑（下雨图标保留蓝色，深色背景自动改为更亮的深色模式蓝），遮罩内跟随遮罩文字对比色；自适应文字关闭时保持宿主原配色。也可设为「与文字反色」或固定纯白/纯黑。",
             "\uE753",
             Choice(new[] { "default", "invert", "white", "black" },
                 new[] { "跟随文字颜色（默认）", "与文字反色", "始终纯白", "始终纯黑" },

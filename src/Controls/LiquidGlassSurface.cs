@@ -1786,6 +1786,21 @@ public sealed class LiquidGlassSurface : Control
 
     private static readonly IBrush WeatherWhiteBrush = new SolidColorBrush(Colors.White);
     private static readonly IBrush WeatherBlackBrush = new SolidColorBrush(Colors.Black);
+    // 雨天天气图标的语义蓝：沿用上游浅色主题的 Blue 与深色主题的 DeepSkyBlue，
+    // 玻璃背景偏暗（白字档）时切到更亮的深色模式蓝，而不是被统一压成黑白。
+    private static readonly Color WeatherRainyLightColor = Color.FromRgb(0, 0, 255);
+    private static readonly Color WeatherRainyDarkColor = Color.FromRgb(0, 191, 255);
+    private static readonly IBrush WeatherRainyLightBrush = new SolidColorBrush(WeatherRainyLightColor);
+    private static readonly IBrush WeatherRainyDarkBrush = new SolidColorBrush(WeatherRainyDarkColor);
+
+    private static IBrush GetWeatherBrushForColor(Color color)
+    {
+        if (color == Colors.White) return WeatherWhiteBrush;
+        if (color == Colors.Black) return WeatherBlackBrush;
+        if (color == WeatherRainyDarkColor) return WeatherRainyDarkBrush;
+        if (color == WeatherRainyLightColor) return WeatherRainyLightBrush;
+        return new SolidColorBrush(color);
+    }
 
     private static void SetWeatherControlBrush(Control ctrl, System.Reflection.PropertyInfo prop, IBrush brush)
     {
@@ -1794,12 +1809,44 @@ public sealed class LiquidGlassSurface : Control
     }
 
     /// <summary>
+    /// 判断控件是否属于宿主允许着色（AllowColor=true）的雨天天气图标。
+    /// 这类图标（如下雨时的逐小时预报图标）保持语义蓝色，不跟随文字压成黑白。
+    /// </summary>
+    private static bool IsRainyWeatherIcon(Control ctrl)
+    {
+        for (var p = ctrl.GetVisualParent(); p != null; p = p.GetVisualParent())
+        {
+            if (p is not Control pc || pc.GetType().Name != "WeatherPackIconControl") continue;
+            try
+            {
+                var allowProp = pc.GetType().GetProperty("AllowColor");
+                if (allowProp?.GetValue(pc) is bool allow && !allow)
+                {
+                    return false;
+                }
+
+                var name = pc.GetType().GetProperty("WeatherName")?.GetValue(pc) as string;
+                return !string.IsNullOrEmpty(name) && (name.Contains('雨') || name == "飑");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
     /// 单个天气图标控件的目标色：遮罩内的图标跟随遮罩文字对比色，其余跟随岛行自适应前景档位。
-    /// 这样逐小时天气预报在遮罩与 overlay 两个阶段都能和所在文字同色，而不是只认壁纸档位。
+    /// 默认模式下雨天图标保留语义蓝（浅底普通蓝、深底更亮的深色模式蓝）；其余图标与文字同色。
     /// </summary>
     private Color ResolveWeatherIconColorForControl(string mode, Control ctrl)
     {
         var tier = IsInsideAccentMask(ctrl) ? AccentForegroundTier() : _appliedGray;
+        if (mode == "default" && IsRainyWeatherIcon(ctrl))
+        {
+            return tier >= 0.5 ? WeatherRainyDarkColor : WeatherRainyLightColor;
+        }
         return ResolveWeatherIconColor(mode == "default" ? "follow" : mode, tier);
     }
 
@@ -1864,7 +1911,7 @@ public sealed class LiquidGlassSurface : Control
                 entry.Original = cur;
             }
 
-            var brush = color == Colors.White ? WeatherWhiteBrush : WeatherBlackBrush;
+            var brush = GetWeatherBrushForColor(color);
             if (cur is ISolidColorBrush sb && sb.Color == color && ReferenceEquals(cur, entry.Applied))
             {
                 continue;
