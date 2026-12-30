@@ -614,11 +614,14 @@ internal sealed class CpuGlassRenderer : IDisposable
                     }
 
                     float cr, cg, cb, contentAlpha;
+                    var bgLum = 0f;
                     if (bodyInvisible)
                     {
                         // 主体透明：只保留边光/投影，背景真实桌面直接透出。
                         cr = cg = cb = 0f;
                         contentAlpha = 0f;
+                        var bg = SampleSrc(coordX, coordY);
+                        bgLum = bg.X * 0.213f + bg.Y * 0.715f + bg.Z * 0.072f;
                     }
                     else
                     {
@@ -700,6 +703,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                     }
 
                     // 3. 表面（SurfaceOpacity）
+                    bgLum = col.X * 0.213f + col.Y * 0.715f + col.Z * 0.072f;
                     col = col + (Vector3.One - col) * c.Opacity;
 
                     cr = col.X * alpha;
@@ -721,12 +725,16 @@ internal sealed class CpuGlassRenderer : IDisposable
 
                     var inten = intensity2;
 
+                    // Issue #12：深色背景自动提亮并加宽边线。
+                    var darkBg = 1f - SmoothStep(0.04f, 0.22f, bgLum);
+                    var rimBoost = 1f + 0.6f * darkBg;
+
                     if (bodyInvisible)
                     {
                         // 与 DComp 着色器一致：直通时保留非折射边缘厚度带。
                         var t = Sat(1f - dEdge / MathF.Max(c.EdgeThickness, 1f));
-                        var glow = SmoothStep(0.15f, 1f, t) * 0.10f * c.HighlightOpacity * alpha;
-                        var shade = t * (1f - SmoothStep(0.45f, 1f, t)) * 0.05f * alpha;
+                        var glow = SmoothStep(0.15f, 1f, t) * (0.10f + 0.12f * darkBg) * c.HighlightOpacity * alpha;
+                        var shade = t * (1f - SmoothStep(0.45f, 1f, t)) * (0.05f + 0.02f * darkBg) * alpha;
                         cr = cg = cb = glow;
                         contentAlpha = Sat(glow + shade);
                     }
@@ -745,7 +753,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                     if (c.HighlightStyle > 1)
                     {
                         // Plain：纯白 0.38 描边，Plus
-                        var rim = cov * 0.38f * c.HighlightOpacity;
+                        var rim = cov * 0.38f * c.HighlightOpacity * rimBoost;
                         cr += rim * alpha;
                         cg += rim * alpha;
                         cb += rim * alpha;
@@ -755,7 +763,7 @@ internal sealed class CpuGlassRenderer : IDisposable
                     {
                         // Ambient：只取正半边，SrcOver
                         var amb = dot45 > 0f ? intensity2 : 0f;
-                        var kk = Sat(cov * amb * 0.38f * c.HighlightOpacity);
+                        var kk = Sat(cov * amb * 0.38f * c.HighlightOpacity * rimBoost);
                         cr = cr * (1f - kk) + 1f * kk * alpha;
                         cg = cg * (1f - kk) + 1f * kk * alpha;
                         cb = cb * (1f - kk) + 1f * kk * alpha;
@@ -764,11 +772,24 @@ internal sealed class CpuGlassRenderer : IDisposable
                     else
                     {
                         // Default：45° 双向，Plus
-                        var rim = cov * inten * 0.5f * c.HighlightOpacity;
+                        var rim = cov * inten * 0.5f * c.HighlightOpacity * rimBoost;
                         cr += rim * alpha;
                         cg += rim * alpha;
                         cb += rim * alpha;
                         aOut = Sat(contentAlpha + rim * alpha);
+                    }
+
+                    if (darkBg > 0f)
+                    {
+                        // 深色背景的第二层外描边：整圈均匀宽白线。
+                        var wide = c.StrokeWidth * (1f + 1.4f * darkBg);
+                        var covWide = 1f - Sat((dEdge - (wide * 0.5f - c.StrokeBlur)) /
+                                               MathF.Max(2f * c.StrokeBlur, 0.5f));
+                        var halo = covWide * 0.32f * darkBg * c.HighlightOpacity * alpha;
+                        cr += halo;
+                        cg += halo;
+                        cb += halo;
+                        aOut = Sat(aOut + halo);
                     }
 
                     // 层叠（预乘 alpha）
