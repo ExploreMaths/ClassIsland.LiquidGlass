@@ -1787,9 +1787,10 @@ public sealed class LiquidGlassSurface : Control
     private static readonly IBrush WeatherWhiteBrush = new SolidColorBrush(Colors.White);
     private static readonly IBrush WeatherBlackBrush = new SolidColorBrush(Colors.Black);
     // 雨天天气图标的语义蓝：浅色背景沿用上游浅色主题的 Blue（#0000FF）；
-    // 深色背景保持同一蓝色色相（R=G）只提亮明度，避免 DeepSkyBlue 偏青导致观感差异过大。
+    // 深色背景提亮时保留更多绿色分量（#4D7DFF），避免 R=G 的提亮蓝在暗底上偏紫，
+    // 也避免 DeepSkyBlue 那样偏青导致观感差异过大。
     private static readonly Color WeatherRainyLightColor = Color.FromRgb(0, 0, 255);
-    private static readonly Color WeatherRainyDarkColor = Color.FromRgb(90, 90, 255);
+    private static readonly Color WeatherRainyDarkColor = Color.FromRgb(77, 125, 255);
     private static readonly IBrush WeatherRainyLightBrush = new SolidColorBrush(WeatherRainyLightColor);
     private static readonly IBrush WeatherRainyDarkBrush = new SolidColorBrush(WeatherRainyDarkColor);
 
