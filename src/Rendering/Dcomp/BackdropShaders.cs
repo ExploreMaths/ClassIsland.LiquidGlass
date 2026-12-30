@@ -334,6 +334,7 @@ internal static class BackdropShaders
 
                 float3 contentPremul = 0.0;
                 float contentAlpha = 0.0;
+                float bgLum = 0.0;
                 if (!bodyInvisible)
                 {
                 // 背景：折射带内做 circleMap 位移 + 七次采样色散，带外直接取原采样
@@ -400,6 +401,8 @@ internal static class BackdropShaders
                 }
 
                 // 3. 表面（SurfaceOpacity）
+                // 用叠加表面色之前的背景亮度判断深/浅底，供边框自适应对比度使用。
+                bgLum = dot(col, float3(0.213, 0.715, 0.072));
                 col = lerp(col, 1.0.xxx, Opacity);
 
                 contentPremul = col * alpha;
@@ -409,6 +412,11 @@ internal static class BackdropShaders
                 float inner = InnerTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
                 contentPremul = lerp(contentPremul, 0.0.xxx,
                                      saturate(inner * 0.15 * InnerShadowOpacity) * alpha);
+                }
+                else
+                {
+                    // 直通主体不渲染背景，仅取当前背景亮度用于边框对比度自适应。
+                    bgLum = dot(SampleSrc(coord).rgb, float3(0.213, 0.715, 0.072));
                 }
 
                 // 4. 边光：带宽 = StrokeWidth，边缘按 StrokeBlur 软化；强度 pow(|dot(grad,45°)|,1)
@@ -420,13 +428,17 @@ internal static class BackdropShaders
                                         min(radius * 1.5, min(halfSize.x, halfSize.y))) + 0.0001), n45);
                 float intensity = pow(abs(dot45), 1.0);
 
+                // Issue #12：深色背景自动提亮并加宽边线；背景越黑提升越明显。
+                float darkBg = 1.0 - smoothstep(0.04, 0.22, bgLum);
+                float rimBoost = 1.0 + 0.6 * darkBg;
+
                 if (bodyInvisible)
                 {
                     // 直通主体的非折射边缘厚度带：宽度沿用预设折射高度，
-                    // 用轻内阴影 + 向内衰减的白色边光表现厚度，不采样背景。
+                    // 用轻内阴影 + 向内衰减的白色边光表现厚度，不采样背景显示。
                     float t = saturate(1.0 - dEdge / max(EdgeThickness, 1.0));
-                    float glow = smoothstep(0.15, 1.0, t) * 0.10 * HighlightOpacity * alpha;
-                    float shade = t * (1.0 - smoothstep(0.45, 1.0, t)) * 0.05 * alpha;
+                    float glow = smoothstep(0.15, 1.0, t) * (0.10 + 0.12 * darkBg) * HighlightOpacity * alpha;
+                    float shade = t * (1.0 - smoothstep(0.45, 1.0, t)) * (0.05 + 0.02 * darkBg) * alpha;
                     contentPremul = glow.xxx;
                     contentAlpha = saturate(glow + shade);
                 }
@@ -435,7 +447,7 @@ internal static class BackdropShaders
                 if (HighlightStyle > 1.5)
                 {
                     // Plain：纯白 0.38 描边，Plus
-                    float rim = cov * 0.38 * HighlightOpacity;
+                    float rim = cov * 0.38 * HighlightOpacity * rimBoost;
                     contentPremul += rim * alpha;
                     aOut = saturate(contentAlpha + rim * alpha);
                 }
@@ -443,16 +455,27 @@ internal static class BackdropShaders
                 {
                     // Ambient：只取正半边，SrcOver（上游 Ambient 的白色 alpha 固定 0.38）
                     float amb = dot45 > 0.0 ? intensity : 0.0;
-                    float k = saturate(cov * amb * 0.38 * HighlightOpacity);
+                    float k = saturate(cov * amb * 0.38 * HighlightOpacity * rimBoost);
                     contentPremul = contentPremul * (1.0 - k) + 1.0 * k * alpha;
                     aOut = saturate(contentAlpha * (1.0 - k) + k * alpha);
                 }
                 else
                 {
                     // Default：45° 双向，Plus（上游 Highlight.Default 白色 alpha 0.5）
-                    float rim = cov * intensity * 0.5 * HighlightOpacity;
+                    float rim = cov * intensity * 0.5 * HighlightOpacity * rimBoost;
                     contentPremul += rim * alpha;
                     aOut = saturate(contentAlpha + rim * alpha);
+                }
+
+                if (darkBg > 0.0)
+                {
+                    // 深色背景的第二层外描边：整圈均匀的宽白线，避免 45° 边光在暗底太淡。
+                    float wide = StrokeWidth * (1.0 + 1.4 * darkBg);
+                    float covWide = 1.0 - saturate((dEdge - (wide * 0.5 - StrokeBlur)) /
+                                                   max(2.0 * StrokeBlur, 0.5));
+                    float halo = covWide * 0.32 * darkBg * HighlightOpacity * alpha;
+                    contentPremul += halo;
+                    aOut = saturate(aOut + halo);
                 }
 
                 // 层叠（预乘 alpha）

@@ -84,6 +84,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE929", presetBox);
         panel.Children.Add(presetRow);
 
+        var thicknessRow = Row("玻璃厚度",
+            "玻璃边缘厚度相对于预设折射高度的比例（50%～100%），默认最大 100%。仅预设档生效，自定义请调折射高度。",
+            "\uE7C8",
+            SliderRow(50, 100, 5, v => _settings.GlassThickness = v, _settings.GlassThickness));
+        panel.Children.Add(thicknessRow);
+
         // 透镜类预设（Transparent / Adaptive）专属：折射为总开关；折射开启后显示
         // 「边缘反射」（深度分量依附于折射位移）与「边缘彩色」（色散采样折射位移）。
         var edgeRefractionRow = ToggleRow("边缘折射",
@@ -158,6 +164,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
             customSection.IsVisible = _settings.Preset == GlassPresets.Custom;
+            thicknessRow.IsVisible = _settings.Preset != GlassPresets.Custom;
             var lens = _settings.IsLensPreset;
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;
@@ -358,6 +365,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var defaults = new GlassSettings();
         _settings.RefractionHeight = defaults.RefractionHeight;
         _settings.RefractionAmount = defaults.RefractionAmount;
+        _settings.GlassThickness = defaults.GlassThickness;
         _settings.BlurRadius = defaults.BlurRadius;
         _settings.Saturation = defaults.Saturation;
         _settings.SurfaceOpacity = defaults.SurfaceOpacity;
