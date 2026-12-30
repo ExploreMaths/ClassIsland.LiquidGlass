@@ -13,7 +13,7 @@ using FluentAvalonia.UI.Controls;
 namespace ClassIsland.LiquidGlass.Services;
 
 /// <summary>
-/// 把「液态玻璃」开关注入宿主的行设置容器。
+/// 把「液态玻璃」外观选择项注入宿主的行设置容器。
 ///
 /// 宿主没有为该区域提供插件扩展点，且两个界面各自持有一份内容实例：主界面的行设置抽屉
 /// 只在编辑模式下实例化，设置窗口「组件」页的「行设置」标签页是另一份。因此这里对所有
@@ -106,7 +106,7 @@ public static class LineGlassInjector
             if (!panel.Children.OfType<LineGlassExpander>().Any())
             {
                 panel.Children.Insert(InsertIndex(panel), new LineGlassExpander(_items));
-                Diagnostics.Log("[LineGlass] 已向行设置注入「液态玻璃」开关");
+                Diagnostics.Log("[LineGlass] 已向行设置注入「液态玻璃」选项");
             }
 
             Injected[window] = panel;

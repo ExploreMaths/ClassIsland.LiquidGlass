@@ -84,6 +84,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var presetRow = Row("材质预设", GlassPresets.Describe(_settings.Preset), "\uE929", presetBox);
         panel.Children.Add(presetRow);
 
+        var thicknessRow = Row("玻璃厚度",
+            "玻璃边缘厚度相对于预设折射高度的比例（50%～100%），默认最大 100%。仅预设档生效，自定义请调折射高度。",
+            "\uE7C8",
+            SliderRow(50, 100, 5, v => _settings.GlassThickness = v, _settings.GlassThickness));
+        panel.Children.Add(thicknessRow);
+
         // 透镜类预设（Transparent / Adaptive）专属：折射为总开关；折射开启后显示
         // 「边缘反射」（深度分量依附于折射位移）与「边缘彩色」（色散采样折射位移）。
         var edgeRefractionRow = ToggleRow("边缘折射",
@@ -165,6 +171,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
             customSection.IsVisible = _settings.Preset == GlassPresets.Custom;
+            thicknessRow.IsVisible = _settings.Preset != GlassPresets.Custom;
             var lens = _settings.IsLensPreset;
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;
@@ -215,17 +222,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             "\uF37D",
             v => _settings.ForceTransparentBackground = v, _settings.ForceTransparentBackground));
 
-        panel.Children.Add(Row("诊断日志",
-            "记录窗口排除、抓取失败与背景变化。显示异常时请附上此文件。",
-            "\uE74F",
-            LogButton()));
-
-        panel.Children.Add(Row("把日志传到云端",
-            "选择日期范围上传，返回短链接，凭链接可在任意设备下载。上传后文件对持有链接者可见。",
-            "\uE898",
-            ShareLogButton()));
-
-        // ── 渲染路径 ────────────────────────────────────────────
+        // 诊断日志（查看 / 上传）与渲染路径选择已移到「高级」子页。
 
         Content = new ScrollViewer
         {
@@ -375,6 +372,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         var defaults = new GlassSettings();
         _settings.RefractionHeight = defaults.RefractionHeight;
         _settings.RefractionAmount = defaults.RefractionAmount;
+        _settings.GlassThickness = defaults.GlassThickness;
         _settings.BlurRadius = defaults.BlurRadius;
         _settings.Saturation = defaults.Saturation;
         _settings.SurfaceOpacity = defaults.SurfaceOpacity;
@@ -401,21 +399,19 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
     private Border? _captureNotice;
     private TextBlock? _captureNoticeIcon;
-    private TextBlock? _captureNoticeTitle;
     private Button? _captureNoticeJump;
     private INotifyPropertyChanged? _captureSettingSource;
 
-    private const string CaptureNoticeBlockedText =
-        "ClassIsland 开启「阻止截图」后，液态玻璃背景会变黑。想看到正常的玻璃效果，请先关闭「阻止截图」。";
+    // 提醒块文案固定不动：一行说明开启时的影响，换行说明关闭时的影响。
+    private const string CaptureNoticeOnText =
+        "开启「阻止截图」时：液态玻璃背景会变黑，想看到正常的玻璃效果请先关闭「阻止截图」。";
 
-    private const string CaptureNoticeOkText = "「阻止截图」已关闭，液态玻璃背景显示正常。";
-
-    private const string CaptureNoticeSafetyText =
-        "关闭后也不用担心被截到：使用本插件后，玻璃和主界面永远不会出现在截屏、录屏中。";
+    private const string CaptureNoticeOffText =
+        "关闭「阻止截图」时：液态玻璃背景显示正常；使用本插件后，玻璃和主界面永远不会出现在截屏、录屏中。";
 
     /// <summary>
-    /// 设置页顶部的「阻止截图」提醒块：开启时是黄色警告（右侧按钮跳到该开关）；
-    /// 用户关掉后不再是警告，换成普通的正常状态提示。第二行始终说明不会被截到。
+    /// 设置页顶部的「阻止截图」提醒块：背景色、图标与右侧跳转按钮仍随开关状态变化，
+    /// 但说明文字固定展示「开启时 / 关闭时」两行，不随开关切换文字。
     /// </summary>
     private Control CaptureBlockingNotice()
     {
@@ -425,22 +421,21 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         icon.Margin = new Thickness(0, 2, 10, 0);
         _captureNoticeIcon = icon;
 
-        var title = new TextBlock
+        var onText = new TextBlock
         {
-            Text = CaptureNoticeBlockedText,
+            Text = CaptureNoticeOnText,
             TextWrapping = TextWrapping.Wrap
         };
-        _captureNoticeTitle = title;
-        var safety = new TextBlock
+        var offText = new TextBlock
         {
-            Text = CaptureNoticeSafetyText,
+            Text = CaptureNoticeOffText,
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.78,
             Margin = new Thickness(0, 2, 0, 0)
         };
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        text.Children.Add(title);
-        text.Children.Add(safety);
+        text.Children.Add(onText);
+        text.Children.Add(offText);
         Grid.SetColumn(text, 1);
 
         var jump = new Button
@@ -474,7 +469,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         return border;
     }
 
-    /// <summary>按宿主的「阻止截图」开关刷新提醒块：开=黄色警告，关=正常状态（不再是警告）。</summary>
+    /// <summary>按宿主的「阻止截图」开关刷新提醒块外观：开=黄色警告，关=正常状态；文案保持固定不变。</summary>
     private void RefreshCaptureNotice()
     {
         var blocked = ReadCaptureBlockingSetting();
@@ -484,7 +479,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
                 blocked ? "SystemFillColorCautionBackgroundBrush" : "SystemFillColorSuccessBackgroundBrush");
         }
         if (_captureNoticeIcon != null) _captureNoticeIcon.Text = blocked ? "\uE7BA" : "\uE73E";
-        if (_captureNoticeTitle != null) _captureNoticeTitle.Text = blocked ? CaptureNoticeBlockedText : CaptureNoticeOkText;
         if (_captureNoticeJump != null) _captureNoticeJump.IsVisible = blocked;
     }
 
@@ -569,7 +563,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>官方设置页里的分组小标题（图标 + 文字）。</summary>
-    private static IconText Group(string text, string glyph) => new()
+    internal static IconText Group(string text, string glyph) => new()
     {
         Glyph = glyph,
         Text = text,
@@ -577,7 +571,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     };
 
     /// <summary>一张设置卡片：标题 + 说明 + 右侧控件。</summary>
-    private static SettingsExpander Row(string header, string description, string glyph, Control footer) => new()
+    internal static SettingsExpander Row(string header, string description, string glyph, Control footer) => new()
     {
         Header = header,
         Description = description,
@@ -609,7 +603,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>打开诊断日志所在位置，并在资源管理器中选中文件。</summary>
-    private static Button LogButton()
+    internal static Button LogButton()
     {
         var button = new Button
         {
@@ -621,14 +615,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     }
 
     /// <summary>「上传日志」按钮。</summary>
-    private Button ShareLogButton()
+    internal static Button ShareLogButton(GlassSettings settings)
     {
         var button = new Button
         {
             Content = "上传日志",
             VerticalAlignment = VerticalAlignment.Center
         };
-        button.Click += (_, _) => ShowLogUpload(button);
+        button.Click += (_, _) => ShowLogUpload(settings, button);
         return button;
     }
 
@@ -636,7 +630,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// 上传弹窗：先选日期范围（最多三天）与是否带上宿主日志，再点上传；
     /// 完成后内容换成「日志已上传」、链接与确定按钮。
     /// </summary>
-    private void ShowLogUpload(Control anchor)
+    internal static void ShowLogUpload(GlassSettings settings, Control anchor)
     {
         var days = ClassIsland.LiquidGlass.Diagnostics.AvailableDays().ToList();
         if (days.Count == 0)
@@ -701,14 +695,14 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             Width = 160,
             ItemsSource = new[] { "自动（依次尝试）", "filebin.net", "qu.ax", "gofile.io" },
-            SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, _settings.LogShareRoute)),
+            SelectedIndex = Math.Max(0, Array.IndexOf(routeKeys, settings.LogShareRoute)),
             HorizontalAlignment = HorizontalAlignment.Center
         };
         routeBox.SelectionChanged += (_, _) =>
         {
             if (routeBox.SelectedIndex >= 0)
             {
-                _settings.LogShareRoute = routeKeys[routeBox.SelectedIndex];
+                settings.LogShareRoute = routeKeys[routeBox.SelectedIndex];
             }
         };
         var routePanel = new StackPanel
@@ -789,7 +783,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             var to = days[toBox.SelectedIndex];
             var zip = ClassIsland.LiquidGlass.Services.LogUploader.BuildZip(
                 from, to, hostCheck.IsChecked == true);
-            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip, _settings.LogShareRoute).ConfigureAwait(true);
+            var result = await ClassIsland.LiquidGlass.Services.LogUploader.UploadAsync(zip, settings.LogShareRoute).ConfigureAwait(true);
 
             if (!result.Ok || string.IsNullOrEmpty(result.Url))
             {
@@ -890,7 +884,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
     /// 主题资源（Segoe Fluent Icons，缺字体时按资源里的回退链退到 Segoe MDL2 Assets），和 ClassIsland 自身图标同一套。
     /// 之前手写 "Segoe Fluent Icons" 时，缺该字体的机器上 U+E8C8 会回退成别的字体里的「30 FPS」。
     /// </summary>
-    private static TextBlock GlyphIcon(string glyph)
+    internal static TextBlock GlyphIcon(string glyph)
     {
         var icon = new TextBlock
         {
@@ -964,7 +958,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         }
     }
 
-    private static ComboBox Choice(string[] keys, string[] labels, Action<string> set, string value)
+    internal static ComboBox Choice(string[] keys, string[] labels, Action<string> set, string value)
     {
         var combo = new ComboBox
         {

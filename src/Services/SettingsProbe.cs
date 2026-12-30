@@ -215,7 +215,7 @@ public static class SettingsProbe
         string? splitNavErr = null;
         Steps.Add(new Step
         {
-            Name = "设置侧边栏分组「液态玻璃」与两个子页注册",
+            Name = "设置侧边栏分组「液态玻璃」与四个子页注册",
             Apply = () => { },
             Settle = 1,
             Verify = () =>
@@ -226,17 +226,29 @@ public static class SettingsProbe
                     return "未找到分组注册 classisland.liquidglass";
                 if (grp.Name != "液态玻璃") return $"分组名称异常：{grp.Name}";
                 var basic = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.settings");
+                var advanced = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.advanced");
                 var about = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.about");
                 if (basic == null || basic.Name != "基本" || basic.GroupId != "classisland.liquidglass")
                     return "「基本」子页注册信息异常";
+                if (advanced == null || advanced.Name != "高级" || advanced.GroupId != "classisland.liquidglass")
+                    return "「高级」子页注册信息异常";
                 if (about == null || about.Name != "关于" || about.GroupId != "classisland.liquidglass")
                     return "「关于」子页注册信息异常";
+                var components = regSvc.FirstOrDefault(x => x.Id == "classisland.liquidglass.components");
+                if (components == null || components.Name != "组件" || components.GroupId != "classisland.liquidglass")
+                    return "「组件」子页注册信息异常";
+                if (components.UnSelectedIconGlyph != "\uE06F")
+                    return $"「组件」设置页图标不是宿主默认组件图标：{components.UnSelectedIconGlyph}";
+                var ordered = regSvc.Where(x => x.GroupId == "classisland.liquidglass").Select(x => x.Name).ToList();
+                var expected = new[] { "基本", "组件", "高级", "关于" };
+                if (!ordered.SequenceEqual(expected))
+                    return $"「液态玻璃」下拉子页顺序不符：[{string.Join(", ", ordered)}]";
                 return null;
             }
         });
         Steps.Add(new Step
         {
-            Name = "关于子页导航渲染与侧边栏下拉两项菜单",
+            Name = "关于子页导航渲染（含 QQ 群号）与侧边栏下拉四项菜单",
             Apply = () =>
             {
                 splitNavErr = null;
@@ -263,6 +275,8 @@ public static class SettingsProbe
                 }
                 if (aboutPage == null) return "可视树中未找到关于页 LiquidGlassAboutSettingsPage";
                 if (!aboutPage.ProbeHasIcon) return "关于页未加载到 icon.png";
+                if (!aboutPage.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1141985013"))
+                    return "关于页未找到 QQ 交流群群号 1141985013";
                 Diagnostics.Log($"[SettingsProbe] 关于页版本={aboutPage.ProbeVersion}");
 
                 FluentAvalonia.UI.Controls.NavigationViewItem? parentItem = null;
@@ -277,10 +291,89 @@ public static class SettingsProbe
                 var childNames = parentItem.MenuItems
                     .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>()
                     .Select(x => x.Content as string).ToList();
-                if (parentItem.MenuItems.Count != 2 || childNames.Count != 2
-                    || childNames[0] != "基本" || childNames[1] != "关于")
+                if (parentItem.MenuItems.Count != 4 || childNames.Count != 4
+                    || childNames[0] != "基本" || childNames[1] != "组件"
+                    || childNames[2] != "高级" || childNames[3] != "关于")
                     return $"下拉子菜单不符：共 {parentItem.MenuItems.Count} 项 [{string.Join(", ", childNames)}]";
                 return null;
+            }
+        });
+        Steps.Add(new Step
+        {
+            Name = "「组件」子页渲染行标题与液态玻璃设置项，并与行设置共用同一状态",
+            Apply = () =>
+            {
+                splitNavErr = null;
+                try
+                {
+                    ClassIsland.Shared.IAppHost.GetService<ClassIsland.Core.Abstractions.Services.IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.components"));
+                }
+                catch (Exception ex) { splitNavErr = ex.Message; }
+            },
+            Settle = 8,
+            Verify = () =>
+            {
+                if (splitNavErr != null) return "导航异常：" + splitNavErr;
+                var lifetime = Avalonia.Application.Current?.ApplicationLifetime as
+                    Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+                if (lifetime == null) return "非桌面生命周期";
+
+                LiquidGlassComponentsSettingsPage? page = null;
+                foreach (var w in lifetime.Windows)
+                {
+                    page = w.GetVisualDescendants().OfType<LiquidGlassComponentsSettingsPage>().FirstOrDefault();
+                    if (page != null) break;
+                }
+                if (page == null) return "切到「组件」子页后未在可视树中找到 LiquidGlassComponentsSettingsPage";
+
+                var compSvc = ClassIsland.Shared.IAppHost.GetService<IComponentsService>();
+                var lines = compSvc.CurrentComponents.Lines;
+                if (lines.Count == 0) return "没有主界面行可验证";
+                if (page.ProbeLineCount != lines.Count)
+                    return $"「组件」页行数不符：页面={page.ProbeLineCount}，实际={lines.Count}";
+                var titles = page.ProbeTitles;
+                if (titles.Count == 0 || titles[0] != "主界面1")
+                    return $"行标题异常：[{string.Join(", ", titles)}]";
+                var combos = page.ProbeComboTexts;
+                if (combos.Count != lines.Count || combos[0] != LineGlassStore.DisplayName(LineGlassStore.GetMode(lines, lines[0])))
+                    return $"液态玻璃下拉未按当前状态回填：[{string.Join(", ", combos)}]";
+
+                // 在组件页改下拉，应直接写入行设置共用的 LineGlassStore；再改回原值。
+                var original = page.ProbeModeAt(0);
+                var target = original == LineGlassMode.None ? LineGlassMode.Native : LineGlassMode.None;
+                page.ProbeSelectAt(0, target);
+                if (LineGlassStore.GetMode(lines, lines[0]) != target)
+                    return "在「组件」页修改下拉后，行设置存储未同步";
+                page.ProbeSelectAt(0, original);
+                if (LineGlassStore.GetMode(lines, lines[0]) != original)
+                    return "在「组件」页恢复下拉后，行设置存储未恢复";
+                return null;
+            }
+        });
+        Steps.Add(new Step
+        {
+            Name = "高级子页导航渲染（渲染路径对比表 + 下拉 + 日志入口）",
+            Apply = () =>
+            {
+                splitNavErr = null;
+                try
+                {
+                    ClassIsland.Shared.IAppHost.GetService<ClassIsland.Core.Abstractions.Services.IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.advanced"));
+                }
+                catch (Exception ex) { splitNavErr = ex.Message; }
+            },
+            Settle = 8,
+            Verify = () =>
+            {
+                if (splitNavErr != null) return "导航异常：" + splitNavErr;
+                var lifetime = Avalonia.Application.Current?.ApplicationLifetime as
+                    Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
+                if (lifetime == null) return "非桌面生命周期";
+                bool found = lifetime.Windows.Any(w =>
+                    w.GetVisualDescendants().OfType<LiquidGlassAdvancedSettingsPage>().Any());
+                return found ? null : "切到高级子页后未在可视树中找到 LiquidGlassAdvancedSettingsPage";
             }
         });
         Steps.Add(new Step

@@ -18,6 +18,7 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 internal readonly record struct BackdropStyle(
     double CornerRadius,
     double RefractionHeight,
+    double EdgeThickness,
     double RefractionAmount,
     double BlurRadius,
     double Saturation,
@@ -30,7 +31,22 @@ internal readonly record struct BackdropStyle(
     bool DepthEffect,
     double Scale,
     double ShadowRadius,
-    HighlightStyle HighlightStyle);
+    HighlightStyle HighlightStyle)
+{
+    /// <summary>
+    /// 玻璃主体是否完全无形（折射关闭、无模糊/色控/表面着色/内阴影）。
+    /// 此时主体直接透明，不采样抓屏背景，让真实桌面透出来，背景与屏幕完全同步。
+    /// Adaptive / Transparent 关闭「边缘折射」后即命中此条件。
+    /// </summary>
+    public bool BodyPassthrough =>
+        RefractionAmount <= 0.001 &&
+        BlurRadius <= 0.05 &&
+        SurfaceOpacity <= 0.001 &&
+        InnerShadowOpacity <= 0.001 &&
+        Math.Abs(Saturation - 1) < 0.01 &&
+        Math.Abs(Brightness) < 0.001 &&
+        Math.Abs(Contrast - 1) < 0.01;
+}
 
 /// <summary>一条玻璃带：控件局部坐标换算至窗口像素后的矩形与圆角半径。</summary>
 internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, double Opacity = 1.0);
@@ -231,7 +247,7 @@ internal sealed class BackdropWindow : IDisposable
         public float BlurTaps;
         public float BlurStepTex;
         public float BlurSigmaTex;
-        public float Pad1, Pad2;
+        public float BodyInvisible, EdgeThickness;
         public float PointerX, PointerY;
         public float PointerR;
         public float PointerOn;
@@ -2946,6 +2962,8 @@ internal sealed class BackdropWindow : IDisposable
             ShadowAlpha = 0.1f,
             InnerSigma = (float)Math.Max(1.0, p.ShadowRadius),
             FullRes = fullRes,
+            BodyInvisible = p.BodyPassthrough ? 1f : 0f,
+            EdgeThickness = (float)Math.Max(1, p.EdgeThickness),
             ApplyColor = applyColor ? 1f : 0f,
             BlurTaps = blurTaps,
             BlurStepTex = blurStepTex,

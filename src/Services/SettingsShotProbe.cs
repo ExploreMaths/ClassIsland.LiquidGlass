@@ -132,18 +132,18 @@ public static class SettingsShotProbe
             }
 
             Diagnostics.Log($"[Shot] 设置页已渲染 {width:F0}×{height:F0} → {_output}");
-            // 顺带截一张「关于」子页，便于核对图标/版本卡片与链接行。
+            // 顺带截「高级」与「关于」子页：高级页核对对比表/下拉/日志入口，关于页核对图标/版本卡片与链接行。
             DispatcherTimer.RunOnce(() =>
             {
                 try
                 {
                     IAppHost.GetService<IUriNavigationService>()
-                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.about"));
-                    DispatcherTimer.RunOnce(RenderAboutNow, TimeSpan.FromSeconds(3));
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.advanced"));
+                    DispatcherTimer.RunOnce(RenderAdvancedNow, TimeSpan.FromSeconds(3));
                 }
                 catch (Exception ex)
                 {
-                    Diagnostics.Log("[Shot] 导航关于页失败：" + ex.Message);
+                    Diagnostics.Log("[Shot] 导航高级页失败：" + ex.Message);
                 }
             }, TimeSpan.FromSeconds(1));
         }
@@ -153,24 +153,75 @@ public static class SettingsShotProbe
         }
     }
 
-    private static void RenderAboutNow()
+    private static void RenderAdvancedNow() => CaptureSubPage<LiquidGlassAdvancedSettingsPage>(
+        "settings-advanced-page.png", () =>
+        {
+            // 高级页截完后接着截「关于」子页。
+            DispatcherTimer.RunOnce(() =>
+            {
+                try
+                {
+                    IAppHost.GetService<IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.about"));
+                    DispatcherTimer.RunOnce(RenderAboutNow, TimeSpan.FromSeconds(3));
+                }
+                catch (Exception ex) { Diagnostics.Log("[Shot] 导航关于页失败：" + ex.Message); }
+            }, TimeSpan.FromSeconds(1));
+        });
+
+    private static void RenderAboutNow() => CaptureSubPage<LiquidGlassAboutSettingsPage>(
+        "settings-about-page.png", () =>
+        {
+            // 关于页截完后先到顶层「组件」页截整个设置窗口（含新增的侧边栏入口），
+            // 再回到「基本」并展开侧边栏「液态玻璃」下拉，渲染原有的整窗/侧栏截图。
+            DispatcherTimer.RunOnce(() =>
+            {
+                try
+                {
+                    IAppHost.GetService<IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.components"));
+                    DispatcherTimer.RunOnce(RenderComponentsWindowWithSidebar, TimeSpan.FromSeconds(3));
+                }
+                catch (Exception ex) { Diagnostics.Log("[Shot] 导航组件页失败：" + ex.Message); }
+            }, TimeSpan.FromSeconds(1.5));
+        });
+
+    private static void RenderComponentsWindowWithSidebar()
+    {
+        RenderWindowWithSidebar(false, "settings-components-window.png", "settings-components-sidebar.png", true, () =>
+        {
+            DispatcherTimer.RunOnce(() =>
+            {
+                try
+                {
+                    IAppHost.GetService<IUriNavigationService>()
+                        .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.settings"));
+                    DispatcherTimer.RunOnce(() => RenderWindowWithSidebar(), TimeSpan.FromSeconds(3));
+                }
+                catch (Exception ex) { Diagnostics.Log("[Shot] 回基本页准备侧栏截图失败：" + ex.Message); }
+            }, TimeSpan.FromSeconds(1.5));
+        });
+    }
+
+    /// <summary>截一张子页（高级 / 关于）：找到当前可视树里的页面，去掉入场动画后整页离屏渲染到 out 目录。</summary>
+    private static void CaptureSubPage<T>(string fileName, Action after) where T : Control
     {
         try
         {
             var lifetime = Application.Current?.ApplicationLifetime as
                 Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime;
-            LiquidGlassAboutSettingsPage? page = null;
+            T? page = null;
             if (lifetime != null)
             {
                 foreach (var w in lifetime.Windows)
                 {
-                    page = w.GetVisualDescendants().OfType<LiquidGlassAboutSettingsPage>().FirstOrDefault();
+                    page = w.GetVisualDescendants().OfType<T>().FirstOrDefault();
                     if (page != null) break;
                 }
             }
             if (page == null)
             {
-                Diagnostics.Log("[Shot] 未在可视树找到关于页，跳过关于页截图");
+                Diagnostics.Log($"[Shot] 未在可视树找到 {typeof(T).Name}，跳过 {fileName}");
                 return;
             }
             var scroll = page.GetVisualDescendants().OfType<ScrollViewer>().FirstOrDefault();
@@ -196,36 +247,27 @@ public static class SettingsShotProbe
                     {
                         bitmap.Render(body);
                         var dir = Path.GetDirectoryName(_output) ?? ".";
-                        var path = Path.Combine(dir, "settings-about-page.png");
+                        var path = Path.Combine(dir, fileName);
                         bitmap.Save(path);
-                        Diagnostics.Log($"[Shot] 关于页已渲染 {width:F0}×{height:F0} → {path}");
-                        // 关于页截完后回到「基本」并展开侧边栏「液态玻璃」下拉，渲染整个设置窗口
-                        DispatcherTimer.RunOnce(() =>
-                        {
-                            try
-                            {
-                                IAppHost.GetService<IUriNavigationService>()
-                                    .Navigate(new Uri("classisland://app/settings/classisland.liquidglass.settings"));
-                                DispatcherTimer.RunOnce(RenderWindowWithSidebar, TimeSpan.FromSeconds(3));
-                            }
-                            catch (Exception ex) { Diagnostics.Log("[Shot] 回基本页准备侧栏截图失败：" + ex.Message); }
-                        }, TimeSpan.FromSeconds(1.5));
+                        Diagnostics.Log($"[Shot] {typeof(T).Name} 已渲染 {width:F0}×{height:F0} → {path}");
                     }
+                    after();
                 }
                 catch (Exception ex)
                 {
-                    Diagnostics.Log("[Shot] 关于页截图渲染失败：" + ex.Message);
+                    Diagnostics.Log($"[Shot] {fileName} 渲染失败：" + ex.Message);
                 }
             }, TimeSpan.FromMilliseconds(800));
         }
         catch (Exception ex)
         {
-            Diagnostics.Log("[Shot] 关于页准备渲染失败：" + ex.Message);
+            Diagnostics.Log($"[Shot] {fileName} 准备渲染失败：" + ex.Message);
         }
     }
 
-
-    private static void RenderWindowWithSidebar()
+    private static void RenderWindowWithSidebar(bool selectBasic = true,
+        string fullName = "settings-window-real.png", string sideName = "settings-sidebar-real.png",
+        bool componentsOnly = false, Action? after = null)
     {
         try
         {
@@ -236,7 +278,10 @@ public static class SettingsShotProbe
             {
                 foreach (var w in lifetime.Windows)
                 {
-                    if (w.GetVisualDescendants().OfType<LiquidGlassSettingsPage>().Any())
+                    var matched = componentsOnly
+                        ? w.GetVisualDescendants().OfType<LiquidGlassComponentsSettingsPage>().Any()
+                        : w.GetVisualDescendants().OfType<LiquidGlassSettingsPage>().Any();
+                    if (matched)
                     {
                         win = w;
                         break;
@@ -268,12 +313,15 @@ public static class SettingsShotProbe
             if (groupItem != null)
             {
                 groupItem.IsExpanded = true;
-                var basicItem = groupItem.MenuItems
-                    .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>()
-                    .FirstOrDefault(x => x.Content as string == "基本");
-                if (basicItem != null && navView != null)
+                if (selectBasic)
                 {
-                    navView.SelectedItem = basicItem;
+                    var basicItem = groupItem.MenuItems
+                        .OfType<FluentAvalonia.UI.Controls.NavigationViewItem>()
+                        .FirstOrDefault(x => x.Content as string == "基本");
+                    if (basicItem != null && navView != null)
+                    {
+                        navView.SelectedItem = basicItem;
+                    }
                 }
             }
 
@@ -289,8 +337,8 @@ public static class SettingsShotProbe
                     if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
                     var scale = 1.0;
                     var dir = Path.GetDirectoryName(_output) ?? ".";
-                    var fullPath = Path.Combine(dir, "settings-window-real.png");
-                    var sidePath = Path.Combine(dir, "settings-sidebar-real.png");
+                    var fullPath = Path.Combine(dir, fullName);
+                    var sidePath = Path.Combine(dir, sideName);
 
                     // 用 Avalonia 布局坐标与 Win32 屏幕像素矩形换算缩放倍率，以便精确裁出左侧导航栏宽度
                     double logicalWidth = win.Bounds.Width > 400 ? win.Bounds.Width : 1200;
@@ -304,6 +352,7 @@ public static class SettingsShotProbe
                     {
                         Diagnostics.Log("[Shot] GDI 屏幕抓取失败");
                     }
+                    after?.Invoke();
                 }
                 catch (Exception ex)
                 {

@@ -31,6 +31,8 @@ internal sealed class GlassStyle
 {
     public double RefractionHeight { get; set; } = 12;
     public double RefractionAmount { get; set; } = 24;
+    /// <summary>直通模式保留的边缘厚度带宽度（DIP），默认沿用折射高度。</summary>
+    public double EdgeThickness { get; set; } = 12;
     public double BlurRadius { get; set; } = 14;
     public double Saturation { get; set; } = 1.5;
 

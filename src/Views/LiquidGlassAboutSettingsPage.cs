@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -27,6 +28,7 @@ namespace ClassIsland.LiquidGlass.Views;
 public class LiquidGlassAboutSettingsPage : SettingsPageBase
 {
     private const string RepoUrl = "https://github.com/ExploreMaths/ClassIsland.LiquidGlass";
+    private const string QqGroupNumber = "1141985013";
     private readonly Image _iconImage;
     private readonly string _version;
 
@@ -106,8 +108,9 @@ public class LiquidGlassAboutSettingsPage : SettingsPageBase
             "查看所有 Release 版本与对应改动。",
             "查看版本", RepoUrl + "/releases", "\uE895"));
         panel.Children.Add(LinkRow("问题反馈与功能建议",
-            "遇到问题请附上「基本」页导出的诊断日志，提交到 Issues。",
+            "遇到问题请附上「高级」页导出的诊断日志，提交到 Issues。",
             "反馈问题", RepoUrl + "/issues", "\uE8BD"));
+        panel.Children.Add(QqGroupRow());
 
         // ── 许可与致谢 ──
         panel.Children.Add(Group("许可与致谢", "\uE8D7"));
@@ -152,6 +155,52 @@ public class LiquidGlassAboutSettingsPage : SettingsPageBase
         Text = text,
         Margin = new Thickness(0, 12, 0, 2)
     };
+
+    /// <summary>QQ 交流群：右侧显示群号（可选中复制）+ 一键复制按钮。</summary>
+    private static SettingsExpander QqGroupRow()
+    {
+        var number = new SelectableTextBlock
+        {
+            Text = QqGroupNumber,
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0)
+        };
+        var copy = new Button
+        {
+            Content = "复制群号",
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        copy.Click += async (_, _) =>
+        {
+            var target = TopLevel.GetTopLevel(copy);
+            if (target?.Clipboard == null)
+            {
+                return;
+            }
+
+            await target.Clipboard.SetTextAsync(QqGroupNumber);
+            copy.Content = "已复制";
+            // 1.2 秒后恢复按钮文字。
+            await Task.Delay(1200);
+            copy.Content = "复制群号";
+        };
+        var footer = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        footer.Children.Add(number);
+        footer.Children.Add(copy);
+        return new SettingsExpander
+        {
+            Header = "QQ 交流群",
+            Description = $"群号 {QqGroupNumber}，使用问题、Bug 反馈与建议欢迎加群交流。",
+            IconSource = new FluentIconSource("\uE716"),
+            Footer = footer
+        };
+    }
 
     private static SettingsExpander LinkRow(string header, string description, string buttonText, string url, string glyph)
     {

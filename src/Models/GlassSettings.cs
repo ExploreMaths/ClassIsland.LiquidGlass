@@ -20,6 +20,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _maxRenderScaleAuto = true;
     private double _refractionHeight = 12;
     private double _refractionAmount = 24;
+    private double _glassThickness = 100;
 
     private bool _depthEffect = false;
     private bool _chromaticAberration = false;
@@ -47,6 +48,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _edgeReflection = true;
     private bool _edgeChromatic = false;
     private bool _edgeRefraction = true;
+    private string _renderPath = "dcomp";
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -112,6 +114,16 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _refractionAmount;
         set => Set(ref _refractionAmount, value);
+    }
+
+    /// <summary>
+    /// 玻璃厚度（预设折射高度的百分比，50~100）。默认 100 即最大；
+    /// 只作用于预设档的边缘厚度/折射高度，自定义档仍由 RefractionHeight 控制。
+    /// </summary>
+    public double GlassThickness
+    {
+        get => _glassThickness;
+        set => Set(ref _glassThickness, Math.Clamp(value, 50, 100));
     }
 
     public bool DepthEffect
@@ -229,6 +241,23 @@ public class GlassSettings : INotifyPropertyChanged
         set => Set(ref _excludeWindowFromCapture, value);
     }
 
+    /// <summary>
+    /// 渲染路径：dcomp = DirectComposition 分层窗口（默认，GPU 合成）；
+    /// cpu = 进程内 CPU 软件渲染（玻璃画在窗口内部，可被系统截图/录屏拍到）。
+    /// </summary>
+    public string RenderPath
+    {
+        get => _renderPath;
+        set => Set(ref _renderPath, NormalizeRenderPath(value));
+    }
+
+    /// <summary>当前是否使用 CPU 软件渲染路径。</summary>
+    [JsonIgnore]
+    public bool IsCpuRenderPath => string.Equals(_renderPath, "cpu", StringComparison.OrdinalIgnoreCase);
+
+    private static string NormalizeRenderPath(string? value) =>
+        string.Equals(value?.Trim(), "cpu", StringComparison.OrdinalIgnoreCase) ? "cpu" : "dcomp";
+
     /// <summary>是否由插件直接把主界面行背景设为透明（不依赖主题包）。</summary>
     public bool ForceTransparentBackground
     {
@@ -292,10 +321,25 @@ public class GlassSettings : INotifyPropertyChanged
     // 透镜类预设（Transparent / Adaptive）下，「边缘折射」「边缘反射」分别独立控制基础折射与向心反射分量（按需求分别控制，2026-12-05）。
     [JsonIgnore]
     public double ActiveRefractionHeight =>
-        IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionHeight ?? _refractionHeight);
+        IsLensPreset && !_edgeRefraction
+            ? 0
+            : (ActivePreset?.RefractionHeight ?? _refractionHeight) * ThicknessScale;
     [JsonIgnore]
     public double ActiveRefractionAmount =>
         IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionAmount ?? _refractionAmount);
+    /// <summary>预设档的玻璃厚度比例；自定义档不缩放，沿用 RefractionHeight 滑块。</summary>
+    [JsonIgnore]
+    private double ThicknessScale =>
+        ActivePreset != null ? Math.Clamp(_glassThickness, 50, 100) / 100.0 : 1.0;
+    /// <summary>
+    /// 玻璃边缘厚度（DIP）。即使关闭边缘折射（直通模式），也沿用预设的折射高度，
+    /// 让直通时仍有一圈与折射带同宽的厚度表现。
+    /// </summary>
+    [JsonIgnore]
+    public double ActiveEdgeThickness =>
+        IsLensPreset
+            ? (ActivePreset?.RefractionHeight ?? _refractionHeight) * ThicknessScale
+            : ActiveRefractionHeight;
     [JsonIgnore]
     public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
     [JsonIgnore]
