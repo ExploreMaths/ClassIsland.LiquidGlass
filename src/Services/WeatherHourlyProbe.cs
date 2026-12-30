@@ -33,6 +33,8 @@ public static class WeatherHourlyProbe
     private static int _verifyReady;
     private static bool _sawMask;
     private static bool _sawOverlay;
+    private static bool _loggedMask;
+    private static bool _loggedOverlay;
     private static int _maxMaskIcons;
     private static int _maxOverlayIcons;
     private static string? _lastError;
@@ -194,12 +196,22 @@ public static class WeatherHourlyProbe
 
                 if (maskIcons > 0)
                 {
+                    if (!_loggedMask)
+                    {
+                        _loggedMask = true;
+                        Diagnostics.Log($"[WeatherHourlyProbe] 遮罩可见，天气图标 {maskIcons} 个");
+                    }
                     _sawMask = true;
                     _maskTicks++;
                 }
 
                 if (overlayIcons >= 6)
                 {
+                    if (!_loggedOverlay)
+                    {
+                        _loggedOverlay = true;
+                        Diagnostics.Log($"[WeatherHourlyProbe] 覆盖层可见，逐小时天气图标 {overlayIcons} 个");
+                    }
                     _sawOverlay = true;
                     _overlayTicks++;
                 }
