@@ -399,7 +399,7 @@ public class GlassSettings : INotifyPropertyChanged
 
     /// <summary>
     /// 天气图标颜色模式（Issue #11）：default=跟随所在文字颜色（自适应文字开启时随玻璃明暗变白/黑，
-    /// 雨天图标保持蓝色并在深色背景切到更亮的深色模式蓝；遮罩内跟随遮罩文字对比色；自适应文字关闭时保持宿主配色）；
+    /// 雨天图标保持蓝色并在深色背景下以同色相提亮；遮罩内跟随遮罩文字对比色；自适应文字关闭时保持宿主配色）；
     /// invert=与文字反色；white/black=固定纯白/纯黑。旧配置里的 follow 归一化为 default。
     /// 作用于所有天气图标（主界面与逐小时天气预报弹窗的 WeatherPackIconControl），不影响其他组件。
     /// </summary>
