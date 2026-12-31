@@ -1237,6 +1237,156 @@ button{font:inherit;color:inherit}
   .specimen-card .fig-cap{flex-wrap:wrap;row-gap:4px}
   .specimen-push{margin-left:0}
 }
+
+/* ============================================================
+   ENGAGEMENT LAYER — kinetic tickers, liquid light, playable glass
+   ============================================================ */
+/* cursor: liquid lens + trailing beads + click ripple */
+.cursor-lens{
+  width:52px;height:52px;border:1px solid rgba(255,255,255,.44);
+  background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.24),rgba(255,255,255,.02) 52%,rgba(255,255,255,.06));
+  box-shadow:inset 0 0 14px rgba(255,255,255,.18),0 10px 30px rgba(0,0,0,.16);
+  backdrop-filter:blur(1.2px) saturate(1.5);-webkit-backdrop-filter:blur(1.2px) saturate(1.5);
+}
+.cursor-lens::before{display:block;inset:4px;opacity:.62;background:conic-gradient(from 140deg,rgba(255,183,97,.6),rgba(255,111,97,.36),rgba(139,108,255,.52),rgba(123,227,255,.58),rgba(255,183,97,.6))}
+.cursor-lens span{display:none}
+.cursor-beads{position:fixed;inset:0;z-index:1085;pointer-events:none;overflow:hidden;display:none}
+.cursor-beads i{
+  position:absolute;left:0;top:0;display:block;border-radius:50%;opacity:0;
+  border:1px solid rgba(255,255,255,.42);
+  background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.46),rgba(255,255,255,.05) 55%,transparent 72%);
+  box-shadow:inset 0 0 8px rgba(255,255,255,.2),0 4px 12px rgba(0,0,0,.12);
+  backdrop-filter:blur(1px) saturate(1.35);-webkit-backdrop-filter:blur(1px) saturate(1.35);
+  will-change:transform,opacity;
+}
+.rail-dark .cursor-beads i{border-color:rgba(23,17,29,.24);background:radial-gradient(circle at 34% 28%,rgba(255,255,255,.78),rgba(255,168,112,.2) 60%,transparent 74%);box-shadow:inset 0 0 8px rgba(255,255,255,.5),0 4px 12px rgba(23,17,29,.1)}
+@media (hover:hover) and (pointer:fine){.cursor-beads{display:block}}
+@media (hover:none),(pointer:coarse){.cursor-lens,.cursor-beads{display:none}}
+.click-ripple{
+  position:fixed;z-index:1070;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;
+  border:1px solid rgba(255,183,97,.75);box-shadow:0 0 0 1px rgba(255,255,255,.18) inset,0 0 18px rgba(255,183,97,.35);
+  pointer-events:none;animation:clickRipple .72s cubic-bezier(.16,1,.3,1) forwards;
+}
+@keyframes clickRipple{0%{transform:scale(.4);opacity:.85}100%{transform:scale(8.5);opacity:0}}
+
+/* hero floating glass droplets */
+.hero-bubbles{position:absolute;inset:0;z-index:6;pointer-events:none;overflow:hidden}
+.hero-bubble{
+  position:absolute;display:block;border-radius:999px;will-change:transform;
+  background:linear-gradient(135deg,rgba(255,255,255,.24),rgba(255,255,255,.03) 45%,rgba(255,255,255,.1));
+  border:1px solid rgba(255,255,255,.3);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.62),inset 0 -14px 26px rgba(255,255,255,.07),0 20px 54px rgba(10,4,25,.22);
+  backdrop-filter:blur(2px) saturate(1.4);-webkit-backdrop-filter:blur(2px) saturate(1.4);
+}
+.hero-bubble::after{content:"";position:absolute;left:18%;top:12%;width:30%;height:22%;border-radius:50%;background:rgba(255,255,255,.5);filter:blur(3px);opacity:.7}
+.hero-bubble--a{width:clamp(52px,5vw,84px);height:clamp(52px,5vw,84px);right:7%;top:19%}
+.hero-bubble--b{width:clamp(24px,2.5vw,40px);height:clamp(64px,6.4vw,100px);right:22%;top:15%}
+.hero-bubble--c{width:clamp(34px,3.6vw,58px);height:clamp(34px,3.6vw,58px);left:4%;bottom:18%}
+.hero-bubble--d{width:clamp(16px,1.8vw,28px);height:clamp(16px,1.8vw,28px);right:3%;top:70%}
+@media (max-width:900px){.hero-bubbles{display:none}}
+
+/* pointer-following ambient glow inside chapters */
+.mood-glow{position:absolute;inset:0;z-index:0;pointer-events:none;overflow:hidden;mix-blend-mode:screen;opacity:.85}
+.mood-glow::before{
+  content:"";position:absolute;inset:-12%;
+  background:radial-gradient(520px circle at var(--gx,62%) var(--gy,38%),var(--glow,rgba(255,183,97,.24)),transparent 68%);
+  filter:blur(10px);will-change:transform;
+}
+.optics-canvas-wrap > .mood-glow{z-index:2;opacity:.62;--glow:rgba(120,240,207,.2)}
+.presets > .presets-pin > .mood-glow{--glow:rgba(255,183,97,.24)}
+.pipeline > .mood-glow{--glow:rgba(99,237,195,.18)}
+.evidence > .mood-glow{mix-blend-mode:multiply;opacity:.7;--glow:rgba(255,164,108,.34)}
+.presets-pin > .mood-glow{z-index:0}
+.presets-pin > .presets-head,.presets-pin > .presets-track{position:relative;z-index:1}
+.presets-pin > .presets-head{z-index:20}
+.evidence > *:not(.mood-glow){position:relative;z-index:1}
+.pipeline > .pipe-inner{position:relative;z-index:1}
+
+/* kinetic ticker bands between chapters */
+.ticker-band{
+  position:relative;z-index:4;overflow:hidden;padding:clamp(22px,3.4vw,44px) 0;
+  background:#060510;color:var(--paper);border-top:1px solid rgba(255,255,255,.07);border-bottom:1px solid rgba(255,255,255,.07);
+}
+.ticker-band--warm{background:linear-gradient(180deg,#07060f 0%,#0b0714 55%,#06070f 100%)}
+.ticker-band--paper{background:#f2e8d7;color:#17111d;border-color:rgba(23,17,29,.1)}
+.ticker-row{display:flex;overflow:hidden;width:100%;-webkit-mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - clamp(56px,8vw,112px)),transparent 100%);mask-image:linear-gradient(90deg,#000 0,#000 calc(100% - clamp(56px,8vw,112px)),transparent 100%)}
+.ticker-row--main{font-weight:900;line-height:.95;letter-spacing:-.045em;font-size:clamp(2.8rem,7.6vw,7.6rem)}
+.ticker-row--sub{
+  margin-top:clamp(12px,1.5vw,20px);font-family:var(--grotesk);font-size:clamp(9px,.78vw,11px);
+  letter-spacing:.2em;color:rgba(255,247,234,.42);text-transform:uppercase;
+}
+.ticker-band--paper .ticker-row--sub{color:rgba(23,17,29,.44)}
+.ticker-track{display:flex;width:max-content;will-change:transform}
+.ticker-group{display:flex;align-items:center;gap:clamp(28px,4vw,72px);padding-right:clamp(28px,4vw,72px);white-space:nowrap}
+.ticker-group > span{display:inline-flex;align-items:center;white-space:nowrap}
+.ticker-row--sub .ticker-group{gap:clamp(12px,1.5vw,22px);padding-right:clamp(12px,1.5vw,22px);align-items:center}
+.ticker-band .is-serif{font-family:var(--serif);font-weight:900}
+.ticker-band .is-grotesk{font-family:var(--grotesk);font-weight:600;letter-spacing:-.03em}
+.ticker-band .is-outline{color:transparent;-webkit-text-stroke:1px rgba(255,247,234,.46)}
+.ticker-band--warm .is-outline{-webkit-text-stroke-color:rgba(255,247,234,.4)}
+.ticker-band--paper .is-outline{-webkit-text-stroke-color:rgba(23,17,29,.34)}
+.ticker-band .is-accent{color:var(--amber)}
+.ticker-band--warm .is-accent{color:#ffb761}
+.ticker-band--paper .is-accent{color:#d95f2f}
+.ticker-orb{
+  display:block;flex:0 0 auto;width:clamp(34px,4.6vw,74px);height:clamp(20px,2.5vw,38px);border-radius:999px;position:relative;overflow:hidden;
+  background:linear-gradient(135deg,rgba(255,255,255,.28),rgba(255,255,255,.05) 46%,rgba(255,255,255,.02));
+  border:1px solid rgba(255,255,255,.38);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.58),0 10px 26px rgba(0,0,0,.2);
+  backdrop-filter:blur(4px) saturate(1.4);-webkit-backdrop-filter:blur(4px) saturate(1.4);
+}
+.ticker-orb::after{
+  content:"";position:absolute;inset:0;background:linear-gradient(105deg,transparent 12%,rgba(255,255,255,.5) 42%,transparent 66%);
+  transform:translateX(-120%);animation:tickerShine 4.6s cubic-bezier(.4,0,.2,1) infinite;
+}
+@keyframes tickerShine{0%,55%{transform:translateX(-120%)}85%,100%{transform:translateX(120%)}}
+.ticker-band--paper .ticker-orb{
+  background:linear-gradient(135deg,rgba(255,255,255,.55),rgba(255,255,255,.14) 46%,rgba(255,255,255,.28));
+  border-color:rgba(23,17,29,.16);box-shadow:inset 0 1px 0 rgba(255,255,255,.85),0 10px 24px rgba(80,42,18,.12);
+}
+@media (max-width:900px){
+  .ticker-row--main{font-size:clamp(2.4rem,11.5vw,4rem)}
+  .ticker-row--sub{letter-spacing:.14em}
+  .ticker-row{-webkit-mask-image:none;mask-image:none}
+}
+
+/* chapter rail: progress filament + per-chapter accent */
+.chapter-rail{padding:16px 0;--rail-progress:0}
+.chapter-rail::before{content:"";position:absolute;right:1px;top:16px;bottom:16px;width:1px;background:rgba(255,247,234,.14);pointer-events:none}
+.chapter-rail::after{content:"";position:absolute;right:1px;top:16px;width:1px;height:calc((100% - 32px) * var(--rail-progress,0));background:var(--amber);pointer-events:none}
+.chapter-rail button.is-active .cr-dot{transform:scale(1.6)}
+.chapter-rail button[data-target="optics"].is-active .cr-dot{background:#78f0cf;box-shadow:0 0 12px rgba(120,240,207,.8)}
+.chapter-rail button[data-target="invert"].is-active .cr-dot{background:#ffb761;box-shadow:0 0 12px rgba(255,183,97,.75)}
+.chapter-rail button[data-target="presets"].is-active .cr-dot{background:#ffb761;box-shadow:0 0 12px rgba(255,183,97,.75)}
+.chapter-rail button[data-target="evidence"].is-active .cr-dot{background:#e57a3d;box-shadow:0 0 12px rgba(229,122,61,.55)}
+.chapter-rail button[data-target="pipeline"].is-active .cr-dot{background:#77e6ff;box-shadow:0 0 12px rgba(119,230,255,.75)}
+.chapter-rail button[data-target="install"].is-active .cr-dot{background:#63edc3;box-shadow:0 0 12px rgba(99,237,195,.75)}
+.rail-dark .chapter-rail::before{background:rgba(23,17,29,.14)}
+.rail-dark .chapter-rail::after{background:#e57a3d}
+.rail-dark .chapter-rail button.is-active .cr-dot{background:#17111d;box-shadow:0 0 10px rgba(23,17,29,.35)}
+.rail-dark .chapter-rail button[data-target="evidence"].is-active .cr-dot{background:#e57a3d;box-shadow:0 0 12px rgba(229,122,61,.6)}
+
+/* presets: giant ghost material name that drifts with slide progress */
+.preset-slide::before{
+  content:attr(data-name);position:absolute;right:3.5%;top:20%;z-index:-2;pointer-events:none;user-select:none;white-space:nowrap;
+  font-family:var(--grotesk);font-weight:700;font-size:clamp(4.2rem,10vw,9.6rem);line-height:.82;letter-spacing:-.065em;text-transform:uppercase;
+  color:transparent;-webkit-text-stroke:1px rgba(255,247,234,.12);
+  transform:translate3d(calc(var(--sx,0) * 1px),calc(var(--sx,0) * .12px),0);will-change:transform;
+}
+
+/* specimens: playable glass */
+.specimen--clickable{cursor:pointer}
+.specimen--clickable .specimen-glass{transition:filter .35s ease}
+.specimen--clickable:hover .specimen-glass{filter:brightness(1.04) contrast(1.02)}
+.specimen--spring .specimen-glass{cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.specimen--spring .specimen-glass.is-dragging{cursor:grabbing}
+.specimen--spring .specimen-glass.is-dragging canvas{filter:brightness(1.03)}
+
+@media (prefers-reduced-motion:reduce){
+  .ticker-orb::after,.click-ripple{animation:none}
+  .hero-bubble{display:none}
+  .cursor-beads{display:none}
+}
 </style>
 </head>
 <body>
@@ -1255,6 +1405,7 @@ button{font:inherit;color:inherit}
 
 <div class="scroll-progress" id="scrollProgress" aria-hidden="true"></div>
 <div class="cursor-lens" id="cursorLens" aria-hidden="true"><span>REFRACT</span></div>
+<div class="cursor-beads" id="cursorBeads" aria-hidden="true"></div>
 
 <!-- ============================================================
      NAV
@@ -1304,6 +1455,12 @@ button{font:inherit;color:inherit}
     <div class="hero-vignette"></div>
     <div class="hero-sun-flare"></div>
     <div class="hero-ghost" aria-hidden="true"><span>LIQUID</span><span>GLASS</span></div>
+    <div class="hero-bubbles" aria-hidden="true">
+      <span class="hero-bubble hero-bubble--a"></span>
+      <span class="hero-bubble hero-bubble--b"></span>
+      <span class="hero-bubble hero-bubble--c"></span>
+      <span class="hero-bubble hero-bubble--d"></span>
+    </div>
 
     <div class="hero-copy">
       <p class="hero-tag"><span class="tag-dot"></span>ClassIsland 液态玻璃插件<span class="version-chip">v2.1.70.0</span></p>
@@ -1377,6 +1534,7 @@ button{font:inherit;color:inherit}
       <div class="optics-canvas-wrap">
         <canvas id="opticsBgCanvas" aria-hidden="true"></canvas>
         <canvas id="glassCanvas" aria-label="与插件相同着色公式的实时液态玻璃合成"></canvas>
+        <div class="mood-glow optics-glow" aria-hidden="true"></div>
         <div class="lab-fallback" id="labFallback" hidden>
           <div class="lab-fallback-glass"></div>
         </div>
@@ -1471,10 +1629,36 @@ button{font:inherit;color:inherit}
 </section>
 
 <!-- ============================================================
+     KINETIC TICKER — dark interlude
+     ============================================================ -->
+<div class="ticker-band ticker-band--warm" aria-hidden="true">
+  <div class="ticker-row ticker-row--main">
+    <div class="ticker-track" data-ticker-dir="1" data-ticker-speed="1">
+      <div class="ticker-group">
+        <span class="is-grotesk">REFRACTION</span><i class="ticker-orb"></i>
+        <span class="is-outline is-grotesk">DISPERSION ×7</span><i class="ticker-orb"></i>
+        <span class="is-serif">弹簧 2.5 HZ</span><i class="ticker-orb"></i>
+        <span class="is-outline">让光拐弯</span><i class="ticker-orb"></i>
+        <span class="is-grotesk is-accent">CPU / GPU</span><i class="ticker-orb"></i>
+        <span class="is-outline is-grotesk">SURFACE 30%</span><i class="ticker-orb"></i>
+      </div>
+    </div>
+  </div>
+  <div class="ticker-row ticker-row--sub">
+    <div class="ticker-track" data-ticker-dir="-1" data-ticker-speed="0.55">
+      <div class="ticker-group">
+        <span>12 DP LENS</span><span>·</span><span>24 DP BEND</span><span>·</span><span>7-TAP CHROMA</span><span>·</span><span>PSCOMPOSITE</span><span>·</span><span>WINDOWS 10+</span><span>·</span><span>DIRECTCOMPOSITION</span><span>·</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================
      04 PRESETS
      ============================================================ -->
 <section class="presets" id="presets">
   <div class="presets-pin">
+    <div class="mood-glow" aria-hidden="true"></div>
     <div class="presets-head">
       <div>
         <span class="sec-mark">03 / 预设</span>
@@ -1635,6 +1819,7 @@ button{font:inherit;color:inherit}
      04 SPECIMENS — pure glass, no text inside
      ============================================================ -->
 <section class="evidence" id="evidence">
+  <div class="mood-glow" aria-hidden="true"></div>
   <div class="evidence-head">
     <div>
       <span class="sec-mark is-dark">04 / 玻璃</span>
@@ -1649,7 +1834,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
       </div>
-      <figcaption class="fig-cap"><b>Transparent</b><span>透明 · 无文字</span></figcaption>
+      <figcaption class="fig-cap"><b>Transparent</b><span>透明 · 点击换景</span></figcaption>
     </figure>
 
     <figure class="specimen-card" data-ev>
@@ -1657,7 +1842,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
       </div>
-      <figcaption class="fig-cap"><b>Surface</b><span>磨砂 2dp · 饱和度 1.5</span></figcaption>
+      <figcaption class="fig-cap"><b>Surface</b><span>Blur 2dp · 点击换景</span></figcaption>
     </figure>
 
     <figure class="specimen-card" data-ev>
@@ -1665,7 +1850,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
       </div>
-      <figcaption class="fig-cap"><b>Adaptive Full</b><span>材质随亮度自适应</span></figcaption>
+      <figcaption class="fig-cap"><b>Adaptive Full</b><span>材质自适应 · 点击换景</span></figcaption>
     </figure>
 
     <figure class="specimen-card specimen-card--spring" data-ev>
@@ -1673,7 +1858,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass" id="specimenSpringGlass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
       </div>
-      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>2.5Hz · 阻尼 0.6 · 强度 1.0</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
+      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>2.5Hz · 阻尼 0.6 · 可横向拖动</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
     </figure>
   </div>
 
@@ -1681,9 +1866,34 @@ button{font:inherit;color:inherit}
 </section>
 
 <!-- ============================================================
+     KINETIC TICKER — paper interlude
+     ============================================================ -->
+<div class="ticker-band ticker-band--paper" aria-hidden="true">
+  <div class="ticker-row ticker-row--main">
+    <div class="ticker-track" data-ticker-dir="1" data-ticker-speed="0.95">
+      <div class="ticker-group">
+        <span class="is-serif">不是滤镜</span><i class="ticker-orb"></i>
+        <span class="is-outline is-grotesk">LIGHT BENDS</span><i class="ticker-orb"></i>
+        <span class="is-grotesk is-accent">PIXEL HONEST</span><i class="ticker-orb"></i>
+        <span class="is-outline">只折射，不模糊</span><i class="ticker-orb"></i>
+        <span class="is-grotesk">SAME SHADER</span><i class="ticker-orb"></i>
+      </div>
+    </div>
+  </div>
+  <div class="ticker-row ticker-row--sub">
+    <div class="ticker-track" data-ticker-dir="-1" data-ticker-speed="0.5">
+      <div class="ticker-group">
+        <span>TRANSPARENT</span><span>·</span><span>SURFACE</span><span>·</span><span>ADAPTIVE</span><span>·</span><span>ADAPTIVE FULL</span><span>·</span><span>CUSTOM</span><span>·</span><span>APACHE-2.0</span><span>·</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============================================================
      06 PIPELINE
      ============================================================ -->
 <section class="pipeline" id="pipeline">
+  <div class="mood-glow" aria-hidden="true"></div>
   <div class="pipe-inner">
     <div class="pipe-head">
       <div>
@@ -3164,130 +3374,167 @@ if (window.gsap && !window.ScrollTrigger) {
     var tex = document.createElement('canvas');
     var renderer = canvas ? createRenderer(canvas) : null;
     if (!renderer) box.classList.add('is-fallback');
-    return { box: box, glass: glass, canvas: canvas, bg: bg, renderer: renderer, tex: tex, texCtx: tex.getContext('2d'), version: 0, w: 0, h: 0 };
+    return { box: box, glass: glass, canvas: canvas, bg: bg, renderer: renderer, tex: tex, texCtx: tex.getContext('2d'), version: 0, w: 0, h: 0, variant: 0, px: 0, py: 0, pending: false };
   });
 
-  function paintSpecimenScene(ctx, index, w, h) {
+  function paintSpecimenScene(ctx, index, w, h, rig) {
+    var px = rig ? rig.px : 0, py = rig ? rig.py : 0;
+    var vr = rig ? (rig.variant || 0) : 0;
     var g, i;
     if (index === 0) {
-      /* dusk coast — transparent specimen */
+      /* dusk coast — transparent specimen, 3 palettes */
+      var pal = [
+        { bg: ['#170f2f', '#4d1e4b', '#b64a52', '#e58a5b', '#2a183f'], sun: ['rgba(255,244,214,.96)', 'rgba(255,208,144,.82)', 'rgba(240,120,98,.34)', 'rgba(240,120,98,0)'], ridgeA: 'rgba(24,20,54,.58)', ridgeB: 'rgba(12,40,50,.8)', line: 'rgba(255,214,160,.34)', arcA: 'rgba(255,226,186,.42)', arcB: 'rgba(255,176,130,.3)', glowA: 'rgba(86,230,200,.22)', glowB: 'rgba(255,118,108,.24)', sparkA: 'rgba(255,230,196,.85)', sparkB: 'rgba(255,190,120,.7)', shimmer: '255,224,180' },
+        { bg: ['#061325', '#123e58', '#5b8ea3', '#f1c08e', '#171d3a'], sun: ['rgba(255,250,235,.95)', 'rgba(255,226,176,.78)', 'rgba(116,190,214,.32)', 'rgba(116,190,214,0)'], ridgeA: 'rgba(8,24,44,.66)', ridgeB: 'rgba(6,19,31,.86)', line: 'rgba(206,242,255,.42)', arcA: 'rgba(214,244,255,.45)', arcB: 'rgba(140,210,235,.32)', glowA: 'rgba(92,230,255,.22)', glowB: 'rgba(255,170,120,.22)', sparkA: 'rgba(225,248,255,.88)', sparkB: 'rgba(255,214,160,.75)', shimmer: '214,242,255' },
+        { bg: ['#190b16', '#5d201e', '#c44d2e', '#ffb45a', '#240f20'], sun: ['rgba(255,242,205,.96)', 'rgba(255,194,108,.85)', 'rgba(255,110,74,.36)', 'rgba(255,110,74,0)'], ridgeA: 'rgba(30,11,24,.62)', ridgeB: 'rgba(18,10,16,.86)', line: 'rgba(255,190,122,.38)', arcA: 'rgba(255,224,182,.44)', arcB: 'rgba(255,150,104,.32)', glowA: 'rgba(255,90,80,.2)', glowB: 'rgba(255,195,90,.24)', sparkA: 'rgba(255,228,186,.9)', sparkB: 'rgba(255,168,112,.76)', shimmer: '255,212,162' }
+      ][vr % 3];
       g = ctx.createLinearGradient(0, 0, w, h);
-      g.addColorStop(0, '#170f2f');
-      g.addColorStop(.34, '#4d1e4b');
-      g.addColorStop(.64, '#b64a52');
-      g.addColorStop(.84, '#e58a5b');
-      g.addColorStop(1, '#2a183f');
+      g.addColorStop(0, pal.bg[0]); g.addColorStop(.34, pal.bg[1]); g.addColorStop(.64, pal.bg[2]); g.addColorStop(.84, pal.bg[3]); g.addColorStop(1, pal.bg[4]);
       ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
-      var sx = w * .68, sy = h * .46, sr = Math.max(w, h) * .38;
+      var sx = w * (.68 + px * .12), sy = h * (.46 + py * .10), sr = Math.max(w, h) * .38;
       var sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
-      sg.addColorStop(0, 'rgba(255,244,214,.96)');
-      sg.addColorStop(.12, 'rgba(255,208,144,.82)');
-      sg.addColorStop(.38, 'rgba(240,120,98,.34)');
-      sg.addColorStop(1, 'rgba(240,120,98,0)');
+      sg.addColorStop(0, pal.sun[0]); sg.addColorStop(.12, pal.sun[1]); sg.addColorStop(.38, pal.sun[2]); sg.addColorStop(1, pal.sun[3]);
       ctx.fillStyle = sg; ctx.fillRect(0, 0, w, h);
       ctx.save();
       for (i = 0; i < 5; i++) {
         ctx.beginPath();
         ctx.arc(sx, sy, sr * (.18 + i * .11), 0, Math.PI * 2);
-        ctx.strokeStyle = i % 2 ? 'rgba(255,226,186,.42)' : 'rgba(255,176,130,.3)';
+        ctx.strokeStyle = i % 2 ? pal.arcA : pal.arcB;
         ctx.lineWidth = i === 1 ? 2 : 1.2;
         ctx.stroke();
       }
       ctx.restore();
       var sparks = [
-        [.24, .38, 4, 'rgba(255,230,196,.85)'], [.31, .55, 6, 'rgba(255,190,120,.7)'],
-        [.43, .42, 3, 'rgba(255,255,255,.7)'], [.49, .58, 8, 'rgba(255,214,150,.55)'],
-        [.56, .35, 4, 'rgba(255,255,255,.6)'], [.74, .56, 5, 'rgba(255,240,214,.8)'],
-        [.8, .42, 3, 'rgba(255,255,255,.7)'], [.38, .63, 3, 'rgba(160,235,220,.7)'],
-        [.59, .62, 4, 'rgba(255,204,156,.65)'], [.47, .48, 2, 'rgba(255,255,255,.8)']
+        [.24, .38, 4], [.31, .55, 6], [.43, .42, 3], [.49, .58, 8], [.56, .35, 4],
+        [.74, .56, 5], [.8, .42, 3], [.38, .63, 3], [.59, .62, 4], [.47, .48, 2]
       ];
       for (i = 0; i < sparks.length; i++) {
         var sp = sparks[i];
-        ctx.beginPath(); ctx.arc(sp[0] * w, sp[1] * h, sp[2], 0, Math.PI * 2);
-        ctx.fillStyle = sp[3]; ctx.fill();
+        ctx.beginPath();
+        ctx.arc(sp[0] * w + px * 12, sp[1] * h + py * 8, sp[2], 0, Math.PI * 2);
+        ctx.fillStyle = i % 2 ? pal.sparkB : pal.sparkA; ctx.fill();
       }
       for (i = 0; i < 7; i++) {
         var ry = h * (.57 + i * .018);
         var rw = w * (.085 - i * .008);
-        ctx.fillStyle = 'rgba(255,224,180,' + (.36 - i * .04).toFixed(2) + ')';
+        ctx.fillStyle = 'rgba(' + pal.shimmer + ',' + (.36 - i * .04).toFixed(2) + ')';
         ctx.fillRect(sx - rw * .5 + Math.sin(i * 1.7) * 18, ry, rw, 2);
       }
-      ctx.fillStyle = 'rgba(24,20,54,.58)';
+      ctx.save();
+      ctx.translate(px * 16, py * 6);
+      ctx.fillStyle = pal.ridgeA;
       ctx.beginPath();
       ctx.moveTo(0, h * .70);
       ctx.bezierCurveTo(w * .2, h * .62, w * .38, h * .78, w * .58, h * .72);
       ctx.bezierCurveTo(w * .78, h * .66, w * .9, h * .78, w, h * .73);
       ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
-      ctx.fillStyle = 'rgba(12,40,50,.8)';
+      ctx.fillStyle = pal.ridgeB;
       ctx.beginPath();
       ctx.moveTo(0, h * .83);
       ctx.bezierCurveTo(w * .22, h * .74, w * .44, h * .92, w * .65, h * .84);
       ctx.bezierCurveTo(w * .82, h * .78, w * .94, h * .86, w, h * .82);
       ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
-      ctx.strokeStyle = 'rgba(255,214,160,.34)';
+      ctx.strokeStyle = pal.line;
       ctx.lineWidth = Math.max(1, h * .006);
       ctx.beginPath();
       ctx.moveTo(0, h * .83);
       ctx.bezierCurveTo(w * .22, h * .74, w * .44, h * .92, w * .65, h * .84);
       ctx.bezierCurveTo(w * .82, h * .78, w * .94, h * .86, w, h * .82);
       ctx.stroke();
-      cssGlow(ctx, w, h, .06, .92, 44, 'rgba(86,230,200,.22)');
-      cssGlow(ctx, w, h, .92, .1, 34, 'rgba(255,118,108,.24)');
+      ctx.restore();
+      cssGlow(ctx, w, h, .06 + px * .03, .92 + py * .02, 44, pal.glowA);
+      cssGlow(ctx, w, h, .92 + px * .02, .1 + py * .02, 34, pal.glowB);
     } else if (index === 1) {
-      /* candy reef — surface specimen */
-      ctx.fillStyle = '#061722'; ctx.fillRect(0, 0, w, h);
-      var blobs = [
-        [.17, .24, .30, 'rgba(255,116,152,.92)'],
-        [.82, .20, .26, 'rgba(255,205,104,.94)'],
-        [.67, .80, .32, 'rgba(44,214,184,.86)'],
-        [.13, .84, .30, 'rgba(128,112,255,.82)'],
-        [.48, .54, .20, 'rgba(255,255,255,.14)']
-      ];
-      for (i = 0; i < blobs.length; i++) {
-        var b = blobs[i];
-        var cx = b[0] * w, cy = b[1] * h, r = Math.min(w, h) * b[2];
+      /* candy reef — surface specimen, 3 palettes + layouts */
+      var fills = ['#061722', '#071922', '#08131a'][vr % 3];
+      ctx.fillStyle = fills; ctx.fillRect(0, 0, w, h);
+      var layouts = [
+        [[.17, .24, .30], [.82, .20, .26], [.67, .80, .32], [.13, .84, .30], [.48, .54, .20]],
+        [[.26, .28, .32], [.78, .25, .24], [.60, .79, .30], [.15, .79, .27], [.46, .54, .19]],
+        [[.20, .21, .27], [.82, .34, .30], [.72, .80, .27], [.14, .74, .31], [.50, .53, .21]]
+      ][vr % 3];
+      var cols = [
+        ['rgba(255,116,152,.92)', 'rgba(255,205,104,.94)', 'rgba(44,214,184,.86)', 'rgba(128,112,255,.82)', 'rgba(255,255,255,.14)'],
+        ['rgba(255,150,96,.94)', 'rgba(255,228,130,.92)', 'rgba(92,236,208,.88)', 'rgba(86,154,255,.84)', 'rgba(255,255,255,.14)'],
+        ['rgba(255,206,112,.94)', 'rgba(255,120,94,.92)', 'rgba(118,255,180,.82)', 'rgba(206,130,255,.86)', 'rgba(255,255,255,.14)']
+      ][vr % 3];
+      for (i = 0; i < layouts.length; i++) {
+        var b = layouts[i];
+        var depth = i % 2 ? 1 : -1;
+        var cx = (b[0] + px * .045 * depth) * w, cy = (b[1] + py * .045) * h, r = Math.min(w, h) * b[2];
         ctx.save();
         ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
         var bg = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
         bg.addColorStop(0, 'rgba(255,255,255,.4)');
-        bg.addColorStop(.35, b[3]);
+        bg.addColorStop(.35, cols[i]);
         bg.addColorStop(1, 'rgba(4,11,22,.18)');
         ctx.fillStyle = bg; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
         ctx.restore();
         ctx.beginPath(); ctx.arc(cx, cy, r - .5, 0, Math.PI * 2);
         ctx.strokeStyle = 'rgba(255,255,255,.16)'; ctx.lineWidth = 1; ctx.stroke();
       }
-      stripeLines(ctx, 0, 0, w, h, 118, Math.max(16, w * .028), Math.max(1, w * .0024), 'rgba(255,255,255,.08)');
-      cssGlow(ctx, w, h, .5, .5, 60, 'rgba(255,255,255,.06)');
+      ctx.save();
+      ctx.translate(px * -10, py * -6);
+      stripeLines(ctx, -20, -20, w + 40, h + 40, 118, Math.max(16, w * .028), Math.max(1, w * .0024), 'rgba(255,255,255,.08)');
+      ctx.restore();
+      cssGlow(ctx, w, h, .5 + px * .05, .5 + py * .05, 60, 'rgba(255,255,255,.06)');
     } else if (index === 2) {
-      /* meadow split — adaptive full specimen */
-      g = ctx.createLinearGradient(0, 0, w, 0);
-      g.addColorStop(0, '#102018');
-      g.addColorStop(.48, '#1b382a');
-      g.addColorStop(.52, '#f3e4c7');
-      g.addColorStop(1, '#f0c9a0');
-      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
-      cssGlow(ctx, w, h, .14, .32, 42, 'rgba(86,212,172,.25)');
-      cssGlow(ctx, w, h, .34, .76, 36, 'rgba(240,178,92,.2)');
-      var ox = w * .74, oy = h * .42, or = Math.min(w, h) * .34;
-      var og = ctx.createRadialGradient(ox - or * .15, oy - or * .15, 0, ox, oy, or);
-      og.addColorStop(0, 'rgba(255,247,220,.98)');
-      og.addColorStop(.48, 'rgba(255,176,102,.9)');
-      og.addColorStop(1, 'rgba(255,150,90,0)');
-      ctx.fillStyle = og; ctx.fillRect(0, 0, w, h);
-      ctx.fillStyle = 'rgba(192,88,82,.3)';
-      ctx.beginPath(); ctx.ellipse(w * .84, h * .8, or * 1.2, or * .36, -.35, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = 'rgba(255,255,255,.28)';
-      ctx.beginPath(); ctx.ellipse(w * .62, h * .22, or * .8, or * .22, .28, 0, Math.PI * 2); ctx.fill();
-      stripeLines(ctx, 0, 0, w * .5, h, 40, Math.max(22, w * .03), 1, 'rgba(170,255,225,.09)');
-      cssGlow(ctx, w, h, .5, .5, 24, 'rgba(8,14,12,.24)');
+      /* meadow split — adaptive full specimen, 3 split directions */
+      var lx = px * .06, ly = py * .08;
+      var ox, oy, or, og;
+      if (vr % 3 === 0) {
+        g = ctx.createLinearGradient(0, 0, w, 0);
+        g.addColorStop(0, '#102018'); g.addColorStop(.48, '#1b382a'); g.addColorStop(.52, '#f3e4c7'); g.addColorStop(1, '#f0c9a0');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        cssGlow(ctx, w, h, .14 + lx, .32 + ly, 42, 'rgba(86,212,172,.25)');
+        cssGlow(ctx, w, h, .34 + lx, .76 + ly, 36, 'rgba(240,178,92,.2)');
+        ox = w * (.74 + lx); oy = h * (.42 + ly); or = Math.min(w, h) * .34;
+        og = ctx.createRadialGradient(ox - or * .15, oy - or * .15, 0, ox, oy, or);
+        og.addColorStop(0, 'rgba(255,247,220,.98)'); og.addColorStop(.48, 'rgba(255,176,102,.9)'); og.addColorStop(1, 'rgba(255,150,90,0)');
+        ctx.fillStyle = og; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(192,88,82,.3)';
+        ctx.beginPath(); ctx.ellipse(w * (.84 + lx * .6), h * (.8 + ly * .5), or * 1.2, or * .36, -.35, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.28)';
+        ctx.beginPath(); ctx.ellipse(w * (.62 + lx * .5), h * (.22 + ly * .5), or * .8, or * .22, .28, 0, Math.PI * 2); ctx.fill();
+        stripeLines(ctx, 0, 0, w * .5, h, 40, Math.max(22, w * .03), 1, 'rgba(170,255,225,.09)');
+        cssGlow(ctx, w, h, .5, .5, 24, 'rgba(8,14,12,.24)');
+      } else if (vr % 3 === 1) {
+        g = ctx.createLinearGradient(0, 0, 0, h);
+        g.addColorStop(0, '#102018'); g.addColorStop(.46, '#1b382a'); g.addColorStop(.54, '#f3e4c7'); g.addColorStop(1, '#f0c9a0');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        cssGlow(ctx, w, h, .22 + lx, .16 + ly, 40, 'rgba(86,212,172,.25)');
+        cssGlow(ctx, w, h, .78 + lx, .84 + ly, 38, 'rgba(240,178,92,.22)');
+        ox = w * (.72 + lx); oy = h * (.79 + ly * .5); or = Math.min(w, h) * .3;
+        og = ctx.createRadialGradient(ox - or * .15, oy - or * .15, 0, ox, oy, or);
+        og.addColorStop(0, 'rgba(255,247,220,.98)'); og.addColorStop(.48, 'rgba(255,176,102,.9)'); og.addColorStop(1, 'rgba(255,150,90,0)');
+        ctx.fillStyle = og; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(255,255,255,.3)';
+        ctx.beginPath(); ctx.ellipse(w * (.72 + lx * .6), h * .19, or * 1.05, or * .22, .22, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(192,88,82,.32)';
+        ctx.beginPath(); ctx.ellipse(w * .2, h * .84, or * 1.0, or * .28, -.28, 0, Math.PI * 2); ctx.fill();
+        stripeLines(ctx, 0, 0, w, h * .5, 42, Math.max(22, w * .03), 1, 'rgba(170,255,225,.09)');
+        cssGlow(ctx, w, h, .5, .5, 24, 'rgba(8,14,12,.24)');
+      } else {
+        g = ctx.createLinearGradient(0, 0, w, 0);
+        g.addColorStop(0, '#f3e4c7'); g.addColorStop(.48, '#f0c9a0'); g.addColorStop(.52, '#1b382a'); g.addColorStop(1, '#102018');
+        ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+        cssGlow(ctx, w, h, .86 + lx, .32 + ly, 42, 'rgba(86,212,172,.25)');
+        cssGlow(ctx, w, h, .62 + lx, .78 + ly, 36, 'rgba(240,178,92,.2)');
+        ox = w * (.26 + lx); oy = h * (.42 + ly); or = Math.min(w, h) * .34;
+        og = ctx.createRadialGradient(ox - or * .15, oy - or * .15, 0, ox, oy, or);
+        og.addColorStop(0, 'rgba(255,247,220,.98)'); og.addColorStop(.48, 'rgba(255,176,102,.9)'); og.addColorStop(1, 'rgba(255,150,90,0)');
+        ctx.fillStyle = og; ctx.fillRect(0, 0, w, h);
+        ctx.fillStyle = 'rgba(192,88,82,.3)';
+        ctx.beginPath(); ctx.ellipse(w * (.16 + lx * .6), h * (.8 + ly * .5), or * 1.2, or * .36, .35, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = 'rgba(255,255,255,.3)';
+        ctx.beginPath(); ctx.ellipse(w * (.4 + lx * .5), h * (.22 + ly * .5), or * .8, or * .22, -.28, 0, Math.PI * 2); ctx.fill();
+        stripeLines(ctx, w * .5, 0, w * .5, h, 40, Math.max(22, w * .03), 1, 'rgba(170,255,225,.09)');
+        cssGlow(ctx, w, h, .5, .5, 24, 'rgba(8,14,12,.24)');
+      }
     } else {
       /* violet bloom — spring specimen */
       g = ctx.createLinearGradient(0, 0, w, h);
-      g.addColorStop(0, '#100a26');
-      g.addColorStop(.4, '#361451');
-      g.addColorStop(.75, '#8f2e63');
-      g.addColorStop(1, '#2a1140');
+      g.addColorStop(0, '#100a26'); g.addColorStop(.4, '#361451'); g.addColorStop(.75, '#8f2e63'); g.addColorStop(1, '#2a1140');
       ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
       function ribbon(color, dy, lift) {
         ctx.beginPath();
@@ -3303,8 +3550,10 @@ if (window.gsap && !window.ScrollTrigger) {
       ribbon('rgba(112,238,220,.26)', .06, .08);
       ribbon('rgba(255,184,112,.28)', -.06, .05);
       ribbon('rgba(150,130,255,.3)', .15, .06);
-      cssGlow(ctx, w, h, .78, .24, 38, 'rgba(255,170,204,.34)');
-      cssGlow(ctx, w, h, .12, .72, 42, 'rgba(92,226,206,.22)');
+      cssGlow(ctx, w, h, .78 + px * .07, .24 + py * .06, 38, 'rgba(255,170,204,.34)');
+      cssGlow(ctx, w, h, .12 + px * .05, .72 + py * .06, 42, 'rgba(92,226,206,.22)');
+      ctx.save();
+      ctx.translate(px * 9, py * 6);
       function filament(yMid, amp, color, lw) {
         ctx.beginPath();
         ctx.moveTo(0, h * yMid);
@@ -3327,6 +3576,7 @@ if (window.gsap && !window.ScrollTrigger) {
         ctx.beginPath(); ctx.arc(sb[i][0] * w, sb[i][1] * h, sb[i][2], 0, Math.PI * 2);
         ctx.fillStyle = sb[i][3]; ctx.fill();
       }
+      ctx.restore();
     }
   }
 
@@ -3343,7 +3593,7 @@ if (window.gsap && !window.ScrollTrigger) {
     var ctx = rig.bg.getContext('2d');
     ctx.setTransform(d, 0, 0, d, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    paintSpecimenScene(ctx, i, w, h);
+    paintSpecimenScene(ctx, i, w, h, rig);
     rig.w = w; rig.h = h;
   }
 
@@ -3396,6 +3646,28 @@ if (window.gsap && !window.ScrollTrigger) {
       paintSpecimenBg(si);
       renderSpecimen(si);
     }
+  }
+
+  function setSpecimenPointer(i, px, py) {
+    var rig = specimenRigs[i];
+    if (!rig) return;
+    if (Math.abs(rig.px - px) < .004 && Math.abs(rig.py - py) < .004) return;
+    rig.px = px; rig.py = py;
+    if (rig.pending) return;
+    rig.pending = true;
+    requestAnimationFrame(function () {
+      rig.pending = false;
+      paintSpecimenBg(i);
+      renderSpecimen(i);
+    });
+  }
+
+  function cycleSpecimen(i) {
+    var rig = specimenRigs[i];
+    if (!rig || i > 2) return;
+    rig.variant = ((rig.variant || 0) + 1) % 3;
+    paintSpecimenBg(i);
+    renderSpecimen(i);
   }
 
   /* ---------- boot ---------- */
@@ -3477,6 +3749,8 @@ if (window.gsap && !window.ScrollTrigger) {
     refreshPreset: refreshPreset,
     refreshSpecimen: renderSpecimen,
     refreshSpecimens: refreshAllSpecimens,
+    specimenPointer: setSpecimenPointer,
+    specimenCycle: cycleSpecimen,
     boot: boot
   };
   window.__glassLab = {
@@ -3662,6 +3936,183 @@ if (window.gsap && !window.ScrollTrigger) {
   window.addEventListener('resize', updateFlowDistance);
 
   /* ============================================================
+     ENGAGEMENT LAYER — tickers, liquid light, cursor beads, hero drift, click ripples
+     ============================================================ */
+  (function initTickers() {
+    var tracks = $$('.ticker-track');
+    if (!tracks.length) return;
+    tracks.forEach(function (track) {
+      var group = track.querySelector('.ticker-group');
+      if (!group) return;
+      var clone = group.cloneNode(true);
+      clone.setAttribute('aria-hidden', 'true');
+      track.appendChild(clone);
+    });
+    if (reduceMotion) return;
+    var items = tracks.map(function (track) {
+      var group = track.querySelector('.ticker-group');
+      return {
+        track: track, group: group, gw: 1, pos: 0,
+        dir: parseFloat(track.dataset.tickerDir || '1'),
+        speed: parseFloat(track.dataset.tickerSpeed || '1'),
+        last: performance.now()
+      };
+    });
+    function measure() {
+      items.forEach(function (it) {
+        it.gw = Math.max(1, it.group.getBoundingClientRect().width || it.group.scrollWidth || 1);
+        if (!it.pos) it.pos = -it.gw * .37;
+      });
+    }
+    function wrap(it) {
+      var m = ((-it.pos) % it.gw + it.gw) % it.gw;
+      it.pos = -m;
+    }
+    measure();
+    window.addEventListener('resize', measure);
+    window.addEventListener('load', measure);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure).catch(function () {});
+    var lastY = window.scrollY || 0;
+    function frame(now) {
+      var y = window.scrollY || 0;
+      var vel = Math.max(-90, Math.min(90, y - lastY));
+      lastY = y;
+      items.forEach(function (it) {
+        var dt = Math.min(.05, Math.max(.001, (now - it.last) / 1000));
+        it.last = now;
+        var idle = 24 * it.speed * dt;
+        it.pos += (it.dir >= 0 ? -idle : idle) - vel * .58 * it.speed;
+        wrap(it);
+        it.track.style.transform = 'translate3d(' + it.pos.toFixed(2) + 'px,0,0)';
+      });
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  (function initCursorBeads() {
+    var wrap = $('#cursorBeads');
+    if (!wrap || reduceMotion) return;
+    if (!window.matchMedia || !window.matchMedia('(hover:hover) and (pointer:fine)').matches) return;
+    var N = 7, beads = [], xs = [], ys = [];
+    for (var i = 0; i < N; i++) {
+      var b = document.createElement('i');
+      var s = Math.round(24 - i * 2.4);
+      b.style.width = s + 'px'; b.style.height = s + 'px';
+      wrap.appendChild(b);
+      beads.push(b); xs.push(-200); ys.push(-200);
+    }
+    var tx = -200, ty = -200, shown = false;
+    window.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') return;
+      tx = e.clientX; ty = e.clientY;
+      if (!shown) {
+        shown = true;
+        for (var j = 0; j < N; j++) { xs[j] = tx; ys[j] = ty; }
+      }
+    }, { passive: true });
+    document.addEventListener('mouseleave', function () { shown = false; });
+    function frame() {
+      var px = tx, py = ty;
+      for (var i = 0; i < N; i++) {
+        var ease = .42 - i * .032;
+        xs[i] += (px - xs[i]) * ease;
+        ys[i] += (py - ys[i]) * ease;
+        px = xs[i]; py = ys[i];
+        var size = parseFloat(beads[i].style.width) || 20;
+        beads[i].style.transform = 'translate3d(' + (xs[i] - size / 2).toFixed(1) + 'px,' + (ys[i] - size / 2).toFixed(1) + 'px,0)';
+        beads[i].style.opacity = shown ? (.52 * (1 - i / N)).toFixed(2) : '0';
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  $$('.mood-glow').forEach(function (g) {
+    var host = g.closest('section') || g.parentElement;
+    if (!host) return;
+    var raf = 0, nx = 60, ny = 40;
+    function apply() {
+      raf = 0;
+      g.style.setProperty('--gx', nx.toFixed(1) + '%');
+      g.style.setProperty('--gy', ny.toFixed(1) + '%');
+    }
+    host.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') return;
+      var r = host.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) return;
+      nx = Math.max(0, Math.min(100, (e.clientX - r.left) / r.width * 100));
+      ny = Math.max(0, Math.min(100, (e.clientY - r.top) / r.height * 100));
+      if (!raf) raf = requestAnimationFrame(apply);
+    }, { passive: true });
+  });
+
+  (function initHeroBubbles() {
+    var bubbles = $$('.hero-bubble');
+    if (!bubbles.length || reduceMotion) return;
+    var px = 0, py = 0, mx = 0, my = 0, start = performance.now();
+    window.addEventListener('pointermove', function (e) {
+      if (e.pointerType === 'touch') return;
+      px = (e.clientX / Math.max(1, window.innerWidth) - .5) * 2;
+      py = (e.clientY / Math.max(1, window.innerHeight) - .5) * 2;
+    }, { passive: true });
+    function frame(now) {
+      var t = (now - start) / 1000;
+      mx += (px - mx) * .045; my += (py - my) * .045;
+      if (window.scrollY < window.innerHeight * 2.2) {
+        bubbles.forEach(function (b, i) {
+          var amp = 10 + i * 4, sp = .45 + i * .1, depth = 18 + i * 12;
+          var x = Math.sin(t * sp + i * 1.7) * amp + mx * depth;
+          var y = Math.cos(t * sp * .83 + i * 2.1) * amp * .7 + my * depth * .7;
+          var rot = Math.sin(t * sp + i) * 3 + mx * (i % 2 ? 4 : -4);
+          b.style.transform = 'translate3d(' + x.toFixed(1) + 'px,' + y.toFixed(1) + 'px,0) rotate(' + rot.toFixed(2) + 'deg)';
+        });
+      }
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  (function initSpecimenPlay() {
+    var boxes = $$('.specimen');
+    if (!boxes.length || !window.__LG) return;
+    boxes.forEach(function (box, i) {
+      if (i < 3) {
+        box.classList.add('specimen--clickable');
+        box.addEventListener('click', function () {
+          if (window.__LG.specimenCycle) window.__LG.specimenCycle(i);
+        });
+      }
+      if (reduceMotion) return;
+      box.addEventListener('pointermove', function (e) {
+        if (e.pointerType === 'touch') return;
+        var r = box.getBoundingClientRect();
+        if (r.width < 2) return;
+        var px = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width - .5) * 2));
+        var py = Math.max(-1, Math.min(1, ((e.clientY - r.top) / r.height - .5) * 2));
+        if (window.__LG.specimenPointer) window.__LG.specimenPointer(i, px, py);
+      }, { passive: true });
+      box.addEventListener('pointerleave', function () {
+        if (window.__LG.specimenPointer) window.__LG.specimenPointer(i, 0, 0);
+      });
+    });
+  })();
+
+  (function initClickRipples() {
+    if (reduceMotion) return;
+    document.addEventListener('pointerdown', function (e) {
+      if (!e.isPrimary) return;
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      var r = document.createElement('span');
+      r.className = 'click-ripple';
+      r.style.left = e.clientX + 'px';
+      r.style.top = e.clientY + 'px';
+      document.body.appendChild(r);
+      setTimeout(function () { if (r.parentNode) r.parentNode.removeChild(r); }, 760);
+    }, { passive: true });
+  })();
+
+  /* ============================================================
      GSAP / SCROLLTRIGGER
      ============================================================ */
   if (!hasGSAP) {
@@ -3697,7 +4148,12 @@ if (window.gsap && !window.ScrollTrigger) {
       a.classList.toggle('is-active', !!active && a.getAttribute('href') === '#' + active);
     });
     var invFull = active === 'invert' && parseFloat(document.body.dataset.invertProgress || '0') > 0.93;
-    document.body.classList.toggle('rail-dark', active === 'evidence' || (active === 'invert' && !invFull));
+    var mid = window.innerHeight * 0.5;
+    var paperBand = $$('.ticker-band--paper').some(function (t) {
+      var r = t.getBoundingClientRect();
+      return r.top <= mid && r.bottom >= mid;
+    });
+    document.body.classList.toggle('rail-dark', active === 'evidence' || (active === 'invert' && !invFull) || paperBand);
   }
   window.updateRail = updateRail;
 
@@ -3708,6 +4164,8 @@ if (window.gsap && !window.ScrollTrigger) {
     end: 'max',
     onUpdate: function (self) {
       gsap.set('#scrollProgress', { scaleX: self.progress });
+      var rail = $('#chapterRail');
+      if (rail) rail.style.setProperty('--rail-progress', self.progress.toFixed(4));
       var nav = $('#nav');
       if (nav) nav.classList.toggle('is-scrolled', self.scroll() > 56);
       updateRail();
@@ -3759,6 +4217,38 @@ if (window.gsap && !window.ScrollTrigger) {
         .to(glass, { scaleX: 1, scaleY: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
     }
     btn.addEventListener('click', push);
+    var drag = { on: false, x: 0, y: 0, moved: false, id: null };
+    glass.style.touchAction = 'pan-y';
+    glass.addEventListener('pointerdown', function (e) {
+      if (reduceMotion || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.moved = false; drag.id = e.pointerId;
+      busy = false;
+      gsap.killTweensOf(glass);
+      glass.classList.add('is-dragging');
+      try { glass.setPointerCapture(e.pointerId); } catch (err) {}
+    });
+    glass.addEventListener('pointermove', function (e) {
+      if (!drag.on) return;
+      var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 7) drag.moved = true;
+      var sx = Math.max(.82, Math.min(1.3, 1 + dx / 260));
+      var sy = Math.max(.7, Math.min(1.3, 1 - dx / 900 + dy / 560));
+      gsap.set(glass, { scaleX: sx, scaleY: sy });
+      refresh();
+    });
+    function endDrag() {
+      if (!drag.on) return;
+      drag.on = false;
+      glass.classList.remove('is-dragging');
+      try { if (drag.id != null) glass.releasePointerCapture(drag.id); } catch (err) {}
+      if (!drag.moved) { push(); return; }
+      busy = true;
+      gsap.to(glass, { scaleX: 1, scaleY: 1, duration: 1.45, ease: 'elastic.out(1, 0.36)',
+        onUpdate: refresh,
+        onComplete: function () { busy = false; refresh(); } });
+    }
+    glass.addEventListener('pointerup', endDrag);
+    glass.addEventListener('pointercancel', endDrag);
     ScrollTrigger.create({
       trigger: '.specimen-card--spring', start: 'top 72%', once: true,
       onEnter: function () {
@@ -4018,6 +4508,7 @@ if (window.gsap && !window.ScrollTrigger) {
         var dir = signed >= 0 ? 1 : -1;
         var vis = Math.max(0, Math.min(1, 1.18 - dist));
         var active = Math.max(0, Math.min(1, 1 - dist * 1.35));
+        s.style.setProperty('--sx', (signed * 120).toFixed(1));
         gsap.set(s, {
           scale: 0.92 + 0.08 * vis,
           rotationY: Math.max(-1, Math.min(1, signed)) * -7,
