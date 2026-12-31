@@ -3110,7 +3110,7 @@ public sealed class LiquidGlassSurface : Control
         bstyle = new BackdropStyle(
             CornerRadius: rects[0].Radius * scale,
             RefractionHeight: style.RefractionHeight * scale,
-            EdgeThickness: style.EdgeThickness * scale,
+            StrokeThicknessScale: style.StrokeThicknessScale,
             RefractionAmount: style.RefractionAmount * scale,
             BlurRadius: style.BlurRadius * scale,
             Saturation: style.Saturation,
@@ -3171,7 +3171,7 @@ public sealed class LiquidGlassSurface : Control
         // 预设优先：选择 transparent / surface / adaptive 时，用户填写的数值不参与计算。
         _style.RefractionHeight = _settings.ActiveRefractionHeight;
         _style.RefractionAmount = _settings.ActiveRefractionAmount;
-        _style.EdgeThickness = _settings.ActiveEdgeThickness;
+        _style.StrokeThicknessScale = _settings.ActiveStrokeThicknessScale;
         _style.BlurRadius = _settings.ActiveBlurRadius;
         _style.Saturation = _settings.ActiveSaturation;
 

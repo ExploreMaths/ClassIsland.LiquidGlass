@@ -85,7 +85,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         panel.Children.Add(presetRow);
 
         var thicknessRow = Row("玻璃厚度",
-            "玻璃边缘厚度相对于预设折射高度的比例（50%～100%），默认最大 100%。仅预设档生效，自定义请调折射高度。",
+            "玻璃白边的粗细（基准宽度的 1～2 倍，50%～100%，默认最大 100%）。直通与非直通使用同一条白边并按同一公式渲染，像素一致。",
             "\uE7C8",
             SliderRow(50, 100, 5, v => _settings.GlassThickness = v, _settings.GlassThickness));
         panel.Children.Add(thicknessRow);
@@ -171,7 +171,6 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         {
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
             customSection.IsVisible = _settings.Preset == GlassPresets.Custom;
-            thicknessRow.IsVisible = _settings.Preset != GlassPresets.Custom;
             var lens = _settings.IsLensPreset;
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;

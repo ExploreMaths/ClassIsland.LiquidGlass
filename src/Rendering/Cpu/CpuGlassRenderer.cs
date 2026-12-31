@@ -71,7 +71,7 @@ internal sealed class CpuGlassRenderer : IDisposable
     /// <summary>一帧玻璃参数的常量（对应 SetConstants 的标量）。</summary>
     private readonly struct Constants
     {
-        public readonly float RefractionHeight, RefractionAmount, EdgeThickness, Saturation, Brightness, Contrast;
+        public readonly float RefractionHeight, RefractionAmount, Saturation, Brightness, Contrast;
         public readonly float Opacity, HighlightOpacity, InnerShadowOpacity;
         public readonly float StrokeWidth, StrokeBlur;
         public readonly float ShadowOy, InnerSigma;
@@ -82,14 +82,14 @@ internal sealed class CpuGlassRenderer : IDisposable
         {
             RefractionHeight = MathF.Max(1f, (float)p.RefractionHeight);
             RefractionAmount = (float)p.RefractionAmount;
-            EdgeThickness = MathF.Max(1f, (float)p.EdgeThickness);
             Saturation = (float)p.Saturation;
             Brightness = (float)p.Brightness;
             Contrast = (float)p.Contrast;
             Opacity = (float)p.SurfaceOpacity;
             HighlightOpacity = (float)p.HighlightOpacity;
             InnerShadowOpacity = (float)p.InnerShadowOpacity;
-            StrokeWidth = MathF.Max(1f, MathF.Ceiling(0.5f * (float)p.Scale) * 2f);
+            StrokeWidth = (float)(Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0) *
+                                  Math.Max(0.1, p.StrokeThicknessScale));
             StrokeBlur = 0.25f * (float)p.Scale;
             ShadowOy = MathF.Max(0f, (float)p.ShadowRadius / 6f);
             // InnerSigma：DComp 里是像素单位，但 PSInner 的 coord 是窗口像素 → 直接用 p.ShadowRadius
@@ -614,14 +614,12 @@ internal sealed class CpuGlassRenderer : IDisposable
                     }
 
                     float cr, cg, cb, contentAlpha;
-                    var bgLum = 0f;
                     if (bodyInvisible)
                     {
-                        // 主体透明：只保留边光/投影，背景真实桌面直接透出。
+                        // 主体透明：不绘制背景与表面层，只保留下方共用白边/投影，
+                        // 背景真实桌面直接透出。
                         cr = cg = cb = 0f;
                         contentAlpha = 0f;
-                        var bg = SampleSrc(coordX, coordY);
-                        bgLum = bg.X * 0.213f + bg.Y * 0.715f + bg.Z * 0.072f;
                     }
                     else
                     {
@@ -703,7 +701,6 @@ internal sealed class CpuGlassRenderer : IDisposable
                     }
 
                     // 3. 表面（SurfaceOpacity）
-                    bgLum = col.X * 0.213f + col.Y * 0.715f + col.Z * 0.072f;
                     col = col + (Vector3.One - col) * c.Opacity;
 
                     cr = col.X * alpha;
@@ -725,20 +722,7 @@ internal sealed class CpuGlassRenderer : IDisposable
 
                     var inten = intensity2;
 
-                    // Issue #12：深色背景自动提亮并加宽边线。
-                    var darkBg = 1f - SmoothStep(0.04f, 0.22f, bgLum);
-                    var rimBoost = 1f + 0.6f * darkBg;
-
-                    if (bodyInvisible)
-                    {
-                        // 与 DComp 着色器一致：直通时保留非折射边缘厚度带。
-                        var t = Sat(1f - dEdge / MathF.Max(c.EdgeThickness, 1f));
-                        var glow = SmoothStep(0.15f, 1f, t) * (0.10f + 0.12f * darkBg) * c.HighlightOpacity * alpha;
-                        var shade = t * (1f - SmoothStep(0.45f, 1f, t)) * (0.05f + 0.02f * darkBg) * alpha;
-                        cr = cg = cb = glow;
-                        contentAlpha = Sat(glow + shade);
-                    }
-
+                    // 白边与 DComp 使用同一公式；直通模式不叠加任何额外厚度带/阴影。
                     // 5. 内阴影（主体透明时 InnerShadowOpacity 为 0，无需处理）
                     if (!bodyInvisible)
                     {
@@ -752,18 +736,18 @@ internal sealed class CpuGlassRenderer : IDisposable
                     float aOut;
                     if (c.HighlightStyle > 1)
                     {
-                        // Plain：纯白 0.38 描边，Plus
-                        var rim = cov * 0.38f * c.HighlightOpacity * rimBoost;
-                        cr += rim * alpha;
-                        cg += rim * alpha;
-                        cb += rim * alpha;
-                        aOut = Sat(contentAlpha + rim * alpha);
+                        // Plain：纯白 0.38 描边，按 SrcOver 叠加（与 DComp 一致）。
+                        var rimK = Sat(cov * 0.38f * c.HighlightOpacity);
+                        cr = cr * (1f - rimK) + rimK * alpha;
+                        cg = cg * (1f - rimK) + rimK * alpha;
+                        cb = cb * (1f - rimK) + rimK * alpha;
+                        aOut = Sat(contentAlpha * (1f - rimK) + rimK * alpha);
                     }
                     else if (c.HighlightStyle > 0)
                     {
                         // Ambient：只取正半边，SrcOver
                         var amb = dot45 > 0f ? intensity2 : 0f;
-                        var kk = Sat(cov * amb * 0.38f * c.HighlightOpacity * rimBoost);
+                        var kk = Sat(cov * amb * 0.38f * c.HighlightOpacity);
                         cr = cr * (1f - kk) + 1f * kk * alpha;
                         cg = cg * (1f - kk) + 1f * kk * alpha;
                         cb = cb * (1f - kk) + 1f * kk * alpha;
@@ -771,25 +755,12 @@ internal sealed class CpuGlassRenderer : IDisposable
                     }
                     else
                     {
-                        // Default：45° 双向，Plus
-                        var rim = cov * inten * 0.5f * c.HighlightOpacity * rimBoost;
-                        cr += rim * alpha;
-                        cg += rim * alpha;
-                        cb += rim * alpha;
-                        aOut = Sat(contentAlpha + rim * alpha);
-                    }
-
-                    if (darkBg > 0f)
-                    {
-                        // 深色背景的第二层外描边：整圈均匀宽白线。
-                        var wide = c.StrokeWidth * (1f + 1.4f * darkBg);
-                        var covWide = 1f - Sat((dEdge - (wide * 0.5f - c.StrokeBlur)) /
-                                               MathF.Max(2f * c.StrokeBlur, 0.5f));
-                        var halo = covWide * 0.32f * darkBg * c.HighlightOpacity * alpha;
-                        cr += halo;
-                        cg += halo;
-                        cb += halo;
-                        aOut = Sat(aOut + halo);
+                        // Default：45° 双向，SrcOver 叠加（与 DComp/直通白边像素一致）。
+                        var rimK = Sat(cov * inten * 0.5f * c.HighlightOpacity);
+                        cr = cr * (1f - rimK) + rimK * alpha;
+                        cg = cg * (1f - rimK) + rimK * alpha;
+                        cb = cb * (1f - rimK) + rimK * alpha;
+                        aOut = Sat(contentAlpha * (1f - rimK) + rimK * alpha);
                     }
 
                     // 层叠（预乘 alpha）

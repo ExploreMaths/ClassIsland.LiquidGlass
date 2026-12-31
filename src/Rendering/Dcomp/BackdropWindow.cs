@@ -18,7 +18,7 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 internal readonly record struct BackdropStyle(
     double CornerRadius,
     double RefractionHeight,
-    double EdgeThickness,
+    double StrokeThicknessScale,
     double RefractionAmount,
     double BlurRadius,
     double Saturation,
@@ -247,7 +247,7 @@ internal sealed class BackdropWindow : IDisposable
         public float BlurTaps;
         public float BlurStepTex;
         public float BlurSigmaTex;
-        public float BodyInvisible, EdgeThickness;
+        public float BodyInvisible, StrokeThicknessScale;
         public float PointerX, PointerY;
         public float PointerR;
         public float PointerOn;
@@ -2951,7 +2951,8 @@ internal sealed class BackdropWindow : IDisposable
             InnerShadowOpacity = (float)p.InnerShadowOpacity,
             Chromatic = p.ChromaticAberration ? 1 : 0,
             DepthEffect = p.DepthEffect ? 1 : 0,
-            StrokeWidth = (float)Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0),
+            StrokeWidth = (float)(Math.Max(1.0, Math.Ceiling(0.5 * p.Scale) * 2.0) *
+                                  Math.Max(0.1, p.StrokeThicknessScale)),
             StrokeBlur = (float)(0.25 * p.Scale),
             HighlightStyle = (int)p.HighlightStyle,
             BandCount = bands.Length,
@@ -2963,7 +2964,7 @@ internal sealed class BackdropWindow : IDisposable
             InnerSigma = (float)Math.Max(1.0, p.ShadowRadius),
             FullRes = fullRes,
             BodyInvisible = p.BodyPassthrough ? 1f : 0f,
-            EdgeThickness = (float)Math.Max(1, p.EdgeThickness),
+            StrokeThicknessScale = (float)Math.Max(0.1, p.StrokeThicknessScale),
             ApplyColor = applyColor ? 1f : 0f,
             BlurTaps = blurTaps,
             BlurStepTex = blurStepTex,
