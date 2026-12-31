@@ -1455,6 +1455,65 @@ button{font:inherit;color:inherit}
   .specimen--small .specimen-glass{width:78%}
   .specimen--spring .specimen-glass{width:82%}
 }
+
+/* ============================================================
+   REAL UI CROPS + REAL GLASS PROPORTIONS
+   components are cropped from the previous real ClassIsland
+   screenshots; glass bars follow the real plugin's slim aspect
+   ============================================================ */
+.real-ui-img{
+  display:block;width:94%;height:auto;pointer-events:none;user-select:none;
+  filter:drop-shadow(0 1px 10px rgba(8,6,18,.34));
+}
+.glass-ui-dual{position:relative;z-index:1;flex:1 1 auto;width:100%;height:100%;pointer-events:none}
+.glass-ui-dual .real-ui-img,
+.specimen-glass > .real-ui-img,
+.evidence .specimen-glass > .adaptive-ui > .real-ui-img,
+.demo-glass > .real-ui-img,
+.custom-glass > .real-ui-img,
+.spring-glass > .real-ui-img{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  width:94%;height:auto;z-index:2;border-radius:0;box-shadow:none;
+}
+.glass-ui-dual .real-ui-img{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:94%}
+.specimen .specimen-glass{display:flex;align-items:center;justify-content:center}
+.demo-glass,.custom-glass,.spring-glass{display:flex;align-items:center;justify-content:center;padding:0}
+
+.demo-glass--adaptive .ui-white,.demo-glass--full .ui-white{clip-path:inset(0 50% 0 0)}
+.demo-glass--adaptive .ui-dark,.demo-glass--full .ui-dark{clip-path:inset(0 0 0 50%)}
+.specimen[data-adaptive-variant="0"] .ui-white{clip-path:inset(0 50% 0 0)}
+.specimen[data-adaptive-variant="0"] .ui-dark{clip-path:inset(0 0 0 50%)}
+.specimen[data-adaptive-variant="1"] .ui-white{display:none}
+.specimen[data-adaptive-variant="1"] .ui-dark{clip-path:none}
+.specimen[data-adaptive-variant="2"] .ui-white{clip-path:inset(0 0 0 50%)}
+.specimen[data-adaptive-variant="2"] .ui-dark{clip-path:inset(0 50% 0 0)}
+
+.hero-glass{height:clamp(62px,5.3vw,78px);border-radius:999px}
+.hero-glass-content{padding:0;justify-content:center;gap:0;text-shadow:none}
+.hero-glass-content .real-ui-img{position:relative;z-index:1;width:94%;height:auto}
+
+.demo-glass{height:clamp(48px,4.2vw,62px);border-radius:999px}
+.custom-glass{height:clamp(28px,2.0vw,34px);border-radius:999px}
+
+.specimen--hero .specimen-glass{width:min(88%,1080px);height:clamp(52px,4.6vw,68px)}
+.specimen--small .specimen-glass{width:min(88%,520px);height:clamp(30px,2.5vw,38px)}
+.specimen--spring .specimen-glass{width:min(88%,1080px);height:clamp(52px,4.6vw,68px)}
+
+.spring-glass{width:min(920px,92vw);height:clamp(46px,4.1vw,60px);padding:0;gap:0;transform-origin:50% 50%}
+
+@media (max-width:900px){
+  .hero-glass{height:clamp(34px,8.4vw,42px)}
+  .hero-glass-content{width:100%;height:100%;padding:0}
+  .hero-glass-content .real-ui-img{width:95%}
+  .demo-glass{height:32px;padding:0}
+  .custom-glass{height:26px;padding:0}
+  .specimen--hero .specimen-glass{width:88%;height:34px}
+  .specimen--small .specimen-glass{width:86%;height:28px}
+  .specimen--spring .specimen-glass{width:88%;height:34px}
+  .spring-glass{width:100%;height:36px;padding:0;gap:0}
+  .real-ui-img{width:95%}
+  .glass-ui-dual .real-ui-img,.specimen-glass > .real-ui-img,.evidence .specimen-glass > .adaptive-ui > .real-ui-img,.demo-glass > .real-ui-img,.custom-glass > .real-ui-img,.spring-glass > .real-ui-img{width:95%}
+}
 </style>
 </head>
 <body>
@@ -1555,15 +1614,7 @@ button{font:inherit;color:inherit}
         <div class="hero-glass" id="heroGlass">
           <canvas class="glass-layer" id="heroGlassCanvas" aria-hidden="true"></canvas>
           <div class="hero-glass-content" id="heroGlassContent">
-            <span class="hg-date" id="hgDate">Thu 12/31</span>
-            <span class="hg-week">第14周</span>
-            <span class="hg-time" id="heroClock">07:02:27</span>
-            <span class="hg-weather">
-              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>
-              21°C
-            </span>
-            <span class="hg-bar"></span>
-            <span class="hg-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
+            <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
           </div>
         </div>
         <div class="hero-glass-label hero-glass-label--a"><b>12 dp</b><span>SDF 折射带</span></div>
@@ -1754,12 +1805,7 @@ button{font:inherit;color:inherit}
         <div class="demo-stage">
           <div class="demo-glass demo-glass--transparent">
             <canvas class="glass-layer" aria-hidden="true"></canvas>
-            <span class="dg-date">Thu 12/31</span>
-            <span class="dg-week">第14周</span>
-            <span class="dg-time">07:02:27</span>
-            <span class="dg-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-            <span class="dg-bar"></span>
-            <span class="dg-courses">英 数 体 美 ｜ 物 历 语 语</span>
+            <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
           </div>
           <div class="preset-specs">
             <span class="spec-chip">Blur 0</span><span class="spec-chip">Sat 1.0</span><span class="spec-chip">Surface 0%</span><span class="spec-chip">Lens 12 / 24 dp</span><span class="spec-chip">Depth + 7-tap chroma</span>
@@ -1778,12 +1824,7 @@ button{font:inherit;color:inherit}
         <div class="demo-stage">
           <div class="demo-glass demo-glass--surface">
             <canvas class="glass-layer" aria-hidden="true"></canvas>
-            <span class="dg-date">Thu 12/31</span>
-            <span class="dg-week">第14周</span>
-            <span class="dg-time">07:02:27</span>
-            <span class="dg-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-            <span class="dg-bar"></span>
-            <span class="dg-courses">英 数 体 美 ｜ 物 历 语 语</span>
+            <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
           </div>
           <div class="preset-specs">
             <span class="spec-chip">Blur 2dp</span><span class="spec-chip">Sat 1.5</span><span class="spec-chip">Surface 30%</span><span class="spec-chip">Inner 0</span><span class="spec-chip">Chroma off</span>
@@ -1802,11 +1843,9 @@ button{font:inherit;color:inherit}
         <div class="demo-stage">
           <div class="demo-glass demo-glass--adaptive">
             <canvas class="glass-layer" aria-hidden="true"></canvas>
-            <div class="dg-half dg-half--dark">
-              <span class="dg-side"><span class="dg-date">Thu 12/31</span><span class="dg-week">第14周</span><span class="dg-time">07:02:27</span></span>
-            </div>
-            <div class="dg-half dg-half--light">
-              <span class="dg-side"><span class="dg-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span><span class="dg-bar"></span><span class="dg-courses">英 数 体 美 ｜ 物 历 语 语</span></span>
+                        <div class="glass-ui-dual" aria-hidden="true">
+              <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
+              <img class="real-ui-img ui-dark" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/ThcTb8sBJoSMFDx0hI1c3ocvnac" width="984" height="52" alt="" aria-hidden="true">
             </div>
           </div>
           <div class="preset-specs">
@@ -1826,11 +1865,9 @@ button{font:inherit;color:inherit}
         <div class="demo-stage">
           <div class="demo-glass demo-glass--full">
             <canvas class="glass-layer" aria-hidden="true"></canvas>
-            <div class="af-half af-half--dark">
-              <span class="dg-side"><span class="dg-date">Thu 12/31</span><span class="dg-week">第14周</span><span class="dg-time">07:02:27</span></span>
-            </div>
-            <div class="af-half af-half--light">
-              <span class="dg-side"><span class="dg-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span><span class="dg-bar"></span><span class="dg-courses">英 数 体 美 ｜ 物 历 语 语</span></span>
+                        <div class="glass-ui-dual" aria-hidden="true">
+              <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
+              <img class="real-ui-img ui-dark" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/ThcTb8sBJoSMFDx0hI1c3ocvnac" width="984" height="52" alt="" aria-hidden="true">
             </div>
           </div>
           <div class="preset-specs">
@@ -1852,14 +1889,7 @@ button{font:inherit;color:inherit}
             <div class="custom-stage">
               <div class="custom-glass" id="customGlass">
                 <canvas class="glass-layer" aria-hidden="true"></canvas>
-                <div class="glass-ui" aria-hidden="true">
-                  <span class="gu-date">Thu 12/31</span>
-                  <span class="gu-week">第14周</span>
-                  <span class="gu-time">07:02:27</span>
-                  <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-                  <span class="gu-bar"></span>
-                  <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-                </div>
+                <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
               </div>
             </div>
             <div class="custom-controls" aria-label="自定义参数">
@@ -1901,7 +1931,7 @@ button{font:inherit;color:inherit}
       <span class="sec-mark is-dark">04 / 玻璃</span>
       <h2 class="evidence-title"><span class="line">叠上组件，</span><span class="line">才是主界面。</span></h2>
     </div>
-    <p class="evidence-lead">日期、周次、时间、天气与课表全部叠在玻璃上方，和 ClassIsland 主界面里看到的一模一样。玻璃本身仍由与插件相同的 PSComposite 着色公式实时合成。</p>
+    <p class="evidence-lead">日期、周次、时间、天气与课表直接裁自之前的实机截图，完整叠在玻璃上方，和 ClassIsland 主界面里看到的一模一样。玻璃本身仍由与插件相同的 PSComposite 着色公式实时合成。</p>
   </div>
 
   <div class="specimens" id="specimens">
@@ -1910,14 +1940,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass">
           <canvas class="glass-layer" aria-hidden="true"></canvas>
-          <div class="glass-ui" aria-hidden="true">
-            <span class="gu-date">Thu 12/31</span>
-            <span class="gu-week">第14周</span>
-            <span class="gu-time">07:02:27</span>
-            <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-            <span class="gu-bar"></span>
-            <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-          </div>
+          <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
         </div>
       </div>
       <figcaption class="fig-cap"><b>Transparent</b><span>透明 · 点击换景</span></figcaption>
@@ -1928,14 +1951,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass">
           <canvas class="glass-layer" aria-hidden="true"></canvas>
-          <div class="glass-ui" aria-hidden="true">
-            <span class="gu-date">Thu 12/31</span>
-            <span class="gu-week">第14周</span>
-            <span class="gu-time">07:02:27</span>
-            <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-            <span class="gu-bar"></span>
-            <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-          </div>
+          <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
         </div>
       </div>
       <figcaption class="fig-cap"><b>Surface</b><span>Blur 2dp · 点击换景</span></figcaption>
@@ -1946,24 +1962,10 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass">
           <canvas class="glass-layer" aria-hidden="true"></canvas>
-          <div class="adaptive-ui" aria-hidden="true">
-            <div class="glass-ui adaptive-copy adaptive-copy--light">
-              <span class="gu-date">Thu 12/31</span>
-              <span class="gu-week">第14周</span>
-              <span class="gu-time">07:02:27</span>
-              <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-              <span class="gu-bar"></span>
-              <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-            </div>
-            <div class="glass-ui adaptive-copy adaptive-copy--dark">
-              <span class="gu-date">Thu 12/31</span>
-              <span class="gu-week">第14周</span>
-              <span class="gu-time">07:02:27</span>
-              <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-              <span class="gu-bar"></span>
-              <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-            </div>
-          </div>
+                  <div class="adaptive-ui" aria-hidden="true">
+          <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
+          <img class="real-ui-img ui-dark" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/ThcTb8sBJoSMFDx0hI1c3ocvnac" width="984" height="52" alt="" aria-hidden="true">
+        </div>
         </div>
       </div>
       <figcaption class="fig-cap"><b>Adaptive Full</b><span>材质自适应 · 点击换景</span></figcaption>
@@ -1974,14 +1976,7 @@ button{font:inherit;color:inherit}
         <canvas class="specimen-bg" aria-hidden="true"></canvas>
         <div class="specimen-glass" id="specimenSpringGlass">
           <canvas class="glass-layer" aria-hidden="true"></canvas>
-          <div class="glass-ui" aria-hidden="true">
-            <span class="gu-date">Thu 12/31</span>
-            <span class="gu-week">第14周</span>
-            <span class="gu-time">07:02:27</span>
-            <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-            <span class="gu-bar"></span>
-            <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-          </div>
+          <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
         </div>
       </div>
       <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>2.5Hz · 阻尼 0.6 · 可横向拖动</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
@@ -2143,14 +2138,7 @@ button{font:inherit;color:inherit}
   <div class="spring-dock">
     <div class="spring-glass" id="springGlass">
       <canvas class="glass-layer" id="springGlassCanvas" aria-hidden="true"></canvas>
-      <div class="glass-ui" aria-hidden="true">
-        <span class="gu-date">Thu 12/31</span>
-        <span class="gu-week">第14周</span>
-        <span class="gu-time">07:02:27</span>
-        <span class="gu-weather"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="4.2" fill="currentColor"/><g stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 2.6v2.3M12 19.1v2.3M2.6 12h2.3M19.1 12h2.3M5.4 5.4 7 7M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></g></svg>21°C</span>
-        <span class="gu-bar"></span>
-        <span class="gu-courses">英 数 体 美<span class="spacer"></span>｜<span class="spacer"></span>物 历 语 语</span>
-      </div>
+      <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
     </div>
     <div class="spring-ui">
       <button class="spring-btn" id="springBtn" type="button">推一下，看它回弹</button>
@@ -4050,11 +4038,10 @@ if (window.gsap && !window.ScrollTrigger) {
       }
       readout.textContent = '回弹中… 2.5Hz / ζ 0.6';
       var tl = gsap.timeline({ onComplete: function () { busy = false; readout.textContent = '弹簧 2.5Hz · 阻尼 0.6 · 强度 1.0'; if (window.__LG) window.__LG.refreshSpring(); } });
-      tl.to(glass, { scaleX: 1.075, scaleY: 1.16, duration: .22, ease: 'power2.out' })
-        .to(glass, { scaleX: .965, scaleY: .92, duration: .28, ease: 'power2.inOut' })
-        .to(glass, { scaleX: 1.035, scaleY: 1.07, duration: .34, ease: 'sine.inOut' })
-        .to(glass, { scaleX: 1, scaleY: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
-      gsap.fromTo(glass.querySelectorAll('span'), { x: -10, opacity: .7 }, { x: 0, opacity: 1, stagger: .04, duration: .9, ease: 'elastic.out(1, 0.5)' });
+      tl.to(glass, { scaleX: 1.06, duration: .22, ease: 'power2.out' })
+        .to(glass, { scaleX: .972, duration: .28, ease: 'power2.inOut' })
+        .to(glass, { scaleX: 1.025, duration: .34, ease: 'sine.inOut' })
+        .to(glass, { scaleX: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
     });
   })();
 
@@ -4344,10 +4331,10 @@ if (window.gsap && !window.ScrollTrigger) {
         return;
       }
       var tl = gsap.timeline({ onComplete: function () { busy = false; refresh(); }, onUpdate: refresh });
-      tl.to(glass, { scaleX: 1.075, scaleY: 1.16, duration: .22, ease: 'power2.out' })
-        .to(glass, { scaleX: .965, scaleY: .92, duration: .28, ease: 'power2.inOut' })
-        .to(glass, { scaleX: 1.035, scaleY: 1.07, duration: .34, ease: 'sine.inOut' })
-        .to(glass, { scaleX: 1, scaleY: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
+      tl.to(glass, { scaleX: 1.06, duration: .22, ease: 'power2.out' })
+        .to(glass, { scaleX: .972, duration: .28, ease: 'power2.inOut' })
+        .to(glass, { scaleX: 1.025, duration: .34, ease: 'sine.inOut' })
+        .to(glass, { scaleX: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
     }
     btn.addEventListener('click', push);
     var drag = { on: false, x: 0, y: 0, moved: false, id: null };
@@ -4363,10 +4350,9 @@ if (window.gsap && !window.ScrollTrigger) {
     glass.addEventListener('pointermove', function (e) {
       if (!drag.on) return;
       var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (Math.abs(dx) + Math.abs(dy) > 7) drag.moved = true;
-      var sx = Math.max(.82, Math.min(1.3, 1 + dx / 260));
-      var sy = Math.max(.7, Math.min(1.3, 1 - dx / 900 + dy / 560));
-      gsap.set(glass, { scaleX: sx, scaleY: sy });
+      if (Math.abs(dx) > 7 || Math.abs(dy) > 7) drag.moved = true;
+      var sx = Math.max(.84, Math.min(1.28, 1 + dx / 320));
+      gsap.set(glass, { scaleX: sx, scaleY: 1 });
       refresh();
     });
     function endDrag() {
@@ -4376,7 +4362,7 @@ if (window.gsap && !window.ScrollTrigger) {
       try { if (drag.id != null) glass.releasePointerCapture(drag.id); } catch (err) {}
       if (!drag.moved) { push(); return; }
       busy = true;
-      gsap.to(glass, { scaleX: 1, scaleY: 1, duration: 1.45, ease: 'elastic.out(1, 0.36)',
+      gsap.to(glass, { scaleX: 1, duration: 1.45, ease: 'elastic.out(1, 0.36)',
         onUpdate: refresh,
         onComplete: function () { busy = false; refresh(); } });
     }
@@ -4386,8 +4372,8 @@ if (window.gsap && !window.ScrollTrigger) {
       trigger: '.specimen-card--spring', start: 'top 72%', once: true,
       onEnter: function () {
         if (!glass || reduceMotion) return;
-        gsap.fromTo(glass, { scaleX: 0.9, scaleY: 0.78 }, {
-          scaleX: 1, scaleY: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
+        gsap.fromTo(glass, { scaleX: 0.9 }, {
+          scaleX: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
           onUpdate: refresh,
           onComplete: function () { refresh(); }
         });
@@ -4511,7 +4497,7 @@ if (window.gsap && !window.ScrollTrigger) {
     .from('.hero-title .ch', { yPercent: 128, rotate: 7, duration: 1.15, ease: 'expo.out', stagger: 0.042 }, 1.18)
     .from('.hero-sub', { y: 26, opacity: 0, duration: 0.9, ease: 'power3.out' }, 1.48)
     .from('.hero-stage', { opacity: 0, duration: 0.4, ease: 'power1.out' }, 1.5)
-    .from('#heroGlass', { scaleX: 0.54, scaleY: 0.72, opacity: 0, duration: 1.2, ease: 'elastic.out(1, 0.55)' }, 1.52)
+    .from('#heroGlass', { scaleX: 0.54, opacity: 0, duration: 1.2, ease: 'elastic.out(1, 0.55)' }, 1.52)
     .from('.hero-glass-content > *', { y: 15, opacity: 0, stagger: 0.055, duration: 0.55, ease: 'power2.out' }, 1.78)
     .from('.hero-glass-label', { opacity: 0, y: 12, duration: 0.55, ease: 'power2.out', stagger: 0.08 }, 1.86)
     .from('.hero-actions .btn', { y: 24, opacity: 0, stagger: 0.09, duration: 0.75, ease: 'power3.out' }, 1.64)
@@ -4771,8 +4757,8 @@ if (window.gsap && !window.ScrollTrigger) {
       onEnter: function () {
         var g = document.getElementById('springGlass');
         if (!g || reduceMotion) return;
-        gsap.fromTo(g, { scaleX: 0.9, scaleY: 0.78 }, {
-          scaleX: 1, scaleY: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
+        gsap.fromTo(g, { scaleX: 0.9 }, {
+          scaleX: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
           onUpdate: function () { if (window.__LG) window.__LG.refreshSpring(); },
           onComplete: function () { if (window.__LG) window.__LG.refreshSpring(); }
         });
