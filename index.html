@@ -2058,7 +2058,7 @@ button{font:inherit;color:inherit}
           <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
         </div>
       </div>
-      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>1.8Hz · 阻尼 0.5 · 可横向拖动</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
+      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>1.8Hz · 阻尼 0.5 · 收窄至 55% 再回弹</span><button type="button" class="specimen-push" id="specimenSpringBtn">触发弹簧示例</button></figcaption>
     </figure>
   </div>
 
@@ -2220,7 +2220,7 @@ button{font:inherit;color:inherit}
       <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
     </div>
     <div class="spring-ui">
-      <button class="spring-btn" id="springBtn" type="button">推一下，看它回弹</button>
+      <button class="spring-btn" id="springBtn" type="button">触发弹簧示例</button>
       <span class="spring-readout" id="springReadout">弹簧 1.8Hz · 阻尼 0.5 · 强度 1.0</span>
     </div>
   </div>
@@ -4137,52 +4137,67 @@ if (window.gsap && !window.ScrollTrigger) {
   })();
 
   /* ---------- spring wobble matching plugin LiquidWobble.cs ----------
-     only the glass surface (canvas) stretches horizontally; the real UI
-     crop layered above it stays fixed in place, exactly like the plugin
-     where wobble scales glass rects but never the main window content. */
+     Plugin spring example (LiquidGlassSurface.StepSpring): the glass
+     geometry is instantly set to 55% width (SetCurrent) while the layout
+     target stays at 100%, then a true semi-implicit Euler spring pulls it
+     back with the plugin defaults (1.8 Hz, damping 0.5), sub-stepped at
+     <= 1/240 s. Only the glass surface (canvas) stretches horizontally;
+     the real UI crop layered above it stays fixed in place, exactly like
+     the plugin where wobble scales glass rects but never the main window
+     content. */
   function createSpringWobble(el, onSettle) {
     if (!el) return null;
     var target = el.querySelector('.glass-layer') || el;
     var FREQ = 1.8, ZETA = 0.5; // plugin defaults: WobbleFrequency 1.8Hz, WobbleDamping 0.5
-    var x = 0, v = 0, raf = 0, last = 0, running = false;
+    var SHORT = 0.55;           // plugin StepSpring shortWidth = panel.Width * 0.55
+    var scale = 1, vel = 0, raf = 0, last = 0, running = false;
     function apply() {
-      if (reduceMotion || Math.abs(x) < 0.0002) target.style.transform = '';
-      else target.style.transform = 'scaleX(' + (1 + x).toFixed(5) + ')';
+      if (reduceMotion || Math.abs(scale - 1) < 0.00015) target.style.transform = '';
+      else target.style.transform = 'scaleX(' + scale.toFixed(5) + ')';
     }
     function step(now) {
       var dt = last ? Math.max(0.001, Math.min(0.034, (now - last) / 1000)) : 0.016;
       last = now;
       var omega = 2 * Math.PI * FREQ;
       var k = omega * omega, c = 2 * ZETA * omega;
-      var n = Math.max(1, Math.ceil(dt / 0.008));
+      var n = Math.max(1, Math.ceil(dt / (1 / 240)));
       var h = dt / n;
       for (var i = 0; i < n; i++) {
-        var a = -k * x - c * v;
-        v += a * h;
-        x += v * h;
+        var a = k * (1 - scale) - c * vel;
+        vel += a * h;
+        scale += vel * h;
       }
       apply();
-      if (Math.abs(x) < 0.0004 && Math.abs(v) < 0.002) {
-        x = 0; v = 0; running = false; raf = 0; last = 0; apply();
+      if ((Math.abs(1 - scale) < 0.0005 && Math.abs(vel) < 0.002) || now - startAt > 2000) {
+        scale = 1; vel = 0; running = false; raf = 0; last = 0; target.style.transform = '';
         if (onSettle) onSettle();
         return;
       }
       raf = requestAnimationFrame(step);
     }
+    var startAt = 0;
     function start() {
       if (running) return;
-      if (reduceMotion) { x = 0; v = 0; apply(); if (onSettle) onSettle(); return; }
-      running = true; last = 0; raf = requestAnimationFrame(step);
+      if (reduceMotion) { scale = 1; vel = 0; target.style.transform = ''; if (onSettle) onSettle(); return; }
+      running = true; last = 0; startAt = performance.now(); raf = requestAnimationFrame(step);
     }
     function stop() {
       if (raf) cancelAnimationFrame(raf);
       raf = 0; running = false; last = 0;
     }
     return {
-      kick: function (amount) { stop(); x = amount; v = 0; apply(); start(); },
-      stretchTo: function (amount) { stop(); x = amount; v = 0; apply(); },
+      /* 弹簧示例：玻璃先瞬间收窄到 55%，再由真实弹簧拉回 100%（过冲+回弹） */
+      playExample: function () {
+        stop();
+        if (reduceMotion) { scale = 1; vel = 0; apply(); if (onSettle) onSettle(); return; }
+        scale = SHORT; vel = 0;
+        apply();
+        start();
+      },
+      stretchTo: function (amount) { stop(); scale = 1 + amount; vel = 0; apply(); },
       release: function () { start(); },
-      stop: stop
+      stop: stop,
+      getScale: function () { return scale; }
     };
   }
 
@@ -4203,7 +4218,7 @@ if (window.gsap && !window.ScrollTrigger) {
       if (busy || !wobble) return;
       busy = true;
       if (readout) readout.textContent = '回弹中… 1.8Hz / ζ 0.5';
-      wobble.kick(0.06);
+      wobble.playExample();
     });
   })();
 
@@ -4490,7 +4505,7 @@ if (window.gsap && !window.ScrollTrigger) {
     function push() {
       if (busy || !wobble) return;
       busy = true;
-      wobble.kick(0.06);
+      wobble.playExample();
     }
     btn.addEventListener('click', push);
     var drag = { on: false, x: 0, y: 0, moved: false, id: null };
@@ -4525,7 +4540,7 @@ if (window.gsap && !window.ScrollTrigger) {
       onEnter: function () {
         if (!glass || reduceMotion || !wobble) return;
         busy = true;
-        wobble.kick(0.08);
+        wobble.playExample();
       }
     });
   })();
@@ -5022,7 +5037,7 @@ if (window.gsap && !window.ScrollTrigger) {
       onEnter: function () {
         if (reduceMotion) return;
         var w = window.__LG && window.__LG.springWobble;
-        if (w) w.kick(0.08);
+        if (w) w.playExample();
       }
     });
     gsap.from('.site-footer > *', {
