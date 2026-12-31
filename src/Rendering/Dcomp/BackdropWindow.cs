@@ -578,8 +578,8 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
-    /// <summary>玻璃区域平均亮度（0~1），自适应预设据此计算模糊与饱和度。</summary>
-    public event Action<double>? Luminance;
+    /// <summary>玻璃区域亮度采样（总体 + 水平 128 列），自适应预设据此计算材质、文字逐字反色。</summary>
+    public event Action<LuminanceSample>? Luminance;
 
     /// <summary>UI 线程调用：更新位置与参数（物理像素）。</summary>
     /// <summary>已经通过 Present 上屏的参数版本（单调不减）。</summary>
@@ -1760,7 +1760,7 @@ internal sealed class BackdropWindow : IDisposable
     private int _lumFailStreak;
     private long _lastLumFailLogAt;
 
-    /// <summary>把当前桌面副本的指定区域降采样到 5×5 并拷入暂存纹理，结果留待下一轮帧循环非阻塞取回。</summary>
+    /// <summary>把当前桌面副本的指定区域降采样到 128×5 并拷入暂存纹理，结果留待下一轮帧循环非阻塞取回。</summary>
     private unsafe void SampleRegionOnce(Rectangle region, BackdropStyle p, ID3D11ShaderResourceView source)
     {
         if (region.Width < 2 || region.Height < 2) return;
@@ -1771,7 +1771,7 @@ internal sealed class BackdropWindow : IDisposable
         {
             var desc = new Texture2DDescription
             {
-                Width = 5,
+                Width = LuminanceSample.ColumnCount,
                 Height = 5,
                 MipLevels = 1,
                 ArraySize = 1,
@@ -1786,7 +1786,7 @@ internal sealed class BackdropWindow : IDisposable
             _lumRtv = _device.CreateRenderTargetView(_lumTex);
             _lumStaging = _device.CreateTexture2D(new Texture2DDescription
             {
-                Width = 5,
+                Width = LuminanceSample.ColumnCount,
                 Height = 5,
                 MipLevels = 1,
                 ArraySize = 1,
@@ -1801,12 +1801,12 @@ internal sealed class BackdropWindow : IDisposable
 
         SetConstants(region, Array.Empty<GlassLayer>(), p, Vector2.Zero);
         _context.OMSetRenderTargets(_lumRtv!);
-        _context.RSSetViewport(new Viewport(0, 0, 5, 5));
+        _context.RSSetViewport(new Viewport(0, 0, LuminanceSample.ColumnCount, 5));
         _context.PSSetShader(_psDown);
         _context.PSSetShaderResource(0, source);
         _context.Draw(3, 0);
 
-        // 只把 5×5 结果拷进 staging 就返回，读回放到下一次调用再取。
+        // 只把 128×5 结果拷进 staging 就返回，读回放到下一次调用再取。
         // 直接 Map 会等 GPU 完成整条队列，而亮度采样频率提高到 70ms 之后，这个同步点
         // 恰好压在合成拍附近，把提交整体推后（实测平均拍后相位从 14ms 涨到 22ms）。
         _context.CopyResource(_lumStaging!, _lumTex);
@@ -1817,31 +1817,46 @@ internal sealed class BackdropWindow : IDisposable
     private long _lumPendingSince;
     private double _lumSurface;
 
-    /// <summary>非阻塞地取出上一次采样结果；未就绪返回 -1。GPU 还没算完时不得阻塞等待。</summary>
-    private unsafe double DrainLuminance()
+    /// <summary>非阻塞地取出上一次采样结果；未就绪返回 null。GPU 还没算完时不得阻塞等待。</summary>
+    /// <remarks>
+    /// 128×5 降采样的 128 列直接作为水平采样列返回，不再只取整块平均：
+    /// 同一行玻璃左亮右暗时，每个字符可按自身中心所在列独立决定黑字/白字。
+    /// </remarks>
+    private unsafe LuminanceSample? DrainLuminance()
     {
-        if (!_lumPending || _lumStaging == null) return -1;
+        if (!_lumPending || _lumStaging == null) return null;
 
         var mapped = _context.Map(_lumStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.DoNotWait);
-        if (mapped.DataPointer == IntPtr.Zero) return -1;
+        if (mapped.DataPointer == IntPtr.Zero) return null;
 
         try
         {
+            const int cols = LuminanceSample.ColumnCount;
+            const int rows = 5;
             double sum = 0;
-            for (var y = 0; y < 5; y++)
+            var colSum = new double[LuminanceSample.ColumnCount];
+            for (var y = 0; y < rows; y++)
             {
                 var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
-                for (var x = 0; x < 5; x++)
+                for (var x = 0; x < cols; x++)
                 {
                     var b = row[x * 4 + 0] / 255.0;
                     var g = row[x * 4 + 1] / 255.0;
                     var r = row[x * 4 + 2] / 255.0;
-                    sum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    var luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                    sum += luma;
+                    if (x < colSum.Length) colSum[x] += luma;
                 }
             }
 
             _lumPending = false;
-            return sum / 25.0;
+            var columns = new double[colSum.Length];
+            for (var x = 0; x < columns.Length; x++)
+            {
+                columns[x] = colSum[x] / rows;
+            }
+
+            return new LuminanceSample(sum / (rows * cols), columns);
         }
         finally
         {
@@ -1936,7 +1951,7 @@ internal sealed class BackdropWindow : IDisposable
             // 上一笔仍在途：先非阻塞试取一次，取不到且未超时就等下一轮循环开头统一处理。
             if (Environment.TickCount64 - _lumPendingSince < 250)
             {
-                double pendingRaw;
+                LuminanceSample? pendingRaw;
                 try
                 {
                     pendingRaw = DrainLuminance();
@@ -1947,7 +1962,7 @@ internal sealed class BackdropWindow : IDisposable
                     return;
                 }
 
-                if (pendingRaw < 0) return;
+                if (pendingRaw == null) return;
                 PublishSample(pendingRaw);
             }
             else
@@ -1961,7 +1976,7 @@ internal sealed class BackdropWindow : IDisposable
         var sw = Stopwatch.StartNew();
         while (true)
         {
-            double raw;
+            LuminanceSample? raw;
             try
             {
                 raw = DrainLuminance();
@@ -1972,7 +1987,7 @@ internal sealed class BackdropWindow : IDisposable
                 return;
             }
 
-            if (raw >= 0)
+            if (raw != null)
             {
                 PublishSample(raw);
                 return;
@@ -1998,7 +2013,7 @@ internal sealed class BackdropWindow : IDisposable
 
         if (!_lumPending) return;
 
-        double raw;
+        LuminanceSample? raw;
         try
         {
             raw = DrainLuminance();
@@ -2009,32 +2024,40 @@ internal sealed class BackdropWindow : IDisposable
             return;
         }
 
-        if (raw < 0) return;
+        if (raw == null) return;
         PublishSample(raw);
     }
 
     /// <summary>
-    /// 把一次 5×5 降采样的原始亮度换算为玻璃表面等效亮度并发布。
+    /// 把一次 128×5 降采样的原始亮度换算为玻璃表面等效亮度并发布。
     /// 不再做三点中位数：中位数要等满三个样本才对新值过半响应，等于再给文字换色加一拍延迟；
     /// 背景噪点已由文字取色的双阈值迟滞（0.60/0.42）和材质侧的 0.3s 平滑吸收。
     /// </summary>
-    private void PublishSample(double raw)
+    private void PublishSample(LuminanceSample raw)
     {
         // 着色器最后一步是 col = lerp(col, 1, Opacity)，玻璃表面会把背景整体向白色推。
-        // 判定必须使用叠加表面之后的等效亮度。
-        var lum = raw * (1.0 - _lumSurface) + _lumSurface;
-        PublishLuminance(lum);
+        // 判定必须使用叠加表面之后的等效亮度；分段样本也逐列做同样换算。
+        var columns = new double[raw.Columns.Length];
+        for (var i = 0; i < columns.Length; i++)
+        {
+            columns[i] = raw.Columns[i] * (1.0 - _lumSurface) + _lumSurface;
+        }
+
+        var lum = raw.Average * (1.0 - _lumSurface) + _lumSurface;
+        PublishLuminance(new LuminanceSample(lum, columns));
     }
 
-    private void PublishLuminance(double lum)
+    private void PublishLuminance(LuminanceSample sample)
     {
         if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 60)
         {
-            Diagnostics.Log($"[LUM] {lum:F3} n={_lumLogged}");
+            var c = sample.Columns;
+            var mid = c.Length / 2;
+            Diagnostics.Log($"[LUM] {sample.Average:F3} 列={c.Length} 首={c[0]:F2} 中={c[mid]:F2} 末={c[^1]:F2} n={_lumLogged}");
         }
         _lumLogged++;
         _lumFailStreak = 0;
-        Luminance?.Invoke(lum);
+        Luminance?.Invoke(sample);
     }
 
     private void LogLuminanceFailure(Exception ex)

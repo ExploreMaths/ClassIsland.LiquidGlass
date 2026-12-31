@@ -33,6 +33,11 @@ if ($Mode -eq 'bw') {
     if ($IntervalMs -lt 500) { $IntervalMs = 2000 }
 }
 
+# Mode = 'split'：静态左白右黑（在 40% 处切分，切过顶部时钟文本），用于验证同一 TextBlock 内逐字独立反色。
+if ($Mode -eq 'split') {
+    $script:palette = @([System.Drawing.Color]::FromArgb(255, 255, 255), [System.Drawing.Color]::FromArgb(0, 0, 0))
+}
+
 $script:index = 0
 $script:lastLog = [DateTime]::MinValue
 
@@ -56,6 +61,20 @@ $script:timer.Add_Tick({
     }
 })
 
+if ($Mode -eq 'split') {
+    $script:form.BackColor = [System.Drawing.Color]::FromArgb(0, 0, 0)
+    $script:form.Add_Paint({
+        param($sender, $e)
+        $w = $sender.ClientSize.Width
+        $h = $sender.ClientSize.Height
+        $split = [int]($w * 0.40)
+        $e.Graphics.FillRectangle([System.Drawing.Brushes]::White, 0, 0, $split, $h)
+        $e.Graphics.FillRectangle([System.Drawing.Brushes]::Black, $split, 0, $w - $split, $h)
+    })
+}
+
 $script:form.Show()
-$script:timer.Start()
+if ($Mode -ne 'split') {
+    $script:timer.Start()
+}
 [System.Windows.Forms.Application]::Run($script:form)

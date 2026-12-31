@@ -100,9 +100,9 @@ internal sealed class CpuGlassRenderer : IDisposable
         }
     }
 
-    public bool Render(int left, int top, int width, int height, GlassLayer[] bands, BackdropStyle p, out double luminance)
+    public bool Render(int left, int top, int width, int height, GlassLayer[] bands, BackdropStyle p, out LuminanceSample? luminance)
     {
-        luminance = -1;
+        luminance = null;
         if (bands.Length == 0 || width < 2 || height < 2)
         {
             _w = 0;
@@ -206,7 +206,7 @@ internal sealed class CpuGlassRenderer : IDisposable
             Composite(frame, width, height, hw, hh, bd, c, p, mode, minX, minY, maxX, maxY);
         }
 
-        // 5) 亮度（自适应前景/背景）
+        // 5) 亮度（自适应前景/背景）：总体平均 + 水平 128 列
         luminance = ComputeLuminance(frame, width, height, bd, p);
 
         LastMs = sw.Elapsed.TotalMilliseconds;
@@ -216,7 +216,7 @@ internal sealed class CpuGlassRenderer : IDisposable
         if ((now - _lastStatLog).TotalSeconds >= 5)
         {
             _lastStatLog = now;
-            Diagnostics.Log($"[CPU] 渲染 帧={_frames} 失败={_failFrames} 位图={width}×{height} 最近耗时={LastMs:F1}ms 平均={_avgMs:F1}ms 亮度={luminance:F2}");
+            Diagnostics.Log($"[CPU] 渲染 帧={_frames} 失败={_failFrames} 位图={width}×{height} 最近耗时={LastMs:F1}ms 平均={_avgMs:F1}ms 亮度={(luminance?.Average ?? -1):F2}");
         }
 
         return true;
@@ -786,7 +786,7 @@ internal sealed class CpuGlassRenderer : IDisposable
 
     // ===================== 亮度 =====================
 
-    private static double ComputeLuminance(byte[] frame, int width, int height, BandData[] bands, BackdropStyle p)
+    private static LuminanceSample ComputeLuminance(byte[] frame, int width, int height, BandData[] bands, BackdropStyle p)
     {
         // focus = 全部玻璃带的并集（窗口位图局部坐标），收回位图内
         int fx0 = width, fy0 = height, fx1 = 0, fy1 = 0;
@@ -822,13 +822,16 @@ internal sealed class CpuGlassRenderer : IDisposable
         var contrast = (float)p.Contrast;
         var bias = 0.5f - contrast * 0.5f + bright;
 
+        const int cols = LuminanceSample.ColumnCount;
+        const int rows = 5;
         double sum = 0;
-        for (var j = 0; j < 5; j++)
+        var colSum = new double[LuminanceSample.ColumnCount];
+        for (var j = 0; j < rows; j++)
         {
-            var py = sy + (j + 0.5f) / 5f * fh;
-            for (var i = 0; i < 5; i++)
+            var py = sy + (j + 0.5f) / rows * fh;
+            for (var i = 0; i < cols; i++)
             {
-                var px = sx + (i + 0.5f) / 5f * fw;
+                var px = sx + (i + 0.5f) / cols * fw;
                 var c = SampleFrame(frame, width, height, px - 0.5f, py - 0.5f)
                         + SampleFrame(frame, width, height, px, py)
                         + SampleFrame(frame, width, height, px - 1f, py)
@@ -841,13 +844,22 @@ internal sealed class CpuGlassRenderer : IDisposable
                 var b8 = MathF.Round(rgb.Z * 255f);
                 var g8 = MathF.Round(rgb.Y * 255f);
                 var r8 = MathF.Round(rgb.X * 255f);
-                sum += 0.2126 * (r8 / 255.0) + 0.7152 * (g8 / 255.0) + 0.0722 * (b8 / 255.0);
+                var lum = 0.2126 * (r8 / 255.0) + 0.7152 * (g8 / 255.0) + 0.0722 * (b8 / 255.0);
+                sum += lum;
+                if (i < colSum.Length) colSum[i] += lum;
             }
         }
 
-        var raw = sum / 25.0;
         var surface = Math.Clamp(p.SurfaceOpacity, 0.0, 1.0);
-        return raw * (1.0 - surface) + surface;
+        var columns = new double[colSum.Length];
+        for (var i = 0; i < columns.Length; i++)
+        {
+            var rawCol = colSum[i] / rows;
+            columns[i] = rawCol * (1.0 - surface) + surface;
+        }
+
+        var raw = sum / (rows * cols);
+        return new LuminanceSample(raw * (1.0 - surface) + surface, columns);
     }
 
     public void Dispose()
