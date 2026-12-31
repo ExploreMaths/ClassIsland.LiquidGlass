@@ -344,7 +344,7 @@ button{font:inherit;color:inherit}
   linear-gradient(160deg,#05252b,#0b4a49 48%,#123a33);}
 .lab-fallback-glass{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-  width:min(76vw,1180px);height:clamp(38px,4.26vw,62px);border-radius:999px;
+  width:min(76vw,1180px);height:auto;aspect-ratio:1037 / 64;border-radius:999px;
   border:1px solid rgba(255,255,255,.42);
   background:linear-gradient(180deg,rgba(255,255,255,.2),rgba(255,255,255,.06));
   backdrop-filter:blur(1px) saturate(1.35);-webkit-backdrop-filter:blur(1px) saturate(1.35);
@@ -786,7 +786,7 @@ button{font:inherit;color:inherit}
   .optics-lead{margin:16px 0 0;max-width:none;font-size:13px;line-height:1.85}
   .optics-stage{flex:none;display:flex;flex-direction:column;min-height:0}
   .optics-canvas-wrap{position:relative;inset:auto;height:48vh;min-height:310px;overflow:hidden}
-  .lab-fallback-glass{width:90%;height:26px}
+  .lab-fallback-glass{width:90%;height:auto}
   .lab-live{bottom:8%;font-size:8px;letter-spacing:.1em}
   .optics-annotations{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:16px 20px 0;position:static}
   .callout,.callout-stack .callout{position:static;max-width:none;padding:12px 13px;border-radius:15px;text-align:left!important;inset:auto}
@@ -1568,6 +1568,22 @@ button{font:inherit;color:inherit}
   .demo-stage{padding-top:22px}
   .demo-glass{height:27px!important;font-size:11px;padding:0!important;gap:6px}
   .preset-specs{gap:5px;margin-top:11px}
+}
+
+/* ============================================================
+   REAL-MACHINE GLASS PROPORTIONS
+   In the real ClassIsland.LiquidGlass screenshot the glass rows are
+   1037 × 64 capsules (aspect ≈ 16.2:1). Lock every UI glass to that
+   exact aspect ratio so a scaled web screenshot matches the real
+   glass pixel-for-pixel instead of guessing fixed px heights.
+   ============================================================ */
+.hero-glass,
+.demo-glass,
+.custom-glass,
+.specimen .specimen-glass,
+.spring-glass{
+  height:auto !important;
+  aspect-ratio:1037 / 64;
 }
 </style>
 </head>
@@ -3538,8 +3554,8 @@ if (window.gsap && !window.ScrollTrigger) {
     var d = opticsState.d;
     var W = opticsBgCanvas.width, H = opticsBgCanvas.height;
     var bw = Math.min(w * 0.76, 1180);
-    var bh = Math.max(38, Math.min(bw / 18.0, 62));
-    if (w < 600) { bw = Math.min(w * 0.9, 520); bh = Math.max(26, Math.min(bw / 14, 34)); }
+    if (w < 600) bw = Math.min(w * 0.9, 520);
+    var bh = bw * 64 / 1037; // same 1037:64 real-machine capsule ratio as every other glass
     if (opticsOverlay) opticsOverlay.style.width = bw + 'px';
     var band = { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
     var p = clamp(opticsState.progress, 0, 1);
