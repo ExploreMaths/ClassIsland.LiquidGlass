@@ -248,7 +248,7 @@ public static class SettingsProbe
         });
         Steps.Add(new Step
         {
-            Name = "关于子页导航渲染与侧边栏下拉四项菜单",
+            Name = "关于子页导航渲染（含 QQ 群号）与侧边栏下拉四项菜单",
             Apply = () =>
             {
                 splitNavErr = null;
@@ -275,6 +275,8 @@ public static class SettingsProbe
                 }
                 if (aboutPage == null) return "可视树中未找到关于页 LiquidGlassAboutSettingsPage";
                 if (!aboutPage.ProbeHasIcon) return "关于页未加载到 icon.png";
+                if (!aboutPage.GetVisualDescendants().OfType<TextBlock>().Any(t => t.Text == "1141985013"))
+                    return "关于页未找到 QQ 交流群群号 1141985013";
                 Diagnostics.Log($"[SettingsProbe] 关于页版本={aboutPage.ProbeVersion}");
 
                 FluentAvalonia.UI.Controls.NavigationViewItem? parentItem = null;
@@ -476,6 +478,41 @@ public static class SettingsProbe
             Name = "边缘折射",
             Apply = () => _settings.EdgeRefraction = !edge,
             Verify = () => _surfaceVersion()
+        });
+
+        var weatherModeOrig = _settings.WeatherIconColorMode;
+        Restore.Add(() => _settings.WeatherIconColorMode = weatherModeOrig);
+        var weatherSelfResult = (string?)"not-run";
+        Steps.Add(new Step
+        {
+            Name = "天气图标反色/跟随管线自检（Issue #11）",
+            Apply = () =>
+            {
+                weatherSelfResult = LiquidGlassSurface.ProbeWeatherIconPipelineSelfTest();
+            },
+            Settle = 2,
+            Verify = () => weatherSelfResult
+        });
+        Steps.Add(new Step
+        {
+            Name = "天气图标颜色模式实时生效（Issue #11）",
+            Apply = () =>
+            {
+                _settings.WeatherIconColorMode = weatherModeOrig == "default" ? "invert" : "default";
+            },
+            Settle = 2,
+            Verify = () =>
+            {
+                var s = LiquidGlassSurface.Current;
+                if (s == null) return "玻璃控件不存在";
+                var mode = _settings.WeatherIconColorMode;
+                var err = s.ProbeSyncAndVerifyWeatherIcons();
+                if (err != null) return err;
+                if (s.ProbeLastWeatherMode != mode) return $"天气图标模式未同步：{s.ProbeLastWeatherMode} != {mode}";
+                _settings.WeatherIconColorMode = weatherModeOrig;
+                s.SyncWeatherIconsProbeNow();
+                return s.ProbeLastWeatherMode == weatherModeOrig ? null : "恢复默认天气配色失败";
+            }
         });
 
         // 启用开关会销毁并重建玻璃窗口，放在最后，且留出足够的重建时间。

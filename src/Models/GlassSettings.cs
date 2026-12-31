@@ -20,6 +20,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _maxRenderScaleAuto = true;
     private double _refractionHeight = 12;
     private double _refractionAmount = 24;
+    private double _glassThickness = 100;
 
     private bool _depthEffect = false;
     private bool _chromaticAberration = false;
@@ -41,6 +42,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _adaptiveForeground = true;
     private string _adaptiveTextTransition = "instant";
     private string _adaptiveBackgroundTransition = "smooth";
+    private string _weatherIconColorMode = "default";
     private string _logShareRoute = "auto";
     private string _preset = GlassPresets.Adaptive;
     private bool _edgeReflection = true;
@@ -112,6 +114,16 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _refractionAmount;
         set => Set(ref _refractionAmount, value);
+    }
+
+    /// <summary>
+    /// 玻璃白边厚度（基准边光宽度的百分比，50~100）。默认 100 即最粗；
+    /// 直通与非直通共用同一条边光，按同一公式渲染，白边像素一致。
+    /// </summary>
+    public double GlassThickness
+    {
+        get => _glassThickness;
+        set => Set(ref _glassThickness, Math.Clamp(value, 50, 100));
     }
 
     public bool DepthEffect
@@ -313,6 +325,9 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public double ActiveRefractionAmount =>
         IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionAmount ?? _refractionAmount);
+    /// <summary>玻璃白边粗细倍率：50% 为基准宽度 1×，100% 为 2×，直通与非直通共用。</summary>
+    [JsonIgnore]
+    public double ActiveStrokeThicknessScale => Math.Clamp(_glassThickness, 50, 100) / 50.0;
     [JsonIgnore]
     public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
     [JsonIgnore]
@@ -371,6 +386,18 @@ public class GlassSettings : INotifyPropertyChanged
     }
 
     /// <summary>
+    /// 天气图标颜色模式（Issue #11）：default=跟随所在文字颜色（自适应文字开启时随玻璃明暗变白/黑，
+    /// 雨天图标保持蓝色并在深色背景下以同色相提亮；遮罩内跟随遮罩文字对比色；自适应文字关闭时保持宿主配色）；
+    /// invert=与文字反色；white/black=固定纯白/纯黑。旧配置里的 follow 归一化为 default。
+    /// 作用于所有天气图标（主界面与逐小时天气预报弹窗的 WeatherPackIconControl），不影响其他组件。
+    /// </summary>
+    public string WeatherIconColorMode
+    {
+        get => _weatherIconColorMode;
+        set => Set(ref _weatherIconColorMode, NormalizeWeatherIconMode(value));
+    }
+
+    /// <summary>
     /// 日志上传路线：auto 按网络可达性依次尝试各匿名通道，
     /// 或固定为 filebin、qu.ax、gofile 之一。上传弹窗每次打开保留上次选择。
     /// </summary>
@@ -389,6 +416,9 @@ public class GlassSettings : INotifyPropertyChanged
 
     private static string NormalizeTransition(string? value) =>
         string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
+
+    private static string NormalizeWeatherIconMode(string? value) =>
+        value is "invert" or "white" or "black" ? value : "default";
 
     private static string NormalizeLogRoute(string? value) =>
         value is "filebin" or "qu.ax" or "gofile" ? value : "auto";

@@ -308,6 +308,7 @@ public sealed class LiquidGlassSurface : Control
 
         Current = this;
         SettingsProbe.StartIfRequested();
+        WeatherHourlyProbe.StartIfRequested();
     }
 
     /// <summary>诊断用：输出主窗口中每条文字的颜色、透明度与可用状态。</summary>
@@ -378,6 +379,7 @@ public sealed class LiquidGlassSurface : Control
         _timer = null;
         RestoreForeground();
         RestorePatchedText();
+        RestorePatchedWeatherIcons();
 
         base.OnDetachedFromVisualTree(e);
     }
@@ -2138,8 +2140,327 @@ public sealed class LiquidGlassSurface : Control
         _splitTextStates.Remove(tb);
     }
 
+
+    // ================= 天气图标颜色模式（Issue #11） =================
+
+    private sealed class WeatherIconPatch
+    {
+        public required WeakReference<Control> Target { get; init; }
+        public required IBrush? Original { get; set; }
+        public required IBrush? Applied { get; set; }
+    }
+
+    private readonly List<WeatherIconPatch> _patchedWeatherIcons = new();
+    private static readonly Dictionary<Type, System.Reflection.PropertyInfo?> WeatherFgPropCache = new();
+    private string _lastWeatherIconSyncKey = "";
+    private int _probeLastWeatherIconFound;
+    private string _probeLastWeatherMode = "default";
+
+    /// <summary>最近一次同步发现的天气图标控件数量（供 E2E 探针读取）。</summary>
+    public int ProbeLastWeatherIconFound => _probeLastWeatherIconFound;
+    public string ProbeLastWeatherMode => _probeLastWeatherMode;
+
+    private static System.Reflection.PropertyInfo? GetWeatherForegroundProperty(Type type)
+    {
+        if (WeatherFgPropCache.TryGetValue(type, out var cached)) return cached;
+        System.Reflection.PropertyInfo? prop = null;
+        try
+        {
+            var p = type.GetProperty("Foreground");
+            if (p != null && p.CanRead && p.CanWrite && typeof(IBrush).IsAssignableFrom(p.PropertyType))
+            {
+                prop = p;
+            }
+        }
+        catch { }
+        WeatherFgPropCache[type] = prop;
+        return prop;
+    }
+
+    private static Color ResolveWeatherIconColor(string mode, double level)
+    {
+        bool wantWhite = level >= 0.5;
+        return mode switch
+        {
+            "follow" => wantWhite ? Colors.White : Colors.Black,
+            "invert" => wantWhite ? Colors.Black : Colors.White,
+            "white" => Colors.White,
+            "black" => Colors.Black,
+            _ => wantWhite ? Colors.White : Colors.Black
+        };
+    }
+
+    private static readonly IBrush WeatherWhiteBrush = new SolidColorBrush(Colors.White);
+    private static readonly IBrush WeatherBlackBrush = new SolidColorBrush(Colors.Black);
+    // 雨天天气图标的语义蓝：浅色背景沿用上游浅色主题的 Blue（#0000FF）；
+    // 深色背景提亮时保留更多绿色分量（#4D7DFF），避免 R=G 的提亮蓝在暗底上偏紫，
+    // 也避免 DeepSkyBlue 那样偏青导致观感差异过大。
+    private static readonly Color WeatherRainyLightColor = Color.FromRgb(0, 0, 255);
+    private static readonly Color WeatherRainyDarkColor = Color.FromRgb(77, 125, 255);
+    private static readonly IBrush WeatherRainyLightBrush = new SolidColorBrush(WeatherRainyLightColor);
+    private static readonly IBrush WeatherRainyDarkBrush = new SolidColorBrush(WeatherRainyDarkColor);
+
+    private static IBrush GetWeatherBrushForColor(Color color)
+    {
+        if (color == Colors.White) return WeatherWhiteBrush;
+        if (color == Colors.Black) return WeatherBlackBrush;
+        if (color == WeatherRainyDarkColor) return WeatherRainyDarkBrush;
+        if (color == WeatherRainyLightColor) return WeatherRainyLightBrush;
+        return new SolidColorBrush(color);
+    }
+
+    private static void SetWeatherControlBrush(Control ctrl, System.Reflection.PropertyInfo prop, IBrush brush)
+    {
+        prop.SetValue(ctrl, brush);
+        TextElement.SetForeground(ctrl, brush);
+    }
+
+    /// <summary>
+    /// 判断控件是否属于宿主允许着色（AllowColor=true）的雨天天气图标。
+    /// 这类图标（如下雨时的逐小时预报图标）保持语义蓝色，不跟随文字压成黑白。
+    /// </summary>
+    private static bool IsRainyWeatherIcon(Control ctrl)
+    {
+        for (var p = ctrl.GetVisualParent(); p != null; p = p.GetVisualParent())
+        {
+            if (p is not Control pc || pc.GetType().Name != "WeatherPackIconControl") continue;
+            try
+            {
+                var allowProp = pc.GetType().GetProperty("AllowColor");
+                if (allowProp?.GetValue(pc) is bool allow && !allow)
+                {
+                    return false;
+                }
+
+                var name = pc.GetType().GetProperty("WeatherName")?.GetValue(pc) as string;
+                return !string.IsNullOrEmpty(name) && (name.Contains('雨') || name == "飑");
+            }
+            catch
+            {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// 单个天气图标控件的目标色：遮罩内的图标跟随遮罩文字对比色，其余跟随岛行自适应前景档位。
+    /// 默认模式下雨天图标保留语义蓝（浅底普通蓝、深底更亮的深色模式蓝）；其余图标与文字同色。
+    /// </summary>
+    private Color ResolveWeatherIconColorForControl(string mode, Control ctrl)
+    {
+        var tier = IsInsideAccentMask(ctrl) ? AccentForegroundTier() : _appliedGray;
+        if (mode == "default" && IsRainyWeatherIcon(ctrl))
+        {
+            return tier >= 0.5 ? WeatherRainyDarkColor : WeatherRainyLightColor;
+        }
+        return ResolveWeatherIconColor(mode == "default" ? "follow" : mode, tier);
+    }
+
+    private void SyncWeatherIconForeground()
+    {
+        var mode = _settings.WeatherIconColorMode;
+        var fixedMode = mode is "white" or "black";
+
+        // 自适应文字关闭且选择了默认/跟随/反色时，没有可跟随的档位，保持宿主原配色；
+        // 固定纯白/纯黑属于显式覆盖，自适应文字关闭时仍应生效。
+        if (!fixedMode && !_settings.ActiveAdaptiveForeground)
+        {
+            if (_patchedWeatherIcons.Count > 0)
+            {
+                RestorePatchedWeatherIcons();
+                Diagnostics.Log("[WEATHER-ICON] 自适应文字关闭，已恢复宿主原配色");
+            }
+            _probeLastWeatherMode = mode;
+            return;
+        }
+
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return;
+
+        var containers = top.GetVisualDescendants().OfType<Control>()
+            .Where(c => c.GetType().Name == "WeatherPackIconControl")
+            .ToList();
+        var icons = CollectWeatherIconControls(containers);
+
+        int changed = 0;
+        int checkedIcons = 0;
+        Color? firstColor = null;
+        foreach (var ctrl in icons)
+        {
+            var prop = GetWeatherForegroundProperty(ctrl.GetType());
+            if (prop == null) continue;
+
+            // 固定色不需要等待亮度采样；跟随/反色模式在尚未拿到档位时跳过非遮罩图标，
+            // 遮罩内图标仍可先按遮罩自身对比色落地。
+            var inMask = IsInsideAccentMask(ctrl);
+            if (!fixedMode && !inMask && _appliedGray < 0) continue;
+
+            var color = ResolveWeatherIconColorForControl(mode, ctrl);
+            firstColor ??= color;
+            checkedIcons++;
+            var cur = prop.GetValue(ctrl) as IBrush;
+
+            var entry = _patchedWeatherIcons.FirstOrDefault(e =>
+                e.Target.TryGetTarget(out var t) && ReferenceEquals(t, ctrl));
+            if (entry == null)
+            {
+                entry = new WeatherIconPatch
+                {
+                    Target = new WeakReference<Control>(ctrl),
+                    Original = cur ?? TextElement.GetForeground(ctrl),
+                    Applied = null
+                };
+                _patchedWeatherIcons.Add(entry);
+            }
+            else if (entry.Applied != null && !ReferenceEquals(cur, entry.Applied))
+            {
+                entry.Original = cur;
+            }
+
+            var brush = GetWeatherBrushForColor(color);
+            if (cur is ISolidColorBrush sb && sb.Color == color && ReferenceEquals(cur, entry.Applied))
+            {
+                continue;
+            }
+
+            SetWeatherControlBrush(ctrl, prop, brush);
+            entry.Applied = brush;
+            changed++;
+        }
+
+        if (_patchedWeatherIcons.Count > 160)
+        {
+            _patchedWeatherIcons.RemoveAll(e => !e.Target.TryGetTarget(out _));
+        }
+
+        _probeLastWeatherIconFound = checkedIcons;
+        _probeLastWeatherMode = mode;
+        var cc = firstColor ?? Colors.Transparent;
+        string key = $"{mode}|{cc}|{_appliedGray:0.0}|{AccentForegroundTier():0.0}|{icons.Count}";
+        if (key != _lastWeatherIconSyncKey)
+        {
+            _lastWeatherIconSyncKey = key;
+            Diagnostics.Log($"[WEATHER-ICON] 模式={mode} 目标色=#{cc.R:X2}{cc.G:X2}{cc.B:X2} 图标控件={checkedIcons} 本次改写={changed} 容器={containers.Count}");
+        }
+    }
+
+    private static List<Control> CollectWeatherIconControls(List<Control> containers)
+    {
+        var list = new List<Control>();
+        foreach (var container in containers)
+        {
+            foreach (var d in container.GetVisualDescendants())
+            {
+                if (d is Control c)
+                {
+                    list.Add(c);
+                }
+            }
+        }
+        return list.Distinct().ToList();
+    }
+
+    private void RestorePatchedWeatherIcons()
+    {
+        foreach (var entry in _patchedWeatherIcons)
+        {
+            if (!entry.Target.TryGetTarget(out var ctrl)) continue;
+            try
+            {
+                var prop = GetWeatherForegroundProperty(ctrl.GetType());
+                if (prop != null && entry.Original != null)
+                {
+                    SetWeatherControlBrush(ctrl, prop, entry.Original);
+                }
+                else
+                {
+                    ctrl.ClearValue(TextElement.ForegroundProperty);
+                }
+            }
+            catch { }
+        }
+        _patchedWeatherIcons.Clear();
+    }
+
+    public void SyncWeatherIconsProbeNow() => SyncWeatherIconForeground();
+
+    /// <summary>E2E 探针：立即在当前可视树上跑一次天气图标颜色同步并校验所有找到图标颜色已到位。</summary>
+    public string? ProbeSyncAndVerifyWeatherIcons()
+    {
+        SyncWeatherIconForeground();
+        string mode = _settings.WeatherIconColorMode;
+        var fixedMode = mode is "white" or "black";
+        if (!fixedMode && !_settings.ActiveAdaptiveForeground) return null;
+        var top = TopLevel.GetTopLevel(this);
+        if (top == null) return "无窗口";
+        var containers = top.GetVisualDescendants().OfType<Control>()
+            .Where(c => c.GetType().Name == "WeatherPackIconControl").ToList();
+        var icons = CollectWeatherIconControls(containers);
+        int checkedCount = 0;
+        foreach (var ctrl in icons)
+        {
+            var prop = GetWeatherForegroundProperty(ctrl.GetType());
+            if (prop == null) continue;
+            var inMask = IsInsideAccentMask(ctrl);
+            if (!fixedMode && !inMask && _appliedGray < 0) continue;
+            var expected = ResolveWeatherIconColorForControl(mode, ctrl);
+            if (prop.GetValue(ctrl) is ISolidColorBrush sb)
+            {
+                checkedCount++;
+                if (sb.Color != expected)
+                    return $"图标 {ctrl.GetType().Name} 颜色为 #{sb.Color.R:X2}{sb.Color.G:X2}{sb.Color.B:X2}，期望 #{expected.R:X2}{expected.G:X2}{expected.B:X2}";
+            }
+        }
+        _probeLastWeatherIconFound = checkedCount;
+        return null;
+    }
+
+    /// <summary>
+    /// E2E 探针（确定性、不依赖实时天气数据）：用真实 Avalonia 控件验证四种模式在亮/暗档位下的
+    /// 目标色计算、LocalValue 覆盖父容器 TextElement.Foreground 继承色、以及恢复原画刷。
+    /// </summary>
+    public static string? ProbeWeatherIconPipelineSelfTest()
+    {
+        var parent = new StackPanel();
+        TextElement.SetForeground(parent, new SolidColorBrush(Colors.Crimson));
+        var child = new TextBlock { Text = "w", Foreground = new SolidColorBrush(Colors.Gray) };
+        parent.Children.Add(child);
+        var prop = GetWeatherForegroundProperty(child.GetType());
+        if (prop == null) return "TextBlock.Foreground 属性不可用";
+
+        var orig = (IBrush?)prop.GetValue(child);
+        try
+        {
+            foreach (string mode in new[] { "default", "invert", "white", "black" })
+            {
+                foreach (double level in new[] { 0.9, 0.1 })
+                {
+                    var target = ResolveWeatherIconColor(mode, level);
+                    var brush = new SolidColorBrush(target);
+                    SetWeatherControlBrush(child, prop, brush);
+                    var got = (prop.GetValue(child) as ISolidColorBrush)?.Color;
+                    if (got != target)
+                        return $"自检失败：mode={mode} level={level} 得 {got} 期望 {target}";
+                    if (child.Foreground is not ISolidColorBrush fb || fb.Color != target)
+                        return $"自检失败：TextElement 前景未同步 mode={mode}";
+                }
+            }
+
+            SetWeatherControlBrush(child, prop, orig!);
+            if (!ReferenceEquals(prop.GetValue(child), orig))
+                return "恢复原画刷失败（引用不一致）";
+            return null;
+        }
+        finally
+        {
+            SetWeatherControlBrush(child, prop, orig!);
+        }
+    }
+
     private void SyncTextForeground()
     {
+        SyncWeatherIconForeground();
         if (!_settings.ActiveAdaptiveForeground)
         {
             RestorePatchedText();
@@ -3232,6 +3553,7 @@ public sealed class LiquidGlassSurface : Control
         bstyle = new BackdropStyle(
             CornerRadius: rects[0].Radius * scale,
             RefractionHeight: style.RefractionHeight * scale,
+            StrokeThicknessScale: style.StrokeThicknessScale,
             RefractionAmount: style.RefractionAmount * scale,
             BlurRadius: style.BlurRadius * scale,
             Saturation: style.Saturation,
@@ -3292,6 +3614,7 @@ public sealed class LiquidGlassSurface : Control
         // 预设优先：选择 transparent / surface / adaptive 时，用户填写的数值不参与计算。
         _style.RefractionHeight = _settings.ActiveRefractionHeight;
         _style.RefractionAmount = _settings.ActiveRefractionAmount;
+        _style.StrokeThicknessScale = _settings.ActiveStrokeThicknessScale;
         _style.BlurRadius = _settings.ActiveBlurRadius;
         _style.Saturation = _settings.ActiveSaturation;
 

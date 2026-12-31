@@ -549,6 +549,8 @@ jobs:
           # 设置项实时性探针：等前面的延迟与交互门禁跑完、标志文件出现后才逐项改设置，
           # 每项都在下一拍校验参数版本是否递增，结束时还原。
           $env:LG_SETTINGS_PROBE = (Resolve-Path "out").Path + "\settings-probe.flag"
+          # 逐小时天气预报天气图标反色回归探针（Issue #11）：真实触发提醒，校验遮罩与覆盖层图标颜色。
+          $env:LG_WEATHER_HOURLY_PROBE = (Resolve-Path "out").Path + "\weather-hourly-probe.flag"
           # 设置页整页截图：离屏渲染，方便对照真实设置项挑图标。
           $env:LG_SETTINGS_SHOT = (Resolve-Path "out").Path + "\settings-shot.flag"
           $env:LG_SETTINGS_SHOT_OUT = (Resolve-Path "out").Path + "\settings-page.png"
@@ -1161,6 +1163,102 @@ jobs:
           }
           if (-not (Test-Path $sideReal) -or (Get-Item $sideReal).Length -lt 10000) { throw '侧栏真实截图未生成或疑似空白' }
           Write-Host ("PASS: 侧边栏真实截图已生成（" + (Get-Item $sideReal).Length + " 字节）")
+
+          # Issue #11 回归：真实触发逐小时天气预报提醒，校验遮罩 1 图标与覆盖层 6 个逐小时图标的颜色自动跟随。
+          $weatherFlag = Join-Path (Resolve-Path "out").Path 'weather-hourly-probe.flag'
+          New-Item -ItemType File -Force $weatherFlag | Out-Null
+          $wDeadline = (Get-Date).AddSeconds(60)
+          $wVerdict = $null
+          while ((Get-Date) -lt $wDeadline) {
+            $wLines = @(Select-String -Path $log.FullName -Pattern '\[WeatherHourlyProbe\]')
+            $wVerdict = $wLines | Where-Object { $_.Line -match '\[WeatherHourlyProbe\] (PASS|FAIL)' } | Select-Object -Last 1
+            if ($wVerdict) { break }
+            Start-Sleep -Seconds 1
+          }
+          @(Select-String -Path $log.FullName -Pattern '\[WeatherHourlyProbe\]') | ForEach-Object { Write-Host $_.Line }
+          if (-not $wVerdict) { throw '逐小时天气预报天气图标探针没有输出结论（60s 超时）' }
+          if ($wVerdict.Line -notmatch '\[WeatherHourlyProbe\] PASS') { throw ("逐小时天气预报天气图标仍未自动变色：{0}" -f $wVerdict.Line) }
+          Write-Host 'PASS: 逐小时天气预报天气图标在遮罩与覆盖层中均随文字颜色自动变色'
+      - name: 截取逐小时天气预报反色图（Issue #11）
+        if: always() && github.event.inputs.render == 'cpu'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
+          $log = Get-ChildItem $dir -Filter 'liquidglass-diag-*.log' -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $log) { throw '没有诊断日志，无法读取逐小时天气预报探针输出' }
+
+          Add-Type -AssemblyName System.Windows.Forms
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -Namespace U32 -Name W -MemberDefinition @'
+          [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr h, int c);
+          [DllImport("user32.dll")] public static extern bool SetWindowPos(System.IntPtr h, System.IntPtr a, int x, int y, int cx, int cy, uint f);
+          '@
+          function RaiseCiWindow() {
+            Get-Process -Name ClassIsland -ErrorAction SilentlyContinue | ForEach-Object {
+              if ($_.MainWindowHandle -ne 0) {
+                [U32.W]::ShowWindow($_.MainWindowHandle, 9) | Out-Null
+                [U32.W]::SetWindowPos($_.MainWindowHandle, -1, 0, 0, 0, 0, 0x0043) | Out-Null
+              }
+            }
+          }
+          function Shot($name) {
+            $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
+            $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
+            $bmp.Save("out/$name", [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose(); $bmp.Dispose()
+          }
+          function CropTop($src, $dst, $height) {
+            $bmp = [System.Drawing.Bitmap]::FromFile((Resolve-Path "out/$src").Path)
+            $ch = [Math]::Min($height, $bmp.Height)
+            $rect = New-Object System.Drawing.Rectangle(0, 0, $bmp.Width, $ch)
+            $crop = $bmp.Clone($rect, $bmp.PixelFormat)
+            $crop.Save((Join-Path (Resolve-Path "out").Path $dst), [System.Drawing.Imaging.ImageFormat]::Png)
+            $crop.Dispose(); $bmp.Dispose()
+          }
+          function WaitLog($pattern, $seconds) {
+            $deadline = (Get-Date).AddSeconds($seconds)
+            while ((Get-Date) -lt $deadline) {
+              if (Select-String -Path $log.FullName -Pattern $pattern -Quiet -ErrorAction SilentlyContinue) { return $true }
+              Start-Sleep -Milliseconds 200
+            }
+            return $false
+          }
+
+          Remove-Item (Join-Path (Resolve-Path "out").Path 'weather-hourly-probe.flag') -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path (Resolve-Path "out").Path 'weather-hourly-mask.png') -ErrorAction SilentlyContinue
+          Remove-Item (Join-Path (Resolve-Path "out").Path 'weather-hourly-overlay.png') -ErrorAction SilentlyContinue
+          $weatherFlag = Join-Path (Resolve-Path "out").Path 'weather-hourly-probe.flag'
+          RaiseCiWindow
+          New-Item -ItemType File -Force $weatherFlag | Out-Null
+
+          if (-not (WaitLog '\[WeatherHourlyProbe\] 遮罩可见' 25)) { throw '等待逐小时天气预报遮罩阶段超时' }
+          Start-Sleep -Milliseconds 400; RaiseCiWindow; Shot 'weather-hourly-mask.png'
+          Write-Host 'PASS: 已截取逐小时天气预报遮罩阶段（主色遮罩 + 1 个天气图标）'
+
+          if (-not (WaitLog '\[WeatherHourlyProbe\] 覆盖层可见' 25)) { throw '等待逐小时天气预报覆盖层阶段超时' }
+          Start-Sleep -Milliseconds 600; RaiseCiWindow; Shot 'weather-hourly-overlay.png'
+          CropTop 'weather-hourly-overlay.png' 'weather-hourly-overlay-top.png' 360
+          Write-Host 'PASS: 已截取逐小时天气预报覆盖层（6 个逐小时天气图标）'
+
+          $deadline = (Get-Date).AddSeconds(15)
+          $verdict = $null
+          while ((Get-Date) -lt $deadline) {
+            $lines = @(Select-String -Path $log.FullName -Pattern '\[WeatherHourlyProbe\]')
+            $verdict = $lines | Where-Object { $_.Line -match '\[WeatherHourlyProbe\] (PASS|FAIL)' } | Select-Object -Last 1
+            if ($verdict) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          $lines | ForEach-Object { Write-Host $_.Line }
+          if (-not $verdict) { throw '逐小时天气预报天气图标探针没有输出结论' }
+          if ($verdict.Line -notmatch '\[WeatherHourlyProbe\] PASS') { throw ("逐小时天气预报天气图标仍未自动变色：{0}" -f $verdict.Line) }
+          foreach ($f in @('weather-hourly-mask.png', 'weather-hourly-overlay.png', 'weather-hourly-overlay-top.png')) {
+            $path = Join-Path (Resolve-Path "out").Path $f
+            if (-not (Test-Path $path) -or (Get-Item $path).Length -lt 10000) { throw "截图未生成或疑似空白：$f" }
+          }
+
       - name: Check compositor pacing
         if: always() && github.event.inputs.render != 'cpu'
         shell: pwsh
