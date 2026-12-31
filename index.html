@@ -1514,6 +1514,56 @@ button{font:inherit;color:inherit}
   .real-ui-img{width:95%}
   .glass-ui-dual .real-ui-img,.specimen-glass > .real-ui-img,.evidence .specimen-glass > .adaptive-ui > .real-ui-img,.demo-glass > .real-ui-img,.custom-glass > .real-ui-img,.spring-glass > .real-ui-img{width:95%}
 }
+
+/* ============================================================
+   PRESETS — sticky tab bar + horizontal carousel
+   ============================================================ */
+.presets-pin > .presets-head{position:absolute;top:92px;left:var(--pad);right:var(--pad);width:auto;display:block;pointer-events:none;z-index:20}
+.presets-tabbar{
+  position:absolute;top:92px;right:var(--pad);z-index:30;max-width:70%;display:flex;justify-content:flex-end;pointer-events:auto;
+  padding:6px 14px;border-radius:999px;background:rgba(10,12,24,.56);border:1px solid rgba(255,255,255,.11);
+  backdrop-filter:blur(16px) saturate(1.25);-webkit-backdrop-filter:blur(16px) saturate(1.25);
+  box-shadow:0 10px 30px rgba(0,0,0,.22);
+}
+.presets-tabs{display:flex;align-items:center;gap:6px;flex-wrap:nowrap;justify-content:flex-end;max-width:none;overflow-x:auto;scrollbar-width:none;padding:2px}
+.presets-tabs::-webkit-scrollbar{display:none}
+.presets-pin > .presets-tabbar{position:absolute}
+.presets-pin > .presets-track{position:relative;z-index:1}
+
+@media (max-width:900px){
+  .presets{height:auto!important;overflow:visible;background:#06070f}
+  .presets-pin{height:auto!important;overflow:visible!important;display:block!important;padding:0 0 18px}
+  .presets-pin > .presets-head{position:relative!important;top:auto!important;left:auto!important;right:auto!important;width:auto;padding:96px 20px 0;display:block;z-index:1}
+  .presets-pin > .presets-tabbar{
+    position:sticky!important;top:62px;left:auto!important;right:auto!important;z-index:60;max-width:none;width:auto;
+    margin:16px 0 0;padding:10px 20px 9px;display:block;border-radius:0;box-shadow:none;
+    background:rgba(6,7,15,.92);backdrop-filter:blur(16px) saturate(1.3);-webkit-backdrop-filter:blur(16px) saturate(1.3);
+    border-top:1px solid rgba(255,255,255,.07);border-bottom:1px solid rgba(255,255,255,.10);
+  }
+  .presets-tabs{justify-content:flex-start;flex-wrap:nowrap;max-width:none;overflow-x:auto;padding:0;gap:6px;-webkit-overflow-scrolling:touch}
+  .presets-track{
+    display:flex!important;flex-direction:row!important;align-items:stretch!important;
+    width:100%!important;max-width:100%;height:auto!important;
+    padding:22px 20px 34px!important;margin-top:0!important;gap:14px!important;
+    overflow-x:auto!important;overflow-y:hidden!important;scroll-snap-type:x mandatory;
+    -webkit-overflow-scrolling:touch;scrollbar-width:none;scroll-padding-left:20px;
+    transform:none!important;will-change:auto;
+  }
+  .presets-track::-webkit-scrollbar{display:none}
+  .preset-slide{
+    flex:0 0 min(86vw,360px)!important;width:min(86vw,360px)!important;
+    height:auto!important;min-height:520px;
+    scroll-snap-align:start;scroll-snap-stop:always;
+    transform:none!important;opacity:1!important;z-index:auto!important;
+    border-radius:24px;padding:24px 20px;
+  }
+  .preset-slide .preset-head,.preset-slide .preset-desc,.preset-slide .demo-stage{transform:none!important;opacity:1!important;skewY:0!important}
+  .preset-head h3{font-size:clamp(2.2rem,11vw,3rem)}
+  .preset-desc{font-size:12.5px;max-width:none;margin-top:10px}
+  .demo-stage{padding-top:22px}
+  .demo-glass{height:32px!important;font-size:11px;padding:0!important;gap:6px}
+  .preset-specs{gap:5px;margin-top:11px}
+}
 </style>
 </head>
 <body>
@@ -1783,6 +1833,9 @@ button{font:inherit;color:inherit}
         <span class="sec-mark">03 / 预设</span>
         <h2 class="presets-title">五档材质，<br>一种<em>光学</em>。</h2>
       </div>
+    </div>
+
+    <div class="presets-tabbar" id="presetTabbar">
       <div class="presets-tabs" id="presetTabs" role="tablist" aria-label="材质预设">
         <button class="preset-tab is-active" data-index="0" role="tab" aria-selected="true" type="button">Transparent</button>
         <button class="preset-tab" data-index="1" role="tab" aria-selected="false" type="button">Surface</button>
@@ -1834,6 +1887,7 @@ button{font:inherit;color:inherit}
 
       <!-- 03 Adaptive -->
       <article class="preset-slide" data-index="2" data-name="Adaptive">
+        <img id="adaptiveWallpaper" crossorigin="anonymous" hidden src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/BC8bby55lo9yf3xj5xgcKbQgnib" alt="">
         <canvas class="slide-bg-canvas" aria-hidden="true"></canvas>
         <div class="preset-head">
           <span class="preset-no">03</span>
@@ -1856,6 +1910,7 @@ button{font:inherit;color:inherit}
 
       <!-- 04 Adaptive Full -->
       <article class="preset-slide" data-index="3" data-name="Adaptive Full">
+        <img id="adaptiveFullWallpaper" crossorigin="anonymous" hidden src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/STXFblMIho3qWuxg1PVcslbgnk5" alt="">
         <canvas class="slide-bg-canvas" aria-hidden="true"></canvas>
         <div class="preset-head">
           <span class="preset-no">04</span>
@@ -2844,6 +2899,16 @@ if (window.gsap && !window.ScrollTrigger) {
     gv.addColorStop(1, 'rgba(7,6,16,.70)');
     ctx.fillStyle = gv; ctx.fillRect(0, 0, w, h);
   }
+  function drawSplitTopScrim(ctx, w, h) {
+    /* keep white preset copy legible over the bright half, fading smoothly to clear above the demo glass */
+    var gv = ctx.createLinearGradient(0, 0, 0, h);
+    gv.addColorStop(0, 'rgba(5,7,16,.58)');
+    gv.addColorStop(.24, 'rgba(5,7,16,.34)');
+    gv.addColorStop(.50, 'rgba(5,7,16,.10)');
+    gv.addColorStop(.64, 'rgba(5,7,16,0)');
+    gv.addColorStop(1, 'rgba(5,7,16,0)');
+    ctx.fillStyle = gv; ctx.fillRect(0, 0, w, h);
+  }
   function drawCover(ctx, img, w, h, posY) {
     var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
     if (!iw || !ih) return false;
@@ -2897,7 +2962,13 @@ if (window.gsap && !window.ScrollTrigger) {
       return;
     }
     if (index === 2) {
-      /* Adaptive: navy / warm cream split + orange orb + teal glow */
+      /* Adaptive: real split scene — dark sea left, warm sunrise clouds right */
+      if (img && img.complete && img.naturalWidth && drawCover(ctx, img, w, h, 0.5)) {
+        drawShade(ctx, w, h);
+        drawSplitTopScrim(ctx, w, h);
+        return;
+      }
+      /* fallback: navy / warm cream split + orange orb + teal glow */
       ctx.fillStyle = '#0a1120'; ctx.fillRect(0, 0, w / 2, h);
       ctx.fillStyle = '#f6ead8'; ctx.fillRect(w / 2, 0, w / 2, h);
       var r1 = w * 0.17;
@@ -2919,7 +2990,13 @@ if (window.gsap && !window.ScrollTrigger) {
       return;
     }
     if (index === 3) {
-      /* Adaptive Full: deep green / cream split, diagonal lines + glows */
+      /* Adaptive Full: real split scene — deep forest green left, warm sunlight leaf shadows right */
+      if (img && img.complete && img.naturalWidth && drawCover(ctx, img, w, h, 0.5)) {
+        drawShade(ctx, w, h);
+        drawSplitTopScrim(ctx, w, h);
+        return;
+      }
+      /* fallback: deep green / cream split, diagonal lines + glows */
       ctx.fillStyle = '#06140f'; ctx.fillRect(0, 0, w / 2, h);
       ctx.fillStyle = '#f7e7cf'; ctx.fillRect(w / 2, 0, w / 2, h);
       ctx.save();
@@ -3087,6 +3164,8 @@ if (window.gsap && !window.ScrollTrigger) {
     };
   });
   var transImg = document.getElementById('transparentWallpaper');
+  var adaptiveImg = document.getElementById('adaptiveWallpaper');
+  var adaptiveFullImg = document.getElementById('adaptiveFullWallpaper');
   var heroImg = document.querySelector('.hero-wallpaper img');
   var installImg = document.getElementById('installBg');
 
@@ -3103,7 +3182,8 @@ if (window.gsap && !window.ScrollTrigger) {
     var ctx = sb.ctx;
     ctx.setTransform(d, 0, 0, d, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    paintSlideBackground(ctx, i, w, h, i === 0 ? transImg : null);
+    var sceneImg = i === 0 ? transImg : i === 2 ? adaptiveImg : i === 3 ? adaptiveFullImg : null;
+    paintSlideBackground(ctx, i, w, h, sceneImg);
     sb.w = w; sb.h = h; sb.version++;
     sb.slide.classList.add('is-bg-ready');
   }
@@ -3807,6 +3887,14 @@ if (window.gsap && !window.ScrollTrigger) {
     if (transImg && !transImg.complete) {
       transImg.addEventListener('load', function () { paintSlide(0); renderPreset(0); });
     }
+    function bindPresetSceneImg(img, idx) {
+      if (!img) return;
+      var repaint = function () { paintSlide(idx); renderPreset(idx); };
+      img.addEventListener('load', repaint);
+      if (img.complete && img.naturalWidth) repaint();
+    }
+    bindPresetSceneImg(adaptiveImg, 2);
+    bindPresetSceneImg(adaptiveFullImg, 3);
     if (heroImg && !heroImg.complete) {
       heroImg.addEventListener('load', scheduleHero);
     }
@@ -4503,6 +4591,207 @@ if (window.gsap && !window.ScrollTrigger) {
     .from('.hero-actions .btn', { y: 24, opacity: 0, stagger: 0.09, duration: 0.75, ease: 'power3.out' }, 1.64)
     .from('.hero-foot > *', { opacity: 0, y: 12, stagger: 0.07, duration: 0.5, ease: 'power2.out' }, 1.9);
 
+  /* ---------- presets: desktop pinned horizontal scroll + mobile sticky-tab carousel ---------- */
+  (function initPresets() {
+    var track = $('#presetsTrack');
+    var slides = $$('.preset-slide');
+    var tabs = $$('.preset-tab');
+    if (!track || !slides.length) return;
+
+    var activeSlide = -1;
+    function setActiveTab(idx) {
+      idx = Math.max(0, Math.min(tabs.length - 1, idx));
+      if (idx === activeSlide) return;
+      activeSlide = idx;
+      tabs.forEach(function (tab, i) {
+        var on = i === idx;
+        tab.classList.toggle('is-active', on);
+        tab.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      if (window.innerWidth <= 900) {
+        var tab = tabs[idx];
+        var bar = tab && tab.parentElement;
+        if (tab && bar && bar.scrollWidth > bar.clientWidth) {
+          var left = tab.offsetLeft - bar.clientWidth / 2 + tab.offsetWidth / 2;
+          bar.scrollTo({ left: Math.max(0, left), behavior: reduceMotion ? 'auto' : 'smooth' });
+        }
+      }
+    }
+
+    var tabsBox = $('#presetTabs');
+    if (tabsBox && !tabsBox.__bound) {
+      tabsBox.__bound = true;
+      tabsBox.addEventListener('click', function (e) {
+        var tab = e.target && e.target.closest ? e.target.closest('.preset-tab') : null;
+        if (!tab) return;
+        var i = parseInt(tab.dataset.index, 10) || 0;
+        if (typeof window.__presetGoTo === 'function') window.__presetGoTo(i);
+      });
+    }
+
+    var presetMM = gsap.matchMedia();
+
+    presetMM.add('(min-width: 901px)', function () {
+      function travel() {
+        return Math.max(0, track.scrollWidth - window.innerWidth + 8);
+      }
+      function updateSlides(p, velocity) {
+        var tr = travel();
+        var vw = window.innerWidth;
+        var vel = Math.max(-1, Math.min(1, (velocity || 0) / 1400));
+        slides.forEach(function (s, i) {
+          if (!s.__kids) s.__kids = $$('.preset-head, .preset-desc, .demo-stage', s);
+          var localCenter = s.offsetLeft + s.offsetWidth / 2 - tr * p;
+          var signed = (localCenter - vw * 0.5) / (vw * 0.55);
+          var dist = Math.abs(signed);
+          var dir = signed >= 0 ? 1 : -1;
+          var vis = Math.max(0, Math.min(1, 1.18 - dist));
+          var active = Math.max(0, Math.min(1, 1 - dist * 1.35));
+          s.style.setProperty('--sx', (signed * 120).toFixed(1));
+          gsap.set(s, {
+            scale: 0.92 + 0.08 * vis,
+            rotationY: Math.max(-1, Math.min(1, signed)) * -7,
+            transformPerspective: 1200,
+            opacity: 0.3 + 0.7 * vis,
+            zIndex: Math.round(vis * 10)
+          });
+          gsap.set(s.__kids, {
+            opacity: vis,
+            y: (1 - vis) * 34,
+            x: (1 - vis) * -36 * dir - vel * 42,
+            skewY: vel * 1.1,
+            scale: 0.97 + 0.03 * active
+          });
+        });
+      }
+
+      var snapTimer = 0;
+      var scrollAnim = null;
+      function scrollToProgress(p) {
+        var st = presetTween.scrollTrigger;
+        if (!st) return;
+        var target = st.start + p * (st.end - st.start) + 1;
+        if (scrollAnim) { scrollAnim.kill(); scrollAnim = null; }
+        if (reduceMotion) { window.scrollTo(0, target); return; }
+        var o = { y: window.pageYOffset };
+        scrollAnim = gsap.to(o, {
+          y: target, duration: 0.65, ease: 'power2.inOut',
+          onUpdate: function () { window.scrollTo(0, o.y); },
+          onComplete: function () { scrollAnim = null; }
+        });
+      }
+      function armSnap(delay) {
+        if (reduceMotion || scrollAnim) return;
+        clearTimeout(snapTimer); snapTimer = 0;
+        var st0 = presetTween && presetTween.scrollTrigger;
+        if (!st0) return;
+        var p0 = st0.progress;
+        if (p0 <= 0.002 || p0 >= 0.998) return;
+        snapTimer = setTimeout(function () {
+          snapTimer = 0;
+          if (scrollAnim) return;
+          var st = presetTween.scrollTrigger;
+          if (!st) return;
+          var raw = st.progress * (slides.length - 1);
+          var nearest = Math.round(raw);
+          if (Math.abs(raw - nearest) > 0.04 && st.progress > 0.008 && st.progress < 0.992) {
+            scrollToProgress(nearest / (slides.length - 1));
+          }
+        }, delay || 240);
+      }
+      function scheduleSnap(self) {
+        if (reduceMotion || scrollAnim) return;
+        armSnap(240);
+      }
+
+      var presetTween = gsap.to(track, {
+        x: function () { return -travel(); },
+        ease: 'none',
+        scrollTrigger: {
+          trigger: '.presets',
+          start: 'top top',
+          end: function () { return '+=' + (travel() + window.innerHeight * 0.55); },
+          pin: '.presets-pin',
+          scrub: 0.55,
+          anticipatePin: 1,
+          invalidateOnRefresh: true,
+          onUpdate: function (self) {
+            var idx = Math.min(slides.length - 1, Math.max(0, Math.round(self.progress * (slides.length - 1))));
+            setActiveTab(idx);
+            updateSlides(self.progress, self.getVelocity());
+            scheduleSnap(self);
+          },
+          onRefresh: function (self) { updateSlides(self.progress, 0); }
+        }
+      });
+      window.__presetScroll = presetTween.scrollTrigger;
+      updateSlides(0);
+
+      var go = function (i) {
+        clearTimeout(snapTimer); snapTimer = 0;
+        if (scrollAnim) { scrollAnim.kill(); scrollAnim = null; }
+        i = Math.max(0, Math.min(slides.length - 1, i));
+        setActiveTab(i);
+        scrollToProgress(slides.length > 1 ? i / (slides.length - 1) : 0);
+      };
+      window.__presetGoTo = go;
+
+      var onUserInput = function () {
+        if (snapTimer) { clearTimeout(snapTimer); snapTimer = 0; }
+        if (scrollAnim) { scrollAnim.kill(); scrollAnim = null; }
+        armSnap(240);
+      };
+      window.addEventListener('wheel', onUserInput, { passive: true });
+      window.addEventListener('touchstart', onUserInput, { passive: true });
+      window.addEventListener('keydown', onUserInput);
+
+      return function () {
+        clearTimeout(snapTimer);
+        if (scrollAnim) scrollAnim.kill();
+        window.removeEventListener('wheel', onUserInput);
+        window.removeEventListener('touchstart', onUserInput);
+        window.removeEventListener('keydown', onUserInput);
+        if (window.__presetGoTo === go) window.__presetGoTo = null;
+        window.__presetScroll = null;
+        activeSlide = -1;
+      };
+    });
+
+    presetMM.add('(max-width: 900px)', function () {
+      function step() {
+        var s = slides[0];
+        var cs = getComputedStyle(track);
+        var gap = parseFloat(cs.columnGap) || parseFloat(cs.gap) || 14;
+        return s.getBoundingClientRect().width + gap;
+      }
+      var raf = 0;
+      function onTrackScroll() {
+        if (raf) return;
+        raf = requestAnimationFrame(function () {
+          raf = 0;
+          var idx = Math.round(track.scrollLeft / step());
+          idx = Math.max(0, Math.min(slides.length - 1, idx));
+          setActiveTab(idx);
+        });
+      }
+      track.addEventListener('scroll', onTrackScroll, { passive: true });
+      var go = function (i) {
+        i = Math.max(0, Math.min(slides.length - 1, i));
+        setActiveTab(i);
+        track.scrollTo({ left: i * step(), behavior: reduceMotion ? 'auto' : 'smooth' });
+      };
+      window.__presetGoTo = go;
+      onTrackScroll();
+      return function () {
+        track.removeEventListener('scroll', onTrackScroll);
+        if (raf) cancelAnimationFrame(raf);
+        if (window.__presetGoTo === go) window.__presetGoTo = null;
+        activeSlide = -1;
+        track.scrollLeft = 0;
+      };
+    });
+  })();
+
   /* ---------- desktop scroll choreography via gsap.matchMedia ---------- */
   var mm = gsap.matchMedia();
 
@@ -4596,91 +4885,6 @@ if (window.gsap && !window.ScrollTrigger) {
       }
     });
 
-
-    /* --- presets: pinned horizontal scroll with containerAnimation reveals --- */
-    var track = $('#presetsTrack');
-    var slides = $$('.preset-slide');
-    var tabs = $$('.preset-tab');
-    var activeSlide = -1;
-    function setActiveTab(idx) {
-      if (idx === activeSlide) return;
-      activeSlide = idx;
-      tabs.forEach(function (tab, i) {
-        var on = i === idx;
-        tab.classList.toggle('is-active', on);
-        tab.setAttribute('aria-selected', on ? 'true' : 'false');
-      });
-    }
-    function travel() {
-      return Math.max(0, track.scrollWidth - window.innerWidth + 8);
-    }
-    // slide content visibility / parallax follows horizontal progress (robust at any scroll position)
-    function updateSlides(p, velocity) {
-      var tr = travel();
-      var vw = window.innerWidth;
-      var vel = Math.max(-1, Math.min(1, (velocity || 0) / 1400));
-      slides.forEach(function (s, i) {
-        if (!s.__kids) s.__kids = $$('.preset-head, .preset-desc, .demo-stage', s);
-        var localCenter = s.offsetLeft + s.offsetWidth / 2 - tr * p;
-        var signed = (localCenter - vw * 0.5) / (vw * 0.55);
-        var dist = Math.abs(signed);
-        var dir = signed >= 0 ? 1 : -1;
-        var vis = Math.max(0, Math.min(1, 1.18 - dist));
-        var active = Math.max(0, Math.min(1, 1 - dist * 1.35));
-        s.style.setProperty('--sx', (signed * 120).toFixed(1));
-        gsap.set(s, {
-          scale: 0.92 + 0.08 * vis,
-          rotationY: Math.max(-1, Math.min(1, signed)) * -7,
-          transformPerspective: 1200,
-          opacity: 0.3 + 0.7 * vis,
-          zIndex: Math.round(vis * 10)
-        });
-        gsap.set(s.__kids, {
-          opacity: vis,
-          y: (1 - vis) * 34,
-          x: (1 - vis) * -36 * dir - vel * 42,
-          skewY: vel * 1.1,
-          scale: 0.97 + 0.03 * active
-        });
-      });
-    }
-    var presetTween = gsap.to(track, {
-      x: function () { return -travel(); },
-      ease: 'none',
-      scrollTrigger: {
-        trigger: '.presets',
-        start: 'top top',
-        end: function () { return '+=' + (travel() + window.innerHeight * 0.55); },
-        pin: '.presets-pin',
-        scrub: 1,
-        snap: {
-          snapTo: slides.length > 1 ? 1 / (slides.length - 1) : 1,
-          duration: { min: 0.25, max: 0.55 },
-          delay: 0.06,
-          ease: 'power1.inOut'
-        },
-        anticipatePin: 1,
-        invalidateOnRefresh: true,
-        onUpdate: function (self) {
-          var idx = Math.min(slides.length - 1, Math.max(0, Math.round(self.progress * (slides.length - 1))));
-          setActiveTab(idx);
-          updateSlides(self.progress, self.getVelocity());
-        },
-        onRefresh: function (self) { updateSlides(self.progress, 0); }
-      }
-    });
-    window.__presetScroll = presetTween.scrollTrigger;
-    updateSlides(0);
-    tabs.forEach(function (tab) {
-      tab.addEventListener('click', function () {
-        var st = presetTween.scrollTrigger;
-        if (!st) return;
-        var i = parseInt(tab.dataset.index, 10) || 0;
-        var p = slides.length > 1 ? i / (slides.length - 1) : 0;
-        var top = st.start + p * (st.end - st.start) + 2;
-        window.scrollTo({ top: top, behavior: reduceMotion ? 'auto' : 'smooth' });
-      });
-    });
 
     /* --- evidence: glass specimens with component overlays, clip reveals, quote reveal --- */
     gsap.from('.evidence-title .line', {
