@@ -1504,6 +1504,7 @@ button{font:inherit;color:inherit}
 .specimen--spring .specimen-glass{width:min(88%,1080px);height:clamp(44px,4.0vw,57px)}
 
 .spring-glass{width:min(920px,92vw);height:clamp(44px,4.8vw,52px);padding:0;gap:0;transform-origin:50% 50%}
+.spring-glass > .glass-layer,.specimen--spring .glass-layer{transform-origin:50% 50%;will-change:transform}
 
 @media (max-width:900px){
   .hero-glass{height:clamp(30px,7.4vw,36px)}
@@ -1673,7 +1674,7 @@ button{font:inherit;color:inherit}
         </div>
         <div class="hero-glass-label hero-glass-label--a"><b>12 dp</b><span>SDF 折射带</span></div>
         <div class="hero-glass-label hero-glass-label--b"><b>×7</b><span>色散采样</span></div>
-        <div class="hero-glass-label hero-glass-label--c"><b>2.5 Hz</b><span>弹簧形变</span></div>
+        <div class="hero-glass-label hero-glass-label--c"><b>1.8 Hz</b><span>弹簧形变</span></div>
       </div>
     </div>
 
@@ -1813,7 +1814,7 @@ button{font:inherit;color:inherit}
       <div class="ticker-group">
         <span class="is-grotesk">REFRACTION</span><i class="ticker-orb"></i>
         <span class="is-outline is-grotesk">DISPERSION ×7</span><i class="ticker-orb"></i>
-        <span class="is-serif">弹簧 2.5 HZ</span><i class="ticker-orb"></i>
+        <span class="is-serif">弹簧 1.8 HZ</span><i class="ticker-orb"></i>
         <span class="is-outline">让光拐弯</span><i class="ticker-orb"></i>
         <span class="is-grotesk is-accent">CPU / GPU</span><i class="ticker-orb"></i>
         <span class="is-outline is-grotesk">SURFACE 30%</span><i class="ticker-orb"></i>
@@ -2041,7 +2042,7 @@ button{font:inherit;color:inherit}
           <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
         </div>
       </div>
-      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>2.5Hz · 阻尼 0.6 · 可横向拖动</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
+      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>1.8Hz · 阻尼 0.5 · 可横向拖动</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
     </figure>
   </div>
 
@@ -2204,7 +2205,7 @@ button{font:inherit;color:inherit}
     </div>
     <div class="spring-ui">
       <button class="spring-btn" id="springBtn" type="button">推一下，看它回弹</button>
-      <span class="spring-readout" id="springReadout">弹簧 2.5Hz · 阻尼 0.6 · 强度 1.0</span>
+      <span class="spring-readout" id="springReadout">弹簧 1.8Hz · 阻尼 0.5 · 强度 1.0</span>
     </div>
   </div>
 
@@ -4119,26 +4120,74 @@ if (window.gsap && !window.ScrollTrigger) {
     });
   })();
 
+  /* ---------- spring wobble matching plugin LiquidWobble.cs ----------
+     only the glass surface (canvas) stretches horizontally; the real UI
+     crop layered above it stays fixed in place, exactly like the plugin
+     where wobble scales glass rects but never the main window content. */
+  function createSpringWobble(el, onSettle) {
+    if (!el) return null;
+    var target = el.querySelector('.glass-layer') || el;
+    var FREQ = 1.8, ZETA = 0.5; // plugin defaults: WobbleFrequency 1.8Hz, WobbleDamping 0.5
+    var x = 0, v = 0, raf = 0, last = 0, running = false;
+    function apply() {
+      if (reduceMotion || Math.abs(x) < 0.0002) target.style.transform = '';
+      else target.style.transform = 'scaleX(' + (1 + x).toFixed(5) + ')';
+    }
+    function step(now) {
+      var dt = last ? Math.max(0.001, Math.min(0.034, (now - last) / 1000)) : 0.016;
+      last = now;
+      var omega = 2 * Math.PI * FREQ;
+      var k = omega * omega, c = 2 * ZETA * omega;
+      var n = Math.max(1, Math.ceil(dt / 0.008));
+      var h = dt / n;
+      for (var i = 0; i < n; i++) {
+        var a = -k * x - c * v;
+        v += a * h;
+        x += v * h;
+      }
+      apply();
+      if (Math.abs(x) < 0.0004 && Math.abs(v) < 0.002) {
+        x = 0; v = 0; running = false; raf = 0; last = 0; apply();
+        if (onSettle) onSettle();
+        return;
+      }
+      raf = requestAnimationFrame(step);
+    }
+    function start() {
+      if (running) return;
+      if (reduceMotion) { x = 0; v = 0; apply(); if (onSettle) onSettle(); return; }
+      running = true; last = 0; raf = requestAnimationFrame(step);
+    }
+    function stop() {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0; running = false; last = 0;
+    }
+    return {
+      kick: function (amount) { stop(); x = amount; v = 0; apply(); start(); },
+      stretchTo: function (amount) { stop(); x = amount; v = 0; apply(); },
+      release: function () { start(); },
+      stop: stop
+    };
+  }
+
   /* ---------- spring demo button (works whenever GSAP exists) ---------- */
   (function initSpring() {
     var btn = $('#springBtn');
     var glass = $('#springGlass');
     var readout = $('#springReadout');
-    if (!btn || !glass || !window.gsap) return;
+    if (!btn || !glass) return;
     var busy = false;
+    var wobble = createSpringWobble(glass, function () {
+      busy = false;
+      if (readout) readout.textContent = '弹簧 1.8Hz · 阻尼 0.5 · 强度 1.0';
+      if (window.__LG) window.__LG.refreshSpring();
+    });
+    if (window.__LG) window.__LG.springWobble = wobble;
     btn.addEventListener('click', function () {
-      if (busy) return;
+      if (busy || !wobble) return;
       busy = true;
-      if (reduceMotion) {
-        gsap.fromTo(glass, { scaleX: 1.02 }, { scaleX: 1, duration: .2, onComplete: function () { busy = false; if (window.__LG) window.__LG.refreshSpring(); } });
-        return;
-      }
-      readout.textContent = '回弹中… 2.5Hz / ζ 0.6';
-      var tl = gsap.timeline({ onComplete: function () { busy = false; readout.textContent = '弹簧 2.5Hz · 阻尼 0.6 · 强度 1.0'; if (window.__LG) window.__LG.refreshSpring(); } });
-      tl.to(glass, { scaleX: 1.06, duration: .22, ease: 'power2.out' })
-        .to(glass, { scaleX: .972, duration: .28, ease: 'power2.inOut' })
-        .to(glass, { scaleX: 1.025, duration: .34, ease: 'sine.inOut' })
-        .to(glass, { scaleX: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
+      if (readout) readout.textContent = '回弹中… 1.8Hz / ζ 0.5';
+      wobble.kick(0.06);
     });
   })();
 
@@ -4413,25 +4462,19 @@ if (window.gsap && !window.ScrollTrigger) {
 
   updateRail();
 
-  /* ---------- pure spring specimen: same spring curve as #springGlass ---------- */
+  /* ---------- pure spring specimen: same plug-in wobble as #springGlass ---------- */
   (function initSpecimenSpring() {
     var btn = $('#specimenSpringBtn');
     var glass = $('#specimenSpringGlass');
-    if (!btn || !glass || !window.gsap) return;
+    if (!btn || !glass) return;
     var busy = false;
     var refresh = function () { if (window.__LG && window.__LG.refreshSpecimen) window.__LG.refreshSpecimen(3); };
+    var wobble = createSpringWobble(glass, function () { busy = false; refresh(); });
+    if (window.__LG) window.__LG.specimenSpringWobble = wobble;
     function push() {
-      if (busy) return;
+      if (busy || !wobble) return;
       busy = true;
-      if (reduceMotion) {
-        gsap.fromTo(glass, { scaleX: 1.02 }, { scaleX: 1, duration: .2, onUpdate: refresh, onComplete: function () { busy = false; refresh(); } });
-        return;
-      }
-      var tl = gsap.timeline({ onComplete: function () { busy = false; refresh(); }, onUpdate: refresh });
-      tl.to(glass, { scaleX: 1.06, duration: .22, ease: 'power2.out' })
-        .to(glass, { scaleX: .972, duration: .28, ease: 'power2.inOut' })
-        .to(glass, { scaleX: 1.025, duration: .34, ease: 'sine.inOut' })
-        .to(glass, { scaleX: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
+      wobble.kick(0.06);
     }
     btn.addEventListener('click', push);
     var drag = { on: false, x: 0, y: 0, moved: false, id: null };
@@ -4440,7 +4483,7 @@ if (window.gsap && !window.ScrollTrigger) {
       if (reduceMotion || (e.pointerType === 'mouse' && e.button !== 0)) return;
       drag.on = true; drag.x = e.clientX; drag.y = e.clientY; drag.moved = false; drag.id = e.pointerId;
       busy = false;
-      gsap.killTweensOf(glass);
+      wobble.stop();
       glass.classList.add('is-dragging');
       try { glass.setPointerCapture(e.pointerId); } catch (err) {}
     });
@@ -4448,9 +4491,7 @@ if (window.gsap && !window.ScrollTrigger) {
       if (!drag.on) return;
       var dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (Math.abs(dx) > 7 || Math.abs(dy) > 7) drag.moved = true;
-      var sx = Math.max(.84, Math.min(1.28, 1 + dx / 320));
-      gsap.set(glass, { scaleX: sx, scaleY: 1 });
-      refresh();
+      wobble.stretchTo(Math.max(0, Math.min(0.28, dx / 320)));
     });
     function endDrag() {
       if (!drag.on) return;
@@ -4459,21 +4500,16 @@ if (window.gsap && !window.ScrollTrigger) {
       try { if (drag.id != null) glass.releasePointerCapture(drag.id); } catch (err) {}
       if (!drag.moved) { push(); return; }
       busy = true;
-      gsap.to(glass, { scaleX: 1, duration: 1.45, ease: 'elastic.out(1, 0.36)',
-        onUpdate: refresh,
-        onComplete: function () { busy = false; refresh(); } });
+      wobble.release();
     }
     glass.addEventListener('pointerup', endDrag);
     glass.addEventListener('pointercancel', endDrag);
     ScrollTrigger.create({
       trigger: '.specimen-card--spring', start: 'top 72%', once: true,
       onEnter: function () {
-        if (!glass || reduceMotion) return;
-        gsap.fromTo(glass, { scaleX: 0.9 }, {
-          scaleX: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
-          onUpdate: refresh,
-          onComplete: function () { refresh(); }
-        });
+        if (!glass || reduceMotion || !wobble) return;
+        busy = true;
+        wobble.kick(0.08);
       }
     });
   })();
@@ -4966,15 +5002,11 @@ if (window.gsap && !window.ScrollTrigger) {
       scrollTrigger: { trigger: '.spring-dock', start: 'top 92%', once: true }
     });
     ScrollTrigger.create({
-      trigger: '.spring-dock', start: 'top 72%', once: true,
+      trigger: '.spring-dock', start: 'top 82%', once: true,
       onEnter: function () {
-        var g = document.getElementById('springGlass');
-        if (!g || reduceMotion) return;
-        gsap.fromTo(g, { scaleX: 0.9 }, {
-          scaleX: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
-          onUpdate: function () { if (window.__LG) window.__LG.refreshSpring(); },
-          onComplete: function () { if (window.__LG) window.__LG.refreshSpring(); }
-        });
+        if (reduceMotion) return;
+        var w = window.__LG && window.__LG.springWobble;
+        if (w) w.kick(0.08);
       }
     });
     gsap.from('.site-footer > *', {
