@@ -1197,6 +1197,46 @@ button{font:inherit;color:inherit}
   .invert-caption{color:#0d0c17;mix-blend-mode:normal;background:none;opacity:1}
   .callout--b,.callout-stack{right:auto}
 }
+
+/* ============================================================
+   PURE GLASS SPECIMENS — 04 gallery, no text inside glass
+   ============================================================ */
+.evidence{background:#f2e8d7}
+.evidence-head .evidence-lead{max-width:440px}
+.specimens{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,2.6vw,32px);margin-top:clamp(44px,5.4vw,72px)}
+.specimen-card{margin:0;min-width:0}
+.specimen-card--hero,.specimen-card--spring{grid-column:1/-1}
+.specimen{position:relative;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:18px;background:#120d20;box-shadow:0 0 0 1px rgba(23,17,29,.10);isolation:isolate;contain:paint}
+.specimen--hero{height:clamp(320px,35vw,470px)}
+.specimen--small{height:clamp(260px,25vw,350px)}
+.specimen--spring{height:clamp(240px,25vw,330px)}
+.specimen-bg{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}
+.specimen .specimen-glass{position:relative;z-index:1;flex:0 0 auto;border-radius:999px;transform-origin:50% 50%;will-change:transform}
+.specimen .glass-layer{display:block;pointer-events:none}
+.specimen--hero .specimen-glass{width:min(72%,760px);height:clamp(104px,10vw,132px)}
+.specimen--small .specimen-glass{width:min(68%,420px);height:clamp(84px,8vw,104px)}
+.specimen--spring .specimen-glass{width:min(640px,74%);height:clamp(72px,7vw,88px)}
+.specimen.is-fallback .specimen-glass{background:rgba(255,255,255,.16);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);box-shadow:inset 0 0 0 1px rgba(255,255,255,.35)}
+.specimen.is-fallback .glass-layer{display:none}
+.specimen-card .fig-cap{margin-top:12px;display:flex;align-items:baseline;justify-content:space-between;gap:14px;font-family:var(--grotesk);font-size:9.5px;letter-spacing:.06em;color:rgba(23,17,29,.48)}
+.specimen-card .fig-cap b{font-weight:600;color:rgba(23,17,29,.86);letter-spacing:.02em}
+.specimen-cap--spring{align-items:center}
+.specimen-push{margin-left:auto;border:0;border-bottom:1px solid rgba(23,17,29,.28);background:none;padding:2px 0;font:inherit;font-size:10px;letter-spacing:.02em;color:#17111d;cursor:pointer;transition:border-color .25s,opacity .25s}
+.specimen-push:hover{border-color:#17111d}
+.specimen-push:focus-visible{outline:1px solid #17111d;outline-offset:4px}
+@media (max-width:900px){
+  .specimens{grid-template-columns:1fr;gap:18px;margin-top:34px}
+  .specimen-card--hero,.specimen-card--spring{grid-column:auto}
+  .specimen{border-radius:14px}
+  .specimen--hero{height:clamp(250px,72vw,360px)}
+  .specimen--small{height:clamp(220px,62vw,320px)}
+  .specimen--spring{height:clamp(200px,56vw,280px)}
+  .specimen--hero .specimen-glass{width:82%;height:clamp(88px,23vw,116px)}
+  .specimen--small .specimen-glass{width:76%;height:clamp(72px,19vw,96px)}
+  .specimen--spring .specimen-glass{width:80%;height:72px}
+  .specimen-card .fig-cap{flex-wrap:wrap;row-gap:4px}
+  .specimen-push{margin-left:0}
+}
 </style>
 </head>
 <body>
@@ -1228,7 +1268,7 @@ button{font:inherit;color:inherit}
     <a href="#optics">光学</a>
     <a href="#invert">文字</a>
     <a href="#presets">预设</a>
-    <a href="#evidence">实拍</a>
+    <a href="#evidence">玻璃</a>
     <a href="#pipeline">渲染</a>
   </div>
   <div class="nav-right">
@@ -1247,7 +1287,7 @@ button{font:inherit;color:inherit}
   <button data-target="optics" type="button"><span class="cr-label">光学</span><span class="cr-dot"></span><span class="cr-num">01</span></button>
   <button data-target="invert" type="button"><span class="cr-label">文字</span><span class="cr-dot"></span><span class="cr-num">02</span></button>
   <button data-target="presets" type="button"><span class="cr-label">预设</span><span class="cr-dot"></span><span class="cr-num">03</span></button>
-  <button data-target="evidence" type="button"><span class="cr-label">实拍</span><span class="cr-dot"></span><span class="cr-num">04</span></button>
+  <button data-target="evidence" type="button"><span class="cr-label">玻璃</span><span class="cr-dot"></span><span class="cr-num">04</span></button>
   <button data-target="pipeline" type="button"><span class="cr-label">渲染</span><span class="cr-dot"></span><span class="cr-num">05</span></button>
   <button data-target="install" type="button"><span class="cr-label">安装</span><span class="cr-dot"></span><span class="cr-num">06</span></button>
 </aside>
@@ -1355,10 +1395,6 @@ button{font:inherit;color:inherit}
           <h4>SDF 折射</h4>
           <p>圆角有向距离场 circleMap 向内收拢，<br>位移不超过短边一半。</p>
         </div>
-        <figure class="optics-evidence">
-          <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/PTOhbmRAror8gMxyqKGc5Y4MnVc" alt="插件真实渲染的边缘折射与色散放大图">
-          <figcaption><span>真实渲染 · 边缘放大</span><span>EDGE ×4</span></figcaption>
-        </figure>
         <div class="callout-stack">
           <div class="callout callout--c">
             <b>03</b>
@@ -1596,65 +1632,52 @@ button{font:inherit;color:inherit}
 </section>
 
 <!-- ============================================================
-     05 EVIDENCE
+     04 SPECIMENS — pure glass, no text inside
      ============================================================ -->
 <section class="evidence" id="evidence">
   <div class="evidence-head">
     <div>
-      <span class="sec-mark is-dark">04 / 实拍</span>
-      <h2 class="evidence-title"><span class="line">每一帧，</span><span class="line">都是真桌面。</span></h2>
+      <span class="sec-mark is-dark">04 / 玻璃</span>
+      <h2 class="evidence-title"><span class="line">拿掉文字，</span><span class="line">只剩玻璃。</span></h2>
     </div>
-    <p class="evidence-lead">以下全部来自插件真实运行输出，不是概念图，也不是合成示意。壁纸、文字、图标与光，都从这同一块玻璃里经过。</p>
+    <p class="evidence-lead">实拍截图全部移除。这里只保留玻璃本身——透明、磨砂、全自适应与弹簧形变，仍由与插件相同的 PSComposite 着色公式实时合成，画面里没有任何文字与图标。</p>
   </div>
 
-  <div class="evidence-main">
-    <figure class="fig-main" data-ev>
-      <span class="fig-stamp">1600 × 900 · 实拍</span>
-      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/HVYxbcGZioXe53xsPKJcuIGpneh" alt="ClassIsland.LiquidGlass 主界面真实运行截图：枫叶光影壁纸上悬浮着一条液态玻璃课程表" loading="lazy">
-      <figcaption class="fig-cap"><b>主界面</b><span>真实运行截图 · Windows 10+ · CPU 渲染路径</span></figcaption>
+  <div class="specimens" id="specimens">
+    <figure class="specimen-card specimen-card--hero" data-ev>
+      <div class="specimen specimen--hero" data-spec="0">
+        <canvas class="specimen-bg" aria-hidden="true"></canvas>
+        <div class="specimen-glass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
+      </div>
+      <figcaption class="fig-cap"><b>Transparent</b><span>透明 · 无文字</span></figcaption>
     </figure>
-    <aside class="evidence-aside">
-      <span class="aside-k">真实运行记录</span>
-      <p class="aside-big">1600 × 900，<br>一张截图里<br>只有真桌面。</p>
-      <p>没有概念图，没有合成示意。玻璃里透出的枫叶光影、文字和图标的黑白，全部来自插件真实运行。</p>
-      <dl class="aside-meta">
-        <div><dt>渲染路径</dt><dd>CPU 软件渲染</dd></div>
-        <div><dt>文字反色</dt><dd>逐字独立判断</dd></div>
-        <div><dt>运行环境</dt><dd>Windows 10+</dd></div>
-        <div><dt>版本</dt><dd>v2.1.70.0</dd></div>
-      </dl>
-    </aside>
-  </div>
 
-  <div class="evidence-row2">
-    <figure class="fig-gif" data-ev>
-      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/NdwtbFIxDorQZlxUEwRckShAnsc" alt="行内新增组件时液态玻璃弹簧拉伸与回弹的逐帧动图" loading="lazy">
-      <figcaption class="fig-cap"><b>弹簧形变</b><span>宽度 647 → 723 DIP · 0.5×</span></figcaption>
+    <figure class="specimen-card" data-ev>
+      <div class="specimen specimen--small" data-spec="1">
+        <canvas class="specimen-bg" aria-hidden="true"></canvas>
+        <div class="specimen-glass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
+      </div>
+      <figcaption class="fig-cap"><b>Surface</b><span>磨砂 2dp · 饱和度 1.5</span></figcaption>
     </figure>
-    <figure class="fig-detail" data-ev>
-      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/PTOhbmRAror8gMxyqKGc5Y4MnVc" alt="液态玻璃边缘折射与色散的实拍放大图" loading="lazy">
-      <figcaption class="fig-cap"><b>边缘细节</b><span>折射带与七次采样色散</span></figcaption>
-    </figure>
-  </div>
 
-  <div class="evidence-row3">
-    <figure data-ev>
-      <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/IU9TbdveFolEdaxCIrIcOZCGnLg" alt="Adaptive Full 预设下材质随背景亮度变化的真实截图" loading="lazy">
+    <figure class="specimen-card" data-ev>
+      <div class="specimen specimen--small" data-spec="2">
+        <canvas class="specimen-bg" aria-hidden="true"></canvas>
+        <div class="specimen-glass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
+      </div>
       <figcaption class="fig-cap"><b>Adaptive Full</b><span>材质随亮度自适应</span></figcaption>
     </figure>
-    <div class="evidence-col">
-      <figure data-ev>
-        <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/TsLrbjIOPoqcuoxHDuzcKzBknSd" alt="Transparent 与 Surface 两种预设的真实输出对比" loading="lazy">
-        <figcaption class="fig-cap"><b>Transparent / Surface</b><span>真实输出对比</span></figcaption>
-      </figure>
-      <figure data-ev>
-        <img src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/KPjRbvNqJoFg7zxC4SUcmilAn3f" alt="浅色与深色背景下文字颜色逐字自适应的真实截图" loading="lazy">
-        <figcaption class="fig-cap"><b>文字自适应</b><span>浅底黑字 / 深底白字</span></figcaption>
-      </figure>
-    </div>
+
+    <figure class="specimen-card specimen-card--spring" data-ev>
+      <div class="specimen specimen--spring" data-spec="3">
+        <canvas class="specimen-bg" aria-hidden="true"></canvas>
+        <div class="specimen-glass" id="specimenSpringGlass"><canvas class="glass-layer" aria-hidden="true"></canvas></div>
+      </div>
+      <figcaption class="fig-cap specimen-cap--spring"><b>弹簧形变</b><span>2.5Hz · 阻尼 0.6 · 强度 1.0</span><button type="button" class="specimen-push" id="specimenSpringBtn">推一下，看它回弹</button></figcaption>
+    </figure>
   </div>
 
-  <p class="evidence-note"><span class="evidence-quote-mark">“</span>它不是给界面加一层滤镜，而是把<b>桌面本身</b>当成光学介质：该透明的地方一像素不改，该折射的地方，光才拐弯。<span class="evidence-quote-mark">”</span></p>
+  <p class="evidence-note"><span class="evidence-quote-mark">“</span>没有文字，没有图标。只有光在玻璃边缘拐弯。<span class="evidence-quote-mark">”</span></p>
 </section>
 
 <!-- ============================================================
@@ -3132,9 +3155,253 @@ if (window.gsap && !window.ScrollTrigger) {
     renderOpticsNow();
   }
 
+  /* ---------- 04 pure glass specimens (no text inside) ---------- */
+  var specimenEls = Array.prototype.slice.call(document.querySelectorAll('.specimen'));
+  var specimenRigs = specimenEls.map(function (box) {
+    var glass = box.querySelector('.specimen-glass');
+    var canvas = glass ? glass.querySelector('.glass-layer') : null;
+    var bg = box.querySelector('.specimen-bg');
+    var tex = document.createElement('canvas');
+    var renderer = canvas ? createRenderer(canvas) : null;
+    if (!renderer) box.classList.add('is-fallback');
+    return { box: box, glass: glass, canvas: canvas, bg: bg, renderer: renderer, tex: tex, texCtx: tex.getContext('2d'), version: 0, w: 0, h: 0 };
+  });
+
+  function paintSpecimenScene(ctx, index, w, h) {
+    var g, i;
+    if (index === 0) {
+      /* dusk coast — transparent specimen */
+      g = ctx.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, '#170f2f');
+      g.addColorStop(.34, '#4d1e4b');
+      g.addColorStop(.64, '#b64a52');
+      g.addColorStop(.84, '#e58a5b');
+      g.addColorStop(1, '#2a183f');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      var sx = w * .68, sy = h * .46, sr = Math.max(w, h) * .38;
+      var sg = ctx.createRadialGradient(sx, sy, 0, sx, sy, sr);
+      sg.addColorStop(0, 'rgba(255,244,214,.96)');
+      sg.addColorStop(.12, 'rgba(255,208,144,.82)');
+      sg.addColorStop(.38, 'rgba(240,120,98,.34)');
+      sg.addColorStop(1, 'rgba(240,120,98,0)');
+      ctx.fillStyle = sg; ctx.fillRect(0, 0, w, h);
+      ctx.save();
+      for (i = 0; i < 5; i++) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr * (.18 + i * .11), 0, Math.PI * 2);
+        ctx.strokeStyle = i % 2 ? 'rgba(255,226,186,.42)' : 'rgba(255,176,130,.3)';
+        ctx.lineWidth = i === 1 ? 2 : 1.2;
+        ctx.stroke();
+      }
+      ctx.restore();
+      var sparks = [
+        [.24, .38, 4, 'rgba(255,230,196,.85)'], [.31, .55, 6, 'rgba(255,190,120,.7)'],
+        [.43, .42, 3, 'rgba(255,255,255,.7)'], [.49, .58, 8, 'rgba(255,214,150,.55)'],
+        [.56, .35, 4, 'rgba(255,255,255,.6)'], [.74, .56, 5, 'rgba(255,240,214,.8)'],
+        [.8, .42, 3, 'rgba(255,255,255,.7)'], [.38, .63, 3, 'rgba(160,235,220,.7)'],
+        [.59, .62, 4, 'rgba(255,204,156,.65)'], [.47, .48, 2, 'rgba(255,255,255,.8)']
+      ];
+      for (i = 0; i < sparks.length; i++) {
+        var sp = sparks[i];
+        ctx.beginPath(); ctx.arc(sp[0] * w, sp[1] * h, sp[2], 0, Math.PI * 2);
+        ctx.fillStyle = sp[3]; ctx.fill();
+      }
+      for (i = 0; i < 7; i++) {
+        var ry = h * (.57 + i * .018);
+        var rw = w * (.085 - i * .008);
+        ctx.fillStyle = 'rgba(255,224,180,' + (.36 - i * .04).toFixed(2) + ')';
+        ctx.fillRect(sx - rw * .5 + Math.sin(i * 1.7) * 18, ry, rw, 2);
+      }
+      ctx.fillStyle = 'rgba(24,20,54,.58)';
+      ctx.beginPath();
+      ctx.moveTo(0, h * .70);
+      ctx.bezierCurveTo(w * .2, h * .62, w * .38, h * .78, w * .58, h * .72);
+      ctx.bezierCurveTo(w * .78, h * .66, w * .9, h * .78, w, h * .73);
+      ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
+      ctx.fillStyle = 'rgba(12,40,50,.8)';
+      ctx.beginPath();
+      ctx.moveTo(0, h * .83);
+      ctx.bezierCurveTo(w * .22, h * .74, w * .44, h * .92, w * .65, h * .84);
+      ctx.bezierCurveTo(w * .82, h * .78, w * .94, h * .86, w, h * .82);
+      ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,214,160,.34)';
+      ctx.lineWidth = Math.max(1, h * .006);
+      ctx.beginPath();
+      ctx.moveTo(0, h * .83);
+      ctx.bezierCurveTo(w * .22, h * .74, w * .44, h * .92, w * .65, h * .84);
+      ctx.bezierCurveTo(w * .82, h * .78, w * .94, h * .86, w, h * .82);
+      ctx.stroke();
+      cssGlow(ctx, w, h, .06, .92, 44, 'rgba(86,230,200,.22)');
+      cssGlow(ctx, w, h, .92, .1, 34, 'rgba(255,118,108,.24)');
+    } else if (index === 1) {
+      /* candy reef — surface specimen */
+      ctx.fillStyle = '#061722'; ctx.fillRect(0, 0, w, h);
+      var blobs = [
+        [.17, .24, .30, 'rgba(255,116,152,.92)'],
+        [.82, .20, .26, 'rgba(255,205,104,.94)'],
+        [.67, .80, .32, 'rgba(44,214,184,.86)'],
+        [.13, .84, .30, 'rgba(128,112,255,.82)'],
+        [.48, .54, .20, 'rgba(255,255,255,.14)']
+      ];
+      for (i = 0; i < blobs.length; i++) {
+        var b = blobs[i];
+        var cx = b[0] * w, cy = b[1] * h, r = Math.min(w, h) * b[2];
+        ctx.save();
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
+        var bg = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+        bg.addColorStop(0, 'rgba(255,255,255,.4)');
+        bg.addColorStop(.35, b[3]);
+        bg.addColorStop(1, 'rgba(4,11,22,.18)');
+        ctx.fillStyle = bg; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+        ctx.restore();
+        ctx.beginPath(); ctx.arc(cx, cy, r - .5, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255,255,255,.16)'; ctx.lineWidth = 1; ctx.stroke();
+      }
+      stripeLines(ctx, 0, 0, w, h, 118, Math.max(16, w * .028), Math.max(1, w * .0024), 'rgba(255,255,255,.08)');
+      cssGlow(ctx, w, h, .5, .5, 60, 'rgba(255,255,255,.06)');
+    } else if (index === 2) {
+      /* meadow split — adaptive full specimen */
+      g = ctx.createLinearGradient(0, 0, w, 0);
+      g.addColorStop(0, '#102018');
+      g.addColorStop(.48, '#1b382a');
+      g.addColorStop(.52, '#f3e4c7');
+      g.addColorStop(1, '#f0c9a0');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      cssGlow(ctx, w, h, .14, .32, 42, 'rgba(86,212,172,.25)');
+      cssGlow(ctx, w, h, .34, .76, 36, 'rgba(240,178,92,.2)');
+      var ox = w * .74, oy = h * .42, or = Math.min(w, h) * .34;
+      var og = ctx.createRadialGradient(ox - or * .15, oy - or * .15, 0, ox, oy, or);
+      og.addColorStop(0, 'rgba(255,247,220,.98)');
+      og.addColorStop(.48, 'rgba(255,176,102,.9)');
+      og.addColorStop(1, 'rgba(255,150,90,0)');
+      ctx.fillStyle = og; ctx.fillRect(0, 0, w, h);
+      ctx.fillStyle = 'rgba(192,88,82,.3)';
+      ctx.beginPath(); ctx.ellipse(w * .84, h * .8, or * 1.2, or * .36, -.35, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,.28)';
+      ctx.beginPath(); ctx.ellipse(w * .62, h * .22, or * .8, or * .22, .28, 0, Math.PI * 2); ctx.fill();
+      stripeLines(ctx, 0, 0, w * .5, h, 40, Math.max(22, w * .03), 1, 'rgba(170,255,225,.09)');
+      cssGlow(ctx, w, h, .5, .5, 24, 'rgba(8,14,12,.24)');
+    } else {
+      /* violet bloom — spring specimen */
+      g = ctx.createLinearGradient(0, 0, w, h);
+      g.addColorStop(0, '#100a26');
+      g.addColorStop(.4, '#361451');
+      g.addColorStop(.75, '#8f2e63');
+      g.addColorStop(1, '#2a1140');
+      ctx.fillStyle = g; ctx.fillRect(0, 0, w, h);
+      function ribbon(color, dy, lift) {
+        ctx.beginPath();
+        ctx.moveTo(-w * .05, h * (.54 + dy));
+        ctx.bezierCurveTo(w * .24, h * (.26 + dy - lift), w * .42, h * (.78 + dy + lift), w * .66, h * (.46 + dy));
+        ctx.bezierCurveTo(w * .82, h * (.28 + dy), w * .94, h * (.32 + dy), w * 1.05, h * (.24 + dy));
+        ctx.lineTo(w * 1.05, h * (.48 + dy));
+        ctx.bezierCurveTo(w * .9, h * (.54 + dy), w * .78, h * (.48 + dy), w * .64, h * (.64 + dy));
+        ctx.bezierCurveTo(w * .42, h * (.94 + dy + lift), w * .22, h * (.44 + dy - lift), -w * .05, h * (.74 + dy));
+        ctx.closePath();
+        ctx.fillStyle = color; ctx.fill();
+      }
+      ribbon('rgba(112,238,220,.26)', .06, .08);
+      ribbon('rgba(255,184,112,.28)', -.06, .05);
+      ribbon('rgba(150,130,255,.3)', .15, .06);
+      cssGlow(ctx, w, h, .78, .24, 38, 'rgba(255,170,204,.34)');
+      cssGlow(ctx, w, h, .12, .72, 42, 'rgba(92,226,206,.22)');
+      function filament(yMid, amp, color, lw) {
+        ctx.beginPath();
+        ctx.moveTo(0, h * yMid);
+        ctx.bezierCurveTo(w * .25, h * (yMid + amp), w * .5, h * (yMid - amp), w * .75, h * (yMid + amp * .6));
+        ctx.bezierCurveTo(w * .87, h * (yMid + amp * .35), w * .95, h * (yMid - amp * .2), w, h * (yMid - amp * .1));
+        ctx.strokeStyle = color; ctx.lineWidth = lw; ctx.stroke();
+      }
+      filament(.40, .10, 'rgba(255,236,190,.62)', 1.6);
+      filament(.47, .08, 'rgba(150,255,238,.5)', 1.2);
+      filament(.54, .11, 'rgba(255,176,214,.56)', 1.5);
+      filament(.61, .075, 'rgba(255,236,190,.4)', 1.1);
+      var sb = [
+        [.16, .32, 5, 'rgba(255,220,160,.75)'], [.27, .56, 7, 'rgba(150,255,236,.65)'],
+        [.38, .4, 4, 'rgba(255,255,255,.8)'], [.5, .62, 5, 'rgba(255,190,224,.7)'],
+        [.63, .34, 6, 'rgba(255,228,170,.75)'], [.72, .58, 4, 'rgba(160,255,240,.7)'],
+        [.84, .42, 5, 'rgba(255,255,255,.7)'], [.33, .68, 3, 'rgba(255,255,255,.75)'],
+        [.58, .45, 3, 'rgba(255,230,180,.8)']
+      ];
+      for (i = 0; i < sb.length; i++) {
+        ctx.beginPath(); ctx.arc(sb[i][0] * w, sb[i][1] * h, sb[i][2], 0, Math.PI * 2);
+        ctx.fillStyle = sb[i][3]; ctx.fill();
+      }
+    }
+  }
+
+  function paintSpecimenBg(i) {
+    var rig = specimenRigs[i];
+    if (!rig || !rig.bg) return;
+    var w = rig.box.clientWidth, h = rig.box.clientHeight;
+    if (w < 2 || h < 2) return;
+    var d = getDpr();
+    var cw = Math.round(w * d), ch = Math.round(h * d);
+    if (rig.bg.width !== cw || rig.bg.height !== ch) {
+      rig.bg.width = cw; rig.bg.height = ch;
+    }
+    var ctx = rig.bg.getContext('2d');
+    ctx.setTransform(d, 0, 0, d, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    paintSpecimenScene(ctx, i, w, h);
+    rig.w = w; rig.h = h;
+  }
+
+  function renderSpecimen(i) {
+    var rig = specimenRigs[i];
+    if (!rig || !rig.renderer || !rig.glass || !rig.bg) return;
+    if (!rig.w) paintSpecimenBg(i);
+    var glass = rig.glass, box = rig.box;
+    var gw = glass.offsetWidth, gh = glass.offsetHeight;
+    if (gw < 2 || gh < 2) return;
+    var d = getDpr();
+    var W = Math.max(2, Math.round((gw + PAD * 2) * d));
+    var H = Math.max(2, Math.round((gh + PAD * 2) * d));
+    if (rig.tex.width !== W || rig.tex.height !== H) {
+      rig.tex.width = W; rig.tex.height = H;
+    }
+    var gr = glass.getBoundingClientRect();
+    var sx = (gr.width / Math.max(1, glass.offsetWidth)) || 1;
+    var sy = (gr.height / Math.max(1, glass.offsetHeight)) || 1;
+    var rx = gr.left - PAD * sx, ry = gr.top - PAD * sy;
+    var rw = gr.width + 2 * PAD * sx, rh = gr.height + 2 * PAD * sy;
+    var br = box.getBoundingClientRect();
+    if (br.width < 2 || br.height < 2) return;
+    var kx = rig.bg.width / br.width, ky = rig.bg.height / br.height;
+    var tctx = rig.texCtx;
+    tctx.setTransform(1, 0, 0, 1, 0, 0);
+    tctx.clearRect(0, 0, W, H);
+    tctx.drawImage(rig.bg, (rx - br.left) * kx, (ry - br.top) * ky, rw * kx, rh * ky, 0, 0, W, H);
+    var params;
+    if (i === 1) {
+      params = presetParams('surface');
+    } else if (i === 2) {
+      var pos = layoutOffsetWithin(glass, box);
+      var lum = canSampleLuminance(rig.bg, pos.x * d, pos.y * d, gw * d, gh * d);
+      params = presetParams('adaptivefull', adaptiveBackgroundStyle(lum));
+    } else {
+      params = presetParams('transparent');
+    }
+    rig.version++;
+    rig.renderer.render({
+      cssW: gw + PAD * 2, cssH: gh + PAD * 2,
+      band: { x: PAD, y: PAD, w: gw, h: gh },
+      params: params,
+      bg: { source: rig.tex, width: W, height: H, offsetX: 0, offsetY: 0, version: rig.version }
+    });
+  }
+
+  function refreshAllSpecimens() {
+    for (var si = 0; si < specimenRigs.length; si++) {
+      paintSpecimenBg(si);
+      renderSpecimen(si);
+    }
+  }
+
   /* ---------- boot ---------- */
   function boot() {
     refreshAllPresets();
+    refreshAllSpecimens();
     renderHeroNow();
     renderSpringNow();
     resizeOptics();
@@ -3161,6 +3428,7 @@ if (window.gsap && !window.ScrollTrigger) {
     resizeTimer = setTimeout(function () {
       resizeTimer = 0;
       refreshAllPresets();
+      refreshAllSpecimens();
       scheduleHero();
       scheduleSpring();
       resizeOptics();
@@ -3171,6 +3439,7 @@ if (window.gsap && !window.ScrollTrigger) {
   window.addEventListener('load', function () {
     setTimeout(function () {
       refreshAllPresets();
+      refreshAllSpecimens();
       scheduleHero();
       scheduleSpring();
       resizeOptics();
@@ -3180,6 +3449,7 @@ if (window.gsap && !window.ScrollTrigger) {
     document.fonts.ready.then(function () {
       setTimeout(function () {
         refreshAllPresets();
+        refreshAllSpecimens();
         scheduleHero();
         scheduleSpring();
       }, 60);
@@ -3205,6 +3475,8 @@ if (window.gsap && !window.ScrollTrigger) {
     refreshCustom: function () { renderPreset(4); },
     refreshPresets: refreshAllPresets,
     refreshPreset: refreshPreset,
+    refreshSpecimen: renderSpecimen,
+    refreshSpecimens: refreshAllSpecimens,
     boot: boot
   };
   window.__glassLab = {
@@ -3310,14 +3582,6 @@ if (window.gsap && !window.ScrollTrigger) {
   var invUnits = $$('#invert .inv-unit');
   var invTotalEl = $('#invTotal');
   if (invTotalEl) invTotalEl.textContent = String(invUnits.length).padStart(2, '0');
-
-  /* ---------- wrap evidence images so parallax / clip reveals stay inside hairline frames ---------- */
-  $$('.evidence figure > img').forEach(function (img) {
-    var wrap = document.createElement('div');
-    wrap.className = 'fig-media';
-    img.parentNode.insertBefore(wrap, img);
-    wrap.appendChild(img);
-  });
 
   /* ---------- custom preset sliders (re-runs the source shader each change) ---------- */
   (function initCustomLab() {
@@ -3474,6 +3738,41 @@ if (window.gsap && !window.ScrollTrigger) {
 
   updateRail();
 
+  /* ---------- pure spring specimen: same spring curve as #springGlass ---------- */
+  (function initSpecimenSpring() {
+    var btn = $('#specimenSpringBtn');
+    var glass = $('#specimenSpringGlass');
+    if (!btn || !glass || !window.gsap) return;
+    var busy = false;
+    var refresh = function () { if (window.__LG && window.__LG.refreshSpecimen) window.__LG.refreshSpecimen(3); };
+    function push() {
+      if (busy) return;
+      busy = true;
+      if (reduceMotion) {
+        gsap.fromTo(glass, { scaleX: 1.02 }, { scaleX: 1, duration: .2, onUpdate: refresh, onComplete: function () { busy = false; refresh(); } });
+        return;
+      }
+      var tl = gsap.timeline({ onComplete: function () { busy = false; refresh(); }, onUpdate: refresh });
+      tl.to(glass, { scaleX: 1.075, scaleY: 1.16, duration: .22, ease: 'power2.out' })
+        .to(glass, { scaleX: .965, scaleY: .92, duration: .28, ease: 'power2.inOut' })
+        .to(glass, { scaleX: 1.035, scaleY: 1.07, duration: .34, ease: 'sine.inOut' })
+        .to(glass, { scaleX: 1, scaleY: 1, duration: 1.25, ease: 'elastic.out(1, 0.42)' });
+    }
+    btn.addEventListener('click', push);
+    ScrollTrigger.create({
+      trigger: '.specimen-card--spring', start: 'top 72%', once: true,
+      onEnter: function () {
+        if (!glass || reduceMotion) return;
+        gsap.fromTo(glass, { scaleX: 0.9, scaleY: 0.78 }, {
+          scaleX: 1, scaleY: 1, duration: 1.7, ease: 'elastic.out(1, 0.36)', delay: 0.25,
+          onUpdate: refresh,
+          onComplete: function () { refresh(); }
+        });
+      }
+    });
+  })();
+
+
   /* ---------- pointer lens ---------- */
   if (window.matchMedia && window.matchMedia('(hover:hover) and (pointer:fine)').matches) {
     var lens = $('#cursorLens');
@@ -3620,8 +3919,7 @@ if (window.gsap && !window.ScrollTrigger) {
       .fromTo('.optics-lead', { y: 24, opacity: 0 }, { y: 0, opacity: 1, duration: 0.16, ease: 'power2.out' }, 0.1)
       .fromTo('.optics-canvas-wrap', { opacity: 0.25, scale: 1.04 }, { opacity: 1, scale: 1, duration: 0.2, ease: 'power2.out' }, 0.04)
       .fromTo('.callout--a', { y: 26, opacity: 0, scale: 0.96 }, { y: 0, opacity: 1, scale: 1, duration: 0.07, ease: 'power2.out' }, 0.26)
-      .fromTo('.optics-evidence', { y: 30, opacity: 0, rotate: -5 }, { y: 0, opacity: 1, rotate: -1.6, duration: 0.08, ease: 'power2.out' }, 0.36)
-      .fromTo('.callout--b', { y: 26, opacity: 0, scale: 0.96 }, { y: 0, opacity: 1, scale: 1, duration: 0.07, ease: 'power2.out' }, 0.46)
+      .fromTo('.callout--b', { y: 26, opacity: 0, scale: 0.96 }, { y: 0, opacity: 1, scale: 1, duration: 0.07, ease: 'power2.out' }, 0.36)
       .fromTo('.callout--c', { y: 22, opacity: 0, scale: 0.96 }, { y: 0, opacity: 1, scale: 1, duration: 0.07, ease: 'power2.out' }, 0.6)
       .fromTo('.callout--d', { y: 22, opacity: 0, scale: 0.96 }, { y: 0, opacity: 1, scale: 1, duration: 0.07, ease: 'power2.out' }, 0.72)
       .fromTo('.lab-live', { opacity: 0, y: 8 }, { opacity: 1, y: 0, duration: 0.06 }, 0.2)
@@ -3774,7 +4072,7 @@ if (window.gsap && !window.ScrollTrigger) {
       });
     });
 
-    /* --- evidence: clip reveals, batched cards, inner image parallax, quote reveal --- */
+    /* --- evidence: pure glass specimens, clip reveals, quote reveal --- */
     gsap.from('.evidence-title .line', {
       y: 46, opacity: 0, duration: 1.1, stagger: 0.1, ease: 'expo.out',
       scrollTrigger: { trigger: '.evidence-head', start: 'top 82%', once: true }
@@ -3783,31 +4081,19 @@ if (window.gsap && !window.ScrollTrigger) {
       y: 24, opacity: 0, duration: 0.9, ease: 'power3.out',
       scrollTrigger: { trigger: '.evidence-head', start: 'top 78%', once: true }
     });
-    gsap.set('.evidence [data-ev]', { opacity: 0, y: 54, rotate: 0.8 });
+    gsap.set('.evidence [data-ev]', { opacity: 0, y: 48 });
     ScrollTrigger.batch('.evidence [data-ev]', {
       start: 'top 88%',
       batchMax: 2,
       onEnter: function (batch) {
         if (batch[0] && batch[0].__revealed) return;
         batch.forEach(function (el) { el.__revealed = true; });
-        gsap.to(batch, { opacity: 1, y: 0, rotate: 0, duration: 1.1, stagger: 0.12, ease: 'power3.out', overwrite: true });
+        gsap.to(batch, { opacity: 1, y: 0, duration: 1.05, stagger: 0.12, ease: 'power3.out', overwrite: true });
         batch.forEach(function (fig) {
-          var img = fig.querySelector('img');
-          if (img) gsap.fromTo(img, { clipPath: 'inset(0 0 100% 0)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: 1.35, ease: 'expo.out', overwrite: 'auto' });
-          var media = fig.querySelector('.fig-media');
-          if (media) gsap.fromTo(media, { scale: 1.06 }, { scale: 1, duration: 1.4, ease: 'expo.out', overwrite: 'auto' });
+          var stage = fig.querySelector('.specimen');
+          if (stage) gsap.fromTo(stage, { clipPath: 'inset(0 0 100% 0)' }, { clipPath: 'inset(0% 0% 0% 0%)', duration: 1.35, ease: 'expo.out', overwrite: 'auto' });
         });
       }
-    });
-    $$('.evidence [data-ev] img').forEach(function (img) {
-      gsap.fromTo(img, { scale: 1.06 }, {
-        scale: 1, ease: 'none',
-        scrollTrigger: { trigger: img.closest('figure'), start: 'top 96%', end: 'center 42%', scrub: 0.6, invalidateOnRefresh: true }
-      });
-    });
-    gsap.from('.evidence-aside > *', {
-      y: 26, opacity: 0, stagger: 0.08, duration: 0.85, ease: 'power3.out',
-      scrollTrigger: { trigger: '.evidence-aside', start: 'top 84%', once: true }
     });
     gsap.from('.evidence-note', {
       y: 38, opacity: 0, clipPath: 'inset(0 0 30% 0)', duration: 1.2, ease: 'expo.out',
@@ -3930,17 +4216,11 @@ if (window.gsap && !window.ScrollTrigger) {
       });
     });
 
-    /* evidence figures */
+    /* evidence specimens */
     $$('.evidence [data-ev]').forEach(function (fig) {
       gsap.from(fig, {
         y: 32, opacity: 0, duration: 0.85, ease: 'power3.out',
         scrollTrigger: { trigger: fig, start: 'top 88%', once: true }
-      });
-    });
-    $$('.evidence [data-ev] img').forEach(function (img) {
-      gsap.fromTo(img, { scale: 1.03 }, {
-        scale: 1, ease: 'none',
-        scrollTrigger: { trigger: img.closest('figure'), start: 'top 96%', end: 'center 48%', scrub: 0.5 }
       });
     });
 
