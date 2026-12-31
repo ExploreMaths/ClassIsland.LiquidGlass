@@ -344,19 +344,23 @@ button{font:inherit;color:inherit}
   linear-gradient(160deg,#05252b,#0b4a49 48%,#123a33);}
 .lab-fallback-glass{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
-  width:min(74vw,1180px);height:clamp(74px,8vw,102px);border-radius:999px;
+  width:min(76vw,1180px);height:clamp(38px,4.26vw,62px);border-radius:999px;
   border:1px solid rgba(255,255,255,.42);
   background:linear-gradient(180deg,rgba(255,255,255,.2),rgba(255,255,255,.06));
   backdrop-filter:blur(1px) saturate(1.35);-webkit-backdrop-filter:blur(1px) saturate(1.35);
   box-shadow:inset 0 1.5px 0 rgba(255,255,255,.85),inset 0 0 24px rgba(255,255,255,.14),0 20px 44px rgba(3,15,15,.4);
 }
-.lab-overlay{
+.lab-ui{
   position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:4;
-  display:flex;align-items:center;gap:12px;white-space:nowrap;pointer-events:none;
-  font-family:var(--serif);font-weight:700;font-size:clamp(13px,1.75vw,25px);color:#1c0f24;
-  text-shadow:0 1px 0 rgba(255,255,255,.32);letter-spacing:.04em;
+  width:min(76vw,1180px);pointer-events:none;
 }
-.lab-overlay i{width:1px;height:1.1em;background:rgba(24,12,30,.38);display:block}
+.lab-ui .real-ui-img{
+  position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+  display:block;width:94%;height:auto;z-index:2;pointer-events:none;user-select:none;
+  filter:drop-shadow(0 1px 10px rgba(8,6,18,.34));
+}
+.lab-ui .ui-dark{clip-path:inset(0 56% 0 0)}
+.lab-ui .ui-white{clip-path:inset(0 0 0 44%)}
 .lab-live{
   position:absolute;left:50%;bottom:7%;transform:translateX(-50%);z-index:4;pointer-events:none;
   font-family:var(--grotesk);font-size:9px;letter-spacing:.16em;color:rgba(231,255,247,.72);
@@ -782,7 +786,7 @@ button{font:inherit;color:inherit}
   .optics-lead{margin:16px 0 0;max-width:none;font-size:13px;line-height:1.85}
   .optics-stage{flex:none;display:flex;flex-direction:column;min-height:0}
   .optics-canvas-wrap{position:relative;inset:auto;height:48vh;min-height:310px;overflow:hidden}
-  .lab-overlay{font-size:13px;gap:8px}
+  .lab-fallback-glass{width:90%;height:26px}
   .lab-live{bottom:8%;font-size:8px;letter-spacing:.1em}
   .optics-annotations{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:16px 20px 0;position:static}
   .callout,.callout-stack .callout{position:static;max-width:none;padding:12px 13px;border-radius:15px;text-align:left!important;inset:auto}
@@ -1707,7 +1711,10 @@ button{font:inherit;color:inherit}
         <div class="lab-fallback" id="labFallback" hidden>
           <div class="lab-fallback-glass"></div>
         </div>
-        <div class="lab-overlay" aria-hidden="true"><span>ClassIsland</span><i></i><span>Liquid Glass</span></div>
+        <div class="lab-ui" id="labUi" aria-hidden="true">
+          <img class="real-ui-img ui-dark" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/ThcTb8sBJoSMFDx0hI1c3ocvnac" width="984" height="52" alt="" aria-hidden="true">
+          <img class="real-ui-img ui-white" src="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/UrJCbymmtoFpsux30YzcM51cnCc" width="984" height="52" alt="" aria-hidden="true">
+        </div>
         <span class="lab-live">LIVE · 与插件同一套 PSComposite</span>
       </div>
 
@@ -3501,6 +3508,7 @@ if (window.gsap && !window.ScrollTrigger) {
   var opticsGlassCanvas = document.getElementById('glassCanvas');
   var opticsBgCanvas = document.getElementById('opticsBgCanvas');
   var opticsFallback = document.getElementById('labFallback');
+  var opticsOverlay = document.getElementById('labUi');
   var opticsRenderer = opticsGlassCanvas ? createRenderer(opticsGlassCanvas) : null;
   var opticsState = { progress: 0, mx: 0.5, my: 0.5, w: 0, h: 0, d: 1, bgVersion: 0, pending: false, inited: false };
   var opticsBgCtx = opticsBgCanvas ? opticsBgCanvas.getContext('2d') : null;
@@ -3529,8 +3537,9 @@ if (window.gsap && !window.ScrollTrigger) {
     var d = opticsState.d;
     var W = opticsBgCanvas.width, H = opticsBgCanvas.height;
     var bw = Math.min(w * 0.76, 1180);
-    var bh = Math.max(78, Math.min(w * 0.085, 104));
-    if (w < 600) { bw = Math.min(w * 0.9, 520); bh = 76; }
+    var bh = Math.max(38, Math.min(bw / 18.0, 62));
+    if (w < 600) { bw = Math.min(w * 0.9, 520); bh = Math.max(26, Math.min(bw / 14, 34)); }
+    if (opticsOverlay) opticsOverlay.style.width = bw + 'px';
     var band = { x: (w - bw) / 2, y: (h - bh) / 2, w: bw, h: bh };
     var p = clamp(opticsState.progress, 0, 1);
     var params = presetParams('transparent', {
