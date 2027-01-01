@@ -155,6 +155,8 @@ public sealed partial class LiquidGlassSurface
         public int Index;
         public int Order;
         public string Hint = string.Empty;
+        public string Geometry = string.Empty;
+        public string Pattern = string.Empty;
         public int TextBlocks;
         public int TextChars;
         public int Icons;
@@ -377,6 +379,10 @@ public sealed partial class LiquidGlassSurface
             }
 
             var synthetic = _splitTextStates.TryGetValue(tb, out var splitState) && splitState.Synthetic;
+            if (stat.Geometry.Length == 0)
+            {
+                stat.Geometry = $"pos={origin.Value.X:F0},{origin.Value.Y:F0} wh={tb.Bounds.Width:F0}×{tb.Bounds.Height:F0}";
+            }
             var blockLeft = surfaceScreenX + origin.Value.X * scale;
             var blockRight = blockLeft + tb.Bounds.Width * scale;
             if (!synthetic && blockLeft < boundaryDip - 1.0 && blockRight > boundaryDip + 1.0)
@@ -400,6 +406,7 @@ public sealed partial class LiquidGlassSurface
             }
 
             var checkedBlock = false;
+            var pattern = new StringBuilder();
             var idx = 0;
             while (idx < fullText.Length)
             {
@@ -481,6 +488,7 @@ public sealed partial class LiquidGlassSurface
                 stat.TextChars++;
                 totalChecked++;
                 var actualWhite = lum >= 0.5;
+                pattern.Append(actualWhite ? '白' : '黑').Append(expectedWhite ? 'e' : 'x').Append(' ');
                 if (actualWhite != expectedWhite)
                 {
                     var ch = fullText.Substring(idx, Math.Min(len, 4));
@@ -494,6 +502,10 @@ public sealed partial class LiquidGlassSurface
             if (checkedBlock)
             {
                 stat.TextBlocks++;
+            }
+            if (pattern.Length > 0 && stat.Pattern.Length < 120)
+            {
+                stat.Pattern += pattern.ToString();
             }
         }
 
@@ -640,11 +652,11 @@ public sealed partial class LiquidGlassSurface
         var ordered = stats.Values.Where(s => s.TextChars > 0 || s.Icons > 0 || s.Lines > 0 || s.Skipped > 0 || s.TextBlocks > 0)
             .OrderBy(s => s.Order).ToList();
         var sb = new StringBuilder();
-        sb.Append($"组件={ordered.Count} 检查字符={totalChecked} 失败={totalFailed} 跳过={totalSkipped}");
+        sb.Append($"组件={ordered.Count} 检查字符={totalChecked} 失败={totalFailed} 跳过={totalSkipped} 屏幕左={glassScreenRect.X:F0} 比例={scale:F2} 分界={boundaryDip:F0} 局部界={(boundaryDip - surfaceScreenX) / scale:F0}");
         foreach (var stat in ordered)
         {
             sb.Append('\n');
-            sb.Append($"{stat.TypeName}#{stat.Index}({stat.Hint}) 文本块={stat.TextBlocks} 字符={stat.TextChars} 图标={stat.Icons} 分割线={stat.Lines} 跳过={stat.Skipped} 失败={stat.Failed}");
+            sb.Append($"{stat.TypeName}#{stat.Index}({stat.Hint}) 文本块={stat.TextBlocks} 字符={stat.TextChars} 图标={stat.Icons} 分割线={stat.Lines} 跳过={stat.Skipped} 失败={stat.Failed} {stat.Geometry} 模式={stat.Pattern}");
         }
 
         if (mismatches.Count > 0)
