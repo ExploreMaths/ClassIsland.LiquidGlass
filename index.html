@@ -2861,6 +2861,35 @@ if (window.gsap && !window.ScrollTrigger) {
     return r;
   }
 
+  /* Preset and specimen glass share one offscreen WebGL renderer and copy the
+     finished frame into each display canvas (2D). Mobile browsers cap active
+     WebGL contexts; creating one per card evicted the preset canvases and left
+     them blank/white on phones. */
+  var sharedGlassObj = null, sharedGlassReady = false;
+  function getSharedGlass() {
+    if (sharedGlassReady) return sharedGlassObj;
+    sharedGlassReady = true;
+    var c = document.createElement('canvas');
+    var r = createRenderer(c);
+    sharedGlassObj = r ? { canvas: c, renderer: r } : null;
+    return sharedGlassObj;
+  }
+  function drawSharedGlass(targetCanvas, cfg) {
+    var sg = getSharedGlass();
+    if (!sg || !targetCanvas) return false;
+    if (!sg.renderer.render(cfg)) return false;
+    var src = sg.canvas;
+    if (targetCanvas.width !== src.width) targetCanvas.width = src.width;
+    if (targetCanvas.height !== src.height) targetCanvas.height = src.height;
+    var ctx = targetCanvas.__ctx2d;
+    if (!ctx) { ctx = targetCanvas.getContext('2d'); targetCanvas.__ctx2d = ctx; }
+    if (!ctx) return false;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, src.width, src.height);
+    ctx.drawImage(src, 0, 0);
+    return true;
+  }
+
   /* ============================================================
      BACKGROUND PAINTERS (varied palette per slide, no photo reuse)
      ============================================================ */
@@ -3266,13 +3295,13 @@ if (window.gsap && !window.ScrollTrigger) {
     var canvas = glass ? glass.querySelector('.glass-layer') : null;
     return {
       slide: slide, index: i, glass: glass, canvas: canvas,
-      renderer: canvas ? createRenderer(canvas) : null
+      renderer: (canvas && getSharedGlass()) ? true : null
     };
   });
 
   function renderPreset(i) {
     var rig = presetRigs[i];
-    if (!rig || !rig.renderer || !rig.glass) return;
+    if (!rig || !rig.renderer || !rig.glass || !rig.canvas) return;
     var sb = slideBgs[i];
     if (!sb || sb.w < 2) return;
     var glass = rig.glass;
@@ -3312,7 +3341,7 @@ if (window.gsap && !window.ScrollTrigger) {
       source: sb.canvas, width: sb.canvas.width, height: sb.canvas.height,
       offsetX: (pos.x - PAD) * d, offsetY: (pos.y - PAD) * d, version: sb.version
     };
-    rig.renderer.render({
+    drawSharedGlass(rig.canvas, {
       cssW: cssW, cssH: cssH,
       band: { x: PAD, y: PAD, w: gw, h: gh },
       params: params, bg: bg
@@ -3624,7 +3653,7 @@ if (window.gsap && !window.ScrollTrigger) {
     var canvas = glass ? glass.querySelector('.glass-layer') : null;
     var bg = box.querySelector('.specimen-bg');
     var tex = document.createElement('canvas');
-    var renderer = canvas ? createRenderer(canvas) : null;
+    var renderer = (canvas && getSharedGlass()) ? true : null;
     if (!renderer) box.classList.add('is-fallback');
     return { box: box, glass: glass, canvas: canvas, bg: bg, renderer: renderer, tex: tex, texCtx: tex.getContext('2d'), version: 0, w: 0, h: 0, variant: 0, px: 0, py: 0, pending: false };
   });
@@ -3891,7 +3920,7 @@ if (window.gsap && !window.ScrollTrigger) {
     if (!isFinite(scale)) scale = 1;
     var bw = Math.max(2, gw * scale);
     var bx = PAD + (gw - bw) / 2;
-    rig.renderer.render({
+    drawSharedGlass(rig.canvas, {
       cssW: gw + PAD * 2, cssH: gh + PAD * 2,
       band: { x: bx, y: PAD, w: bw, h: gh },
       params: params,
@@ -4321,16 +4350,12 @@ if (window.gsap && !window.ScrollTrigger) {
     window.addEventListener('resize', measure);
     window.addEventListener('load', measure);
     if (document.fonts && document.fonts.ready) document.fonts.ready.then(measure).catch(function () {});
-    var lastY = window.scrollY || 0;
     function frame(now) {
-      var y = window.scrollY || 0;
-      var vel = Math.max(-90, Math.min(90, y - lastY));
-      lastY = y;
       items.forEach(function (it) {
-        var dt = Math.min(.05, Math.max(.001, (now - it.last) / 1000));
+        var dt = Math.min(.25, Math.max(.001, (now - it.last) / 1000));
         it.last = now;
         var idle = 24 * it.speed * dt;
-        it.pos += (it.dir >= 0 ? -idle : idle) - vel * .58 * it.speed;
+        it.pos += (it.dir >= 0 ? -idle : idle);
         wrap(it);
         it.track.style.transform = 'translate3d(' + it.pos.toFixed(2) + 'px,0,0)';
       });
