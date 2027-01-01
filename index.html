@@ -4821,13 +4821,12 @@ if (window.gsap && !window.ScrollTrigger) {
       var vw = window.innerWidth;
       var vel = Math.max(-1, Math.min(1, (velocity || 0) / 1400));
       slides.forEach(function (s, i) {
-        if (!s.__kids) s.__kids = $$('.preset-head, .preset-desc, .demo-stage', s);
+        if (!s.__kids) s.__kids = $$('.preset-head, .preset-desc', s);
+        if (!s.__stage) s.__stage = $('.demo-stage', s);
         var localCenter = s.offsetLeft + s.offsetWidth / 2 - travel * p;
         var signed = (localCenter - vw * 0.5) / (vw * 0.55);
         var dist = Math.abs(signed);
-        var dir = signed >= 0 ? 1 : -1;
         var vis = Math.max(0, Math.min(1, 1.18 - dist));
-        var active = Math.max(0, Math.min(1, 1 - dist * 1.35));
         s.style.setProperty('--sx', (signed * 120).toFixed(1));
         gsap.set(s, {
           scale: 0.92 + 0.08 * vis,
@@ -4836,13 +4835,17 @@ if (window.gsap && !window.ScrollTrigger) {
           opacity: 0.3 + 0.7 * vis,
           zIndex: Math.round(vis * 10)
         });
+        /* Only animate copy layers. The demo stage holds the glass shader
+           sample, so it must stay geometrically locked to the slide's
+           backdrop canvas or the refracted backdrop drifts mid-scroll. */
         gsap.set(s.__kids, {
           opacity: vis,
           y: (1 - vis) * 34,
-          x: (1 - vis) * -36 * dir - vel * 42,
+          x: (1 - vis) * -36 * (signed >= 0 ? 1 : -1) - vel * 42,
           skewY: vel * 1.1,
-          scale: 0.97 + 0.03 * active
+          scale: 0.97 + 0.03 * Math.max(0, Math.min(1, vis))
         });
+        if (s.__stage) gsap.set(s.__stage, { opacity: vis });
       });
     }
 
