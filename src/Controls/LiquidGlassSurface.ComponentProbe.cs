@@ -133,7 +133,10 @@ public sealed partial class LiquidGlassSurface
         var resultPath = _componentProbeFlag + ".result";
         try
         {
-            File.WriteAllText(resultPath, (pass ? "PASS " : "FAIL ") + body);
+            // 先写临时文件再原子替换：轮询方看到结果文件出现时一定已写完，避免读到 0 字节半成品。
+            var tmpPath = resultPath + ".tmp";
+            File.WriteAllText(tmpPath, (pass ? "PASS " : "FAIL ") + body);
+            File.Move(tmpPath, resultPath, overwrite: true);
         }
         catch (Exception ex)
         {

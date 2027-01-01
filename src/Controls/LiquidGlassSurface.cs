@@ -2091,6 +2091,37 @@ public sealed partial class LiquidGlassSurface : Control
         return Math.Clamp((int)(normalized * LuminanceSample.ColumnCount), 0, LuminanceSample.ColumnCount - 1);
     }
 
+    /// <summary>
+    /// 宿主重新给已经逐字拆分的 TextBlock 赋 Text 时，Avalonia 会同步清空合成 Inlines。
+    /// 若赋的新文本与旧文本相同（例如定时刷新问候语、学习时长等重复写入同一字符串），
+    /// Text 值从 null 变回同一字符串，单看“文本是否变化”察觉不到 Inlines 已被清空；
+    /// 必须同时检查合成状态与 Inlines 是否还在，否则后续同步会误以为拆分仍有效而跳过重建，
+    /// 文本退回宿主单一前景色（左白右黑背景上右侧文字整段变黑）。
+    /// </summary>
+    private static void RefreshSplitStateFromHost(TextBlock tb, SplitTextState state)
+    {
+        var hostText = tb.Text;
+        if (!string.IsNullOrEmpty(hostText) && hostText != state.Source)
+        {
+            state.Source = hostText;
+            state.Synthetic = false;
+            state.Pattern = string.Empty;
+            state.LastLogged = string.Empty;
+            return;
+        }
+
+        if (state.Synthetic && (tb.Inlines == null || tb.Inlines.Count == 0))
+        {
+            state.Synthetic = false;
+            state.Pattern = string.Empty;
+            state.LastLogged = string.Empty;
+            if (hostText != null)
+            {
+                state.Source = hostText;
+            }
+        }
+    }
+
     /// <summary>取已有的逐字拆分状态；若宿主更新了 Text 导致 TextBlock 自动清空合成 Inlines，则同步回纯文本状态。</summary>
     private SplitTextState? GetExistingSplitState(TextBlock tb)
     {
@@ -2099,14 +2130,7 @@ public sealed partial class LiquidGlassSurface : Control
             return null;
         }
 
-        if (!string.IsNullOrEmpty(tb.Text) && tb.Text != state.Source)
-        {
-            state.Source = tb.Text!;
-            state.Synthetic = false;
-            state.Pattern = string.Empty;
-            state.LastLogged = string.Empty;
-        }
-
+        RefreshSplitStateFromHost(tb, state);
         return state;
     }
 
@@ -2149,14 +2173,7 @@ public sealed partial class LiquidGlassSurface : Control
     /// </summary>
     private void SyncSplitTextBlock(TextBlock tb, SplitTextState state, byte alpha)
     {
-        if (!string.IsNullOrEmpty(tb.Text) && tb.Text != state.Source)
-        {
-            state.Source = tb.Text!;
-            state.Synthetic = false;
-            state.Pattern = string.Empty;
-            state.LastLogged = string.Empty;
-        }
-
+        RefreshSplitStateFromHost(tb, state);
         var text = string.IsNullOrEmpty(tb.Text) ? state.Source : tb.Text!;
         if (string.IsNullOrEmpty(text) || text.Length <= 1)
         {
@@ -2676,6 +2693,54 @@ public sealed partial class LiquidGlassSurface : Control
     /// E2E 探针（确定性、不依赖实时天气数据）：用真实 Avalonia 控件验证四种模式在亮/暗档位下的
     /// 目标色计算、LocalValue 覆盖父容器 TextElement.Foreground 继承色、以及恢复原画刷。
     /// </summary>
+    /// <summary>
+    /// E2E 自检：模拟宿主给已逐字拆分的 TextBlock 重复写入相同 Text（Avalonia 会清空合成 Inlines），
+    /// 确认拆分状态能识别 Inlines 已被清空并回退为待重建的纯文本状态（避免整段文字退回单一颜色）。
+    /// </summary>
+    public static string? ProbeSplitStateResetSelfTest()
+    {
+        const string sample = "学习是最美的姿态 💃";
+        var tb = new TextBlock { Text = sample };
+        var state = new SplitTextState
+        {
+            Source = sample,
+            Synthetic = true,
+            Pattern = "0000011111",
+            Alpha = 255,
+            LastLogged = "logged"
+        };
+
+        tb.Inlines!.Add(new Run("临时"));
+        if (tb.Inlines.Count == 0)
+        {
+            return "自检失败：未能建立合成 Inlines";
+        }
+
+        tb.Text = sample;
+        if (tb.Inlines.Count != 0)
+        {
+            return "自检失败：Avalonia 未按预期清空合成 Inlines";
+        }
+
+        RefreshSplitStateFromHost(tb, state);
+        if (state.Synthetic)
+        {
+            return "自检失败：宿主清空 Inlines 后仍被标记为合成拆分";
+        }
+
+        if (state.Pattern.Length != 0 || state.LastLogged.Length != 0)
+        {
+            return "自检失败：宿主清空 Inlines 后未重置拆分缓存";
+        }
+
+        if (state.Source != tb.Text)
+        {
+            return "自检失败：宿主文本未同步回拆分状态";
+        }
+
+        return null;
+    }
+
     public static string? ProbeWeatherIconPipelineSelfTest()
     {
         var parent = new StackPanel();

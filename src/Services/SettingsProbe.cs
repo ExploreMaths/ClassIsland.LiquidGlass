@@ -493,6 +493,14 @@ public static class SettingsProbe
             Settle = 2,
             Verify = () => weatherSelfResult
         });
+        var splitSelfResult = (string?)"not-run";
+        Steps.Add(new Step
+        {
+            Name = "逐字反色宿主重写同文本自检",
+            Apply = () => { splitSelfResult = LiquidGlassSurface.ProbeSplitStateResetSelfTest(); },
+            Settle = 1,
+            Verify = () => splitSelfResult
+        });
         Steps.Add(new Step
         {
             Name = "天气图标颜色模式实时生效（Issue #11）",
