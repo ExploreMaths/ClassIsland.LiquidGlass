@@ -2558,11 +2558,29 @@ public sealed partial class LiquidGlassSurface : Control
         }
     }
 
+    private static System.Reflection.FieldInfo? FindForegroundPropertyField(Type type, string propertyName)
+    {
+        for (var t = type; t != null; t = t.BaseType)
+        {
+            var field = t.GetField(propertyName + "Property",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (field?.GetValue(null) is AvaloniaProperty)
+            {
+                return field;
+            }
+        }
+        return null;
+    }
+
     private static void ClearWeatherIconOverride(Control ctrl, System.Reflection.PropertyInfo? prop)
     {
         if (prop != null)
         {
-            ctrl.ClearValue(prop);
+            var field = FindForegroundPropertyField(ctrl.GetType(), prop.Name);
+            if (field?.GetValue(null) is AvaloniaProperty ap)
+            {
+                ctrl.ClearValue(ap);
+            }
         }
         ctrl.ClearValue(TextElement.ForegroundProperty);
     }
@@ -2707,9 +2725,12 @@ public sealed partial class LiquidGlassSurface : Control
 
             var maskIconProp = GetWeatherForegroundProperty(maskIcon.GetType());
             if (maskIconProp == null) return "自检失败：遮罩图标前景属性不可用";
+            var maskIconField = FindForegroundPropertyField(maskIcon.GetType(), maskIconProp.Name);
+            if (maskIconField?.GetValue(null) is not AvaloniaProperty maskIconAp)
+                return "自检失败：遮罩图标前景 AvaloniaProperty 不可用";
             SetWeatherControlBrush(maskIcon, maskIconProp, new SolidColorBrush(Colors.White));
             ClearWeatherIconOverride(maskIcon, maskIconProp);
-            if (maskIcon.IsSet(maskIconProp))
+            if (maskIcon.IsSet(maskIconAp))
                 return "自检失败：遮罩内天气图标的本地前景覆盖未清除";
             if (maskIcon.IsSet(TextElement.ForegroundProperty))
                 return "自检失败：遮罩内天气图标的 TextElement 前景未恢复继承";
