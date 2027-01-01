@@ -1583,6 +1583,122 @@ button{font:inherit;color:inherit}
   height:auto !important;
   aspect-ratio:1037 / 64;
 }
+
+/* ============================================================
+   MOBILE COMPATIBILITY — touch nav, pinned invert sweep, centered filmstrip
+   ============================================================ */
+.nav-menu-btn{display:none}
+.nav-menu{display:none}
+@media (max-width:900px){
+  :root{--mobile-tabbar-bottom:108px}
+  html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+  body{overscroll-behavior-x:none}
+  .nav-right{gap:8px;min-width:0}
+  .nav-menu-btn{
+    display:inline-flex;align-items:center;justify-content:center;flex-direction:column;gap:5px;
+    width:34px;height:34px;padding:0;flex:0 0 auto;cursor:pointer;
+    background:transparent;border:1px solid rgba(255,247,234,.34);border-radius:4px;
+    -webkit-tap-highlight-color:transparent;touch-action:manipulation;
+  }
+  .nav-menu-btn span{display:block;width:15px;height:1.5px;border-radius:2px;background:var(--paper);transition:transform .25s ease,opacity .2s ease}
+  .nav-menu-btn[aria-expanded="true"] span:nth-child(1){transform:translateY(3.25px) rotate(45deg)}
+  .nav-menu-btn[aria-expanded="true"] span:nth-child(2){transform:translateY(-3.25px) rotate(-45deg)}
+  .nav-menu{
+    position:fixed;top:62px;left:10px;right:10px;z-index:895;
+    padding:8px;border:1px solid rgba(255,247,234,.16);border-radius:14px;
+    background:rgba(7,8,16,.94);backdrop-filter:blur(20px) saturate(1.3);-webkit-backdrop-filter:blur(20px) saturate(1.3);
+    box-shadow:0 24px 54px rgba(0,0,0,.48);
+    grid-template-columns:1fr 1fr;gap:4px;
+  }
+  .nav-menu.is-open{display:grid;animation:mobileMenuIn .22s ease both}
+  @keyframes mobileMenuIn{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:translateY(0)}}
+  .nav-menu a{
+    display:flex;align-items:center;gap:9px;min-height:46px;padding:0 12px;border-radius:9px;
+    font-size:13px;letter-spacing:.03em;color:rgba(255,247,234,.88);
+    -webkit-tap-highlight-color:transparent;
+  }
+  .nav-menu a span{font-family:var(--grotesk);font-size:9px;letter-spacing:.1em;color:rgba(255,247,234,.38)}
+  .nav-menu a:active,.nav-menu a.is-active{background:rgba(255,247,234,.1);color:var(--paper)}
+  .nav-cta{height:34px}
+
+  /* invert: sticky pinned sweep, fully scroll-controllable on touch */
+  .invert{height:170vh;height:170svh}
+  .invert-pin{position:sticky;top:0;height:100vh;height:100svh;min-height:0;padding:0;display:flex;align-items:center;overflow:hidden}
+  .presets-pin{height:100vh!important;height:100svh!important}
+  .site-footer{padding-bottom:max(18px, env(safe-area-inset-bottom))}
+  .invert-content{padding:132px 18px 112px}
+  .invert-top{top:78px}
+  .invert-hud{bottom:22px}
+  body.reduce-motion .invert,
+  html.reduce-motion .invert{height:auto!important}
+  body.reduce-motion .invert-pin,
+  html.reduce-motion .invert-pin{position:relative!important;height:auto!important;min-height:100vh!important;top:auto!important}
+
+  /* presets: center every slide including first/last; larger tab tap targets */
+  .presets-pin > .presets-track{padding:0 calc((100vw - min(86vw,360px)) / 2)!important}
+  .preset-tab{font-size:10.5px;padding:8px 1px 9px;min-height:34px;display:inline-flex;align-items:center;white-space:nowrap;-webkit-tap-highlight-color:transparent}
+  .presets-tabs{scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
+  .preset-tab{scroll-snap-align:center}
+  .preset-slide{touch-action:pan-y}
+  .custom-controls input[type="range"]{height:30px;touch-action:pan-y}
+
+  /* touch target cleanup */
+  .footer-links a{padding:7px 0;-webkit-tap-highlight-color:transparent}
+  .nav-brand,.nav-cta{-webkit-tap-highlight-color:transparent}
+}
+@media (max-width:380px){
+  .invert-quote{font-size:clamp(1.55rem,8.6vw,1.85rem)}
+  .invert-weather{font-size:.88rem;gap:7px 9px}
+  .presets-tabs{gap:10px}
+  .preset-tab{font-size:9.5px;letter-spacing:-.01em}
+  .nav-cta{padding:0 10px}
+}
+@media (max-width:900px) and (max-height:700px) and (orientation:portrait){
+  .presets-pin{justify-content:flex-start!important}
+  .presets-pin > .presets-head{top:96px!important}
+  .presets-pin > .presets-head .sec-mark{display:none}
+  .presets-title{font-size:clamp(1.42rem,6.4vw,1.7rem)!important;line-height:1.04}
+  .presets-pin > .presets-track{margin-top:154px!important}
+  .preset-slide{
+    height:calc(100vh - 164px)!important;height:calc(100svh - 164px)!important;min-height:0!important;
+    padding:16px 15px!important;border-radius:20px;
+  }
+  .preset-head h3{font-size:clamp(1.85rem,9.6vw,2.4rem)}
+  .preset-cn{margin-top:4px;font-size:.85rem}
+  .preset-desc{font-size:11.5px;line-height:1.65;margin-top:7px}
+  .demo-stage{padding-top:10px}
+  .custom-lab{gap:6px;align-items:end}
+  .custom-controls{gap:2px 10px;padding:7px 10px;border-radius:11px;font-size:10.5px}
+  .custom-controls input[type="range"]{height:24px}
+  .custom-controls label,.custom-controls output{font-size:10px}
+  .preset-specs{margin-top:6px;gap:4px}
+  .spec-chip{font-size:8.5px;padding:3px 6px}
+}
+@media (max-width:900px) and (max-height:500px) and (orientation:landscape){
+  .presets-pin > .presets-head{display:none!important}
+  .presets-pin > .presets-track{margin-top:114px!important;padding:0 calc((100vw - min(74vw,600px)) / 2)!important}
+  .preset-slide{
+    flex:0 0 min(74vw,600px)!important;width:min(74vw,600px)!important;
+    height:calc(100vh - 124px)!important;height:calc(100svh - 124px)!important;min-height:0!important;
+    padding:10px 18px!important;border-radius:20px;
+  }
+  .preset-head h3{font-size:1.7rem}
+  .preset-cn{margin-top:3px;font-size:.8rem}
+  .preset-desc{display:none}
+  .demo-stage{padding-top:6px}
+  .demo-glass{height:22px!important;font-size:10.5px}
+  .preset-specs{margin-top:5px;gap:5px}
+  .custom-lab{grid-template-columns:minmax(0,1.12fr) minmax(0,.88fr);gap:10px;align-items:end}
+  .custom-glass{height:22px!important}
+  .custom-controls{gap:2px 10px;padding:6px 10px;border-radius:11px;font-size:10px}
+  .custom-controls input[type="range"]{height:20px}
+  .custom-controls label,.custom-controls output{font-size:9.5px}
+  .invert-content{padding-top:86px;padding-bottom:66px}
+  .invert-top{top:64px}
+  .invert-quote{font-size:clamp(1.5rem,5.6vh,2.2rem)}
+  .invert-weather{margin-top:14px}
+  .invert-caption{margin-top:12px}
+}
 </style>
 </head>
 <body>
@@ -1620,12 +1736,21 @@ button{font:inherit;color:inherit}
   </div>
   <div class="nav-right">
     <span class="nav-ver">v2.1.70.0</span>
+    <button class="nav-menu-btn" id="navMenuBtn" type="button" aria-label="打开导航菜单" aria-controls="navMenu" aria-expanded="false"><span></span><span></span></button>
     <a class="nav-cta" href="https://github.com/ExploreMaths/ClassIsland.LiquidGlass/releases/latest" target="_blank" rel="noopener">
       下载插件
       <svg viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M8 2.5v9m0 0L4.6 8.1M8 11.5l3.4-3.4M3 13.5h10" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
     </a>
   </div>
 </nav>
+<div class="nav-menu" id="navMenu" aria-hidden="true">
+  <a href="#optics"><span>01</span>光学</a>
+  <a href="#invert"><span>02</span>文字</a>
+  <a href="#presets"><span>03</span>预设</a>
+  <a href="#evidence"><span>04</span>玻璃</a>
+  <a href="#pipeline"><span>05</span>渲染</a>
+  <a href="#install"><span>06</span>安装</a>
+</div>
 
 <!-- ============================================================
      CHAPTER RAIL
@@ -4534,7 +4659,7 @@ if (window.gsap && !window.ScrollTrigger) {
     $$('#chapterRail button').forEach(function (b) {
       b.classList.toggle('is-active', b.dataset.target === active);
     });
-    $$('.nav-links a').forEach(function (a) {
+    $$('.nav-links a, #navMenu a').forEach(function (a) {
       a.classList.toggle('is-active', !!active && a.getAttribute('href') === '#' + active);
     });
     var invFull = active === 'invert' && parseFloat(document.body.dataset.invertProgress || '0') > 0.93;
@@ -5172,8 +5297,8 @@ if (window.gsap && !window.ScrollTrigger) {
     if (invPin) {
       ScrollTrigger.create({
         trigger: '#invert',
-        start: 'top 80%',
-        end: 'bottom 35%',
+        start: 'top top',
+        end: 'bottom bottom',
         scrub: 0.4,
         invalidateOnRefresh: true,
         onRefresh: function () { measure(); },
@@ -5239,6 +5364,34 @@ if (window.gsap && !window.ScrollTrigger) {
     document.fonts.ready.then(function () { setTimeout(function () { ScrollTrigger.refresh(); }, 80); });
   }
   setTimeout(function () { ScrollTrigger.refresh(); }, 900);
+})();
+</script>
+<script>
+(function(){
+  var btn = document.getElementById('navMenuBtn');
+  var menu = document.getElementById('navMenu');
+  if (!btn || !menu) return;
+  function setOpen(open) {
+    btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    btn.setAttribute('aria-label', open ? '关闭导航菜单' : '打开导航菜单');
+    menu.classList.toggle('is-open', open);
+    menu.setAttribute('aria-hidden', open ? 'false' : 'true');
+  }
+  function close() { if (btn.getAttribute('aria-expanded') === 'true') setOpen(false); }
+  btn.addEventListener('click', function(e) {
+    e.stopPropagation();
+    setOpen(btn.getAttribute('aria-expanded') !== 'true');
+  });
+  menu.addEventListener('click', function(e) {
+    if (e.target && e.target.closest && e.target.closest('a')) close();
+  });
+  document.addEventListener('click', function(e) {
+    if (btn.getAttribute('aria-expanded') !== 'true') return;
+    if (menu.contains(e.target) || btn.contains(e.target)) return;
+    close();
+  });
+  document.addEventListener('keydown', function(e) { if (e.key === 'Escape') close(); });
+  window.addEventListener('resize', function() { if (window.innerWidth > 900) close(); }, { passive: true });
 })();
 </script>
 </body>
