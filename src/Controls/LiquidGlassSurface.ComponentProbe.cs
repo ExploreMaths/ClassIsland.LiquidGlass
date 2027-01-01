@@ -70,7 +70,7 @@ public sealed partial class LiquidGlassSurface
                 return;
             }
 
-            double fraction = 0.4;
+            double fraction = 0.44;
             var fractionText = Environment.GetEnvironmentVariable("LG_COMPONENT_PROBE_SPLIT");
             if (!string.IsNullOrWhiteSpace(fractionText) &&
                 double.TryParse(fractionText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&

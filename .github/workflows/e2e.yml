@@ -556,7 +556,7 @@ jobs:
           # 主界面逐组件反色探针：仅在左白右黑分割背景（flicker=split）下启用。
           if ('${{ github.event.inputs.flicker }}' -eq 'split') {
             $env:LG_COMPONENT_PROBE = (Resolve-Path "out").Path + "\component-probe.flag"
-            $env:LG_COMPONENT_PROBE_SPLIT = '0.4'
+            $env:LG_COMPONENT_PROBE_SPLIT = '0.44'
           }
           $env:LG_SETTINGS_SHOT_OUT = (Resolve-Path "out").Path + "\settings-page.png"
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
@@ -575,7 +575,7 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 40% 切分（验证逐字独立反色）。
+            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 44% 切分（验证逐字独立反色）。
             $flickMode = if ('${{ github.event.inputs.flicker }}' -eq 'split') { 'split' } else { 'bw' }
             $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
               (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', $flickMode, '-IntervalMs', '2000')
@@ -589,6 +589,19 @@ jobs:
 
           $outPath = (Resolve-Path "out").Path
           . .github/scripts/record-start.ps1 -OutPath $outPath -Record '${{ github.event.inputs.record }}' -RecSec '${{ github.event.inputs.recsec }}' -RecFps '${{ github.event.inputs.recfps }}'
+
+          # 反色探针要逐个覆盖主界面上的所有组件：测试数据里按星期/规则隐藏的作业文字
+          # 平时只会在特定日子出现，这里在启动前临时禁用全部隐藏规则，让双行组件同时显示。
+          if ('${{ github.event.inputs.flicker }}' -eq 'split') {
+            $layoutPath = "ci/data/Config/ComponentLayouts/Default.json"
+            $layoutJson = Get-Content $layoutPath -Raw -Encoding utf8 | ConvertFrom-Json
+            foreach ($line in $layoutJson.Lines) {
+              $line.HideOnRule = $false
+              foreach ($child in $line.Children) { $child.HideOnRule = $false }
+            }
+            $layoutJson | ConvertTo-Json -Depth 40 | Set-Content $layoutPath -Encoding utf8
+            Write-Host "split 探针已临时禁用隐藏规则，确保主界面所有组件同时显示"
+          }
 
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
@@ -765,8 +778,8 @@ jobs:
               throw ("主界面组件反色校验失败：{0}" -f ($compText -replace "`r?`n", ' | '))
             }
             $compMatch = [regex]::Match($compText, '组件=(\d+) 检查字符=(\d+)')
-            if (-not $compMatch.Success -or [int]$compMatch.Groups[1].Value -lt 5) {
-              throw ("组件反色探针覆盖组件过少：{0}" -f $compText)
+            if (-not $compMatch.Success -or [int]$compMatch.Groups[1].Value -lt 11) {
+              throw ("组件反色探针覆盖组件过少（要求覆盖主界面全部 11 个组件）：{0}" -f $compText)
             }
             Write-Host ("PASS: 主界面全部 {0} 个组件反色与背景明暗一致（检查字符 {1}）" -f `
               $compMatch.Groups[1].Value, $compMatch.Groups[2].Value)
