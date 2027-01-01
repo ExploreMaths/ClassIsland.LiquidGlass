@@ -764,8 +764,7 @@ jobs:
           Start-Sleep 2
 
           if ('${{ github.event.inputs.flicker }}' -eq 'split') {
-            # 逐组件反色探针：在左白右黑分割背景下逐个检查主界面组件的文字/天气图标/分割线，
-            # 必须赶在停止运动背景进程之前触发并等待结论。
+            # 逐组件反色探针：须在停止分割背景前触发并等待结论。
             $compFlag = Join-Path $outPath 'component-probe.flag'
             New-Item -ItemType File -Force $compFlag | Out-Null
             $compResult = "$compFlag.result"
@@ -779,7 +778,7 @@ jobs:
             }
             $compMatch = [regex]::Match($compText, '组件=(\d+) 检查字符=(\d+)')
             if (-not $compMatch.Success -or [int]$compMatch.Groups[1].Value -lt 11) {
-              throw ("组件反色探针覆盖组件过少（要求覆盖主界面全部 11 个组件）：{0}" -f $compText)
+              throw ("组件反色探针覆盖不足（需 11 个）：{0}" -f $compText)
             }
             Write-Host ("PASS: 主界面全部 {0} 个组件反色与背景明暗一致（检查字符 {1}）" -f `
               $compMatch.Groups[1].Value, $compMatch.Groups[2].Value)
