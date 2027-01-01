@@ -40,6 +40,7 @@ public class GlassSettings : INotifyPropertyChanged
     private bool _excludeWindowFromCapture = true;
     private bool _forceTransparentBackground = true;
     private bool _adaptiveForeground = true;
+    private bool _segmentedForeground = true;
     private string _adaptiveTextTransition = "instant";
     private string _adaptiveBackgroundTransition = "smooth";
     private string _weatherIconColorMode = "default";
@@ -363,6 +364,17 @@ public class GlassSettings : INotifyPropertyChanged
     {
         get => _adaptiveForeground;
         set => Set(ref _adaptiveForeground, value);
+    }
+
+    /// <summary>
+    /// 分段反色：开启时每个字按自身中心所在水平采样列的背景明暗独立取黑/白；
+    /// 关闭时整块玻璃统一按整体平均亮度取色（关闭后不再拆分 TextBlock 的 Inlines）。
+    /// 仅在文本自适应生效（Adaptive 及以上预设，或自定义预设开启文字自适应）时参与渲染。
+    /// </summary>
+    public bool SegmentedForeground
+    {
+        get => _segmentedForeground;
+        set => Set(ref _segmentedForeground, value);
     }
 
     /// <summary>
