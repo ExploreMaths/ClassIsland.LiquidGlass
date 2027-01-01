@@ -788,78 +788,104 @@ internal sealed class CpuGlassRenderer : IDisposable
 
     private static LuminanceSample ComputeLuminance(byte[] frame, int width, int height, BandData[] bands, BackdropStyle p)
     {
-        // focus = 全部玻璃带的并集（窗口位图局部坐标），收回位图内
-        int fx0 = width, fy0 = height, fx1 = 0, fy1 = 0;
-        for (var i = 0; i < bands.Length; i++)
-        {
-            var b = bands[i];
-            fx0 = Math.Min(fx0, (int)MathF.Round(b.X));
-            fy0 = Math.Min(fy0, (int)MathF.Round(b.Y));
-            fx1 = Math.Max(fx1, (int)MathF.Round(b.X + b.W));
-            fy1 = Math.Max(fy1, (int)MathF.Round(b.Y + b.H));
-        }
-
-        fx0 = Math.Max(0, fx0);
-        fy0 = Math.Max(0, fy0);
-        fx1 = Math.Min(width, fx1);
-        fy1 = Math.Min(height, fy1);
-        if (fx1 - fx0 < 2 || fy1 - fy0 < 2)
-        {
-            fx0 = 0;
-            fy0 = 0;
-            fx1 = width;
-            fy1 = height;
-        }
-
-        var fwFull = fx1 - fx0;
-        var fhFull = fy1 - fy0;
-        var fw = Math.Max(2, (int)Math.Round(fwFull * 0.7));
-        var fh = Math.Max(2, (int)Math.Round(fhFull * 0.7));
-        var sx = fx0 + (fwFull - fw) / 2;
-        var sy = fy0 + (fhFull - fh) / 2;
         var sat = (float)p.Saturation;
         var bright = (float)p.Brightness;
         var contrast = (float)p.Contrast;
         var bias = 0.5f - contrast * 0.5f + bright;
+        var surface = Math.Clamp(p.SurfaceOpacity, 0.0, 1.0);
 
         const int cols = LuminanceSample.ColumnCount;
         const int rows = 5;
-        double sum = 0;
-        var colSum = new double[LuminanceSample.ColumnCount];
-        for (var j = 0; j < rows; j++)
+        var aggCols = new double[cols];
+        double totalSum = 0;
+        double totalArea = 0;
+        var bandSamples = new List<LuminanceBandSample>(Math.Max(1, bands.Length));
+
+        void SampleOne(int x0, int y0, int x1, int y1, int bandX, int bandY, int bandW, int bandH)
         {
-            var py = sy + (j + 0.5f) / rows * fh;
+            var fwFull = x1 - x0;
+            var fhFull = y1 - y0;
+            if (fwFull < 2 || fhFull < 2) return;
+            // 水平覆盖整条玻璃带（包含左右边缘处的文字），垂直取中间 70% 避开折射边光。
+            var fw = Math.Max(2, fwFull);
+            var fh = Math.Max(2, (int)Math.Round(fhFull * 0.7));
+            var sx = x0;
+            var sy = y0 + (fhFull - fh) / 2;
+            double sum = 0;
+            var colSum = new double[cols];
+            for (var j = 0; j < rows; j++)
+            {
+                var py = sy + (j + 0.5f) / rows * fh;
+                for (var i = 0; i < cols; i++)
+                {
+                    var px = sx + (i + 0.5f) / cols * fw;
+                    var c = SampleFrame(frame, width, height, px - 0.5f, py - 0.5f)
+                            + SampleFrame(frame, width, height, px, py)
+                            + SampleFrame(frame, width, height, px - 1f, py)
+                            + SampleFrame(frame, width, height, px, py - 1f);
+                    c *= 0.25f;
+                    var luma = c.X * 0.213f + c.Y * 0.715f + c.Z * 0.072f;
+                    var rgb = (new Vector3(luma) + (c - new Vector3(luma)) * sat) * contrast + new Vector3(bias);
+                    rgb = Vector3.Clamp(rgb, Vector3.Zero, Vector3.One);
+                    // 与 B8G8R8A8_UNorm 渲染目标一样量化到 8 bit 再读回
+                    var b8 = MathF.Round(rgb.Z * 255f);
+                    var g8 = MathF.Round(rgb.Y * 255f);
+                    var r8 = MathF.Round(rgb.X * 255f);
+                    var lum = 0.2126 * (r8 / 255.0) + 0.7152 * (g8 / 255.0) + 0.0722 * (b8 / 255.0);
+                    sum += lum;
+                    if (i < colSum.Length) colSum[i] += lum;
+                }
+            }
+
+            var columns = new double[cols];
             for (var i = 0; i < cols; i++)
             {
-                var px = sx + (i + 0.5f) / cols * fw;
-                var c = SampleFrame(frame, width, height, px - 0.5f, py - 0.5f)
-                        + SampleFrame(frame, width, height, px, py)
-                        + SampleFrame(frame, width, height, px - 1f, py)
-                        + SampleFrame(frame, width, height, px, py - 1f);
-                c *= 0.25f;
-                var luma = c.X * 0.213f + c.Y * 0.715f + c.Z * 0.072f;
-                var rgb = (new Vector3(luma) + (c - new Vector3(luma)) * sat) * contrast + new Vector3(bias);
-                rgb = Vector3.Clamp(rgb, Vector3.Zero, Vector3.One);
-                // 与 B8G8R8A8_UNorm 渲染目标一样量化到 8 bit 再读回
-                var b8 = MathF.Round(rgb.Z * 255f);
-                var g8 = MathF.Round(rgb.Y * 255f);
-                var r8 = MathF.Round(rgb.X * 255f);
-                var lum = 0.2126 * (r8 / 255.0) + 0.7152 * (g8 / 255.0) + 0.0722 * (b8 / 255.0);
-                sum += lum;
-                if (i < colSum.Length) colSum[i] += lum;
+                var rawCol = colSum[i] / rows;
+                columns[i] = rawCol * (1.0 - surface) + surface;
+            }
+
+            var raw = sum / (rows * cols);
+            var avg = raw * (1.0 - surface) + surface;
+            var sample = new LuminanceBandSample(bandX, bandY, bandW, bandH, avg, columns);
+            bandSamples.Add(sample);
+            var weight = Math.Max(1.0, (double)Math.Max(1, bandW) * Math.Max(1, bandH));
+            totalSum += avg * weight;
+            totalArea += weight;
+            for (var i = 0; i < cols; i++)
+            {
+                aggCols[i] += columns[i] * weight;
             }
         }
 
-        var surface = Math.Clamp(p.SurfaceOpacity, 0.0, 1.0);
-        var columns = new double[colSum.Length];
-        for (var i = 0; i < columns.Length; i++)
+        for (var i = 0; i < bands.Length; i++)
         {
-            var rawCol = colSum[i] / rows;
-            columns[i] = rawCol * (1.0 - surface) + surface;
+            var b = bands[i];
+            var x0 = Math.Clamp((int)MathF.Round(b.X), 0, width);
+            var y0 = Math.Clamp((int)MathF.Round(b.Y), 0, height);
+            var x1 = Math.Clamp((int)MathF.Round(b.X + b.W), 0, width);
+            var y1 = Math.Clamp((int)MathF.Round(b.Y + b.H), 0, height);
+            SampleOne(x0, y0, x1, y1,
+                (int)MathF.Round(b.X), (int)MathF.Round(b.Y), (int)MathF.Round(b.W), (int)MathF.Round(b.H));
         }
 
-        var raw = sum / (rows * cols);
-        return new LuminanceSample(raw * (1.0 - surface) + surface, columns);
+        if (bandSamples.Count == 0)
+        {
+            // 兜底：没有有效玻璃带时按整个窗口中部采样，不附带带几何（由控件回退到并集映射）。
+            SampleOne(0, 0, width, height, 0, 0, width, height);
+        }
+
+        if (totalArea <= 0)
+        {
+            return LuminanceSample.Uniform(surface);
+        }
+
+        var aggColumns = new double[cols];
+        for (var i = 0; i < cols; i++)
+        {
+            aggColumns[i] = aggCols[i] / totalArea;
+        }
+
+        return new LuminanceSample(totalSum / totalArea, aggColumns, bandSamples.ToArray());
     }
 
     public void Dispose()

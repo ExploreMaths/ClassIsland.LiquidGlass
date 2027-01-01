@@ -495,6 +495,19 @@ jobs:
           $plan.TimeRule.WeekDay = $today
           $j | ConvertTo-Json -Depth 30 | Set-Content $p -Encoding utf8
           Write-Host "已把周一课表(target $planId)改成今天星期$today 生效：$($plan.TimeLayoutId)"
+      - name: 反色探针显示全部组件（仅 split）
+        if: github.event.inputs.flicker == 'split'
+        shell: pwsh
+        run: |
+          $layoutPath = "ci/data/Config/ComponentLayouts/Default.json"
+          $layoutJson = Get-Content $layoutPath -Raw -Encoding utf8 | ConvertFrom-Json
+          foreach ($line in $layoutJson.Lines) {
+            $line.HideOnRule = $false
+            foreach ($child in $line.Children) { $child.HideOnRule = $false }
+          }
+          $layoutJson | ConvertTo-Json -Depth 40 | Set-Content $layoutPath -Encoding utf8
+          Write-Host "split 探针已临时禁用隐藏规则，确保主界面所有组件同时显示"
+
       - name: Launch ClassIsland with motion backdrop, screenshots at 15s/35s + gap collapse sequence
         shell: pwsh
         run: |
@@ -553,6 +566,11 @@ jobs:
           $env:LG_WEATHER_HOURLY_PROBE = (Resolve-Path "out").Path + "\weather-hourly-probe.flag"
           # 设置页整页截图：离屏渲染，方便对照真实设置项挑图标。
           $env:LG_SETTINGS_SHOT = (Resolve-Path "out").Path + "\settings-shot.flag"
+          # 主界面逐组件反色探针：仅在左白右黑分割背景（flicker=split）下启用。
+          if ('${{ github.event.inputs.flicker }}' -eq 'split') {
+            $env:LG_COMPONENT_PROBE = (Resolve-Path "out").Path + "\component-probe.flag"
+            $env:LG_COMPONENT_PROBE_SPLIT = '0.44'
+          }
           $env:LG_SETTINGS_SHOT_OUT = (Resolve-Path "out").Path + "\settings-page.png"
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
           # 到点强制重建一次桌面复制，验证重建后首帧（黑帧）会被丢弃、玻璃不会整块闪黑
@@ -570,7 +588,7 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 40% 切分（验证逐字独立反色）。
+            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 44% 切分（验证逐字独立反色）。
             $flickMode = if ('${{ github.event.inputs.flicker }}' -eq 'split') { 'split' } else { 'bw' }
             $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
               (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', $flickMode, '-IntervalMs', '2000')
@@ -744,6 +762,27 @@ jobs:
           Start-Sleep 1
           [U32.Cursor]::SetCursorPos(960, 700) | Out-Null
           Start-Sleep 2
+
+          if ('${{ github.event.inputs.flicker }}' -eq 'split') {
+            # 逐组件反色探针：须在停止分割背景前触发并等待结论。
+            $compFlag = Join-Path $outPath 'component-probe.flag'
+            New-Item -ItemType File -Force $compFlag | Out-Null
+            $compResult = "$compFlag.result"
+            $compDeadline = (Get-Date).AddSeconds(60)
+            while ((Get-Date) -lt $compDeadline -and -not (Test-Path $compResult)) { Start-Sleep -Milliseconds 500 }
+            if (-not (Test-Path $compResult)) { throw '主界面组件反色探针超时（60s）' }
+            $compText = Get-Content $compResult -Raw
+            Write-Host $compText
+            if (-not $compText.StartsWith('PASS ')) {
+              throw ("主界面组件反色校验失败：{0}" -f ($compText -replace "`r?`n", ' | '))
+            }
+            $compMatch = [regex]::Match($compText, '组件=(\d+) 检查字符=(\d+)')
+            if (-not $compMatch.Success -or [int]$compMatch.Groups[1].Value -lt 11) {
+              throw ("组件反色探针覆盖不足（需 11 个）：{0}" -f $compText)
+            }
+            Write-Host ("PASS: 主界面全部 {0} 个组件反色与背景明暗一致（检查字符 {1}）" -f `
+              $compMatch.Groups[1].Value, $compMatch.Groups[2].Value)
+          }
 
           if ($flickProc) { Stop-Process -Id $flickProc.Id -Force -ErrorAction SilentlyContinue }
 

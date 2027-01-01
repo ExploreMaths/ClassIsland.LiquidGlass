@@ -1760,57 +1760,84 @@ internal sealed class BackdropWindow : IDisposable
     private int _lumFailStreak;
     private long _lastLumFailLogAt;
 
-    /// <summary>把当前桌面副本的指定区域降采样到 128×5 并拷入暂存纹理，结果留待下一轮帧循环非阻塞取回。</summary>
-    private unsafe void SampleRegionOnce(Rectangle region, BackdropStyle p, ID3D11ShaderResourceView source)
-    {
-        if (region.Width < 2 || region.Height < 2) return;
-        var outRect = _capture.OutputRect;
-        if (!region.IntersectsWith(outRect)) return;
+    private int _lumTexBands;
+    private int _lumBandCount;
+    private Rectangle[] _lumBandRects = Array.Empty<Rectangle>();
 
-        if (_lumTex == null)
+    /// <summary>把当前桌面副本的各玻璃带区域分别降采样到 128×5，按带纵向排布后拷入暂存纹理。</summary>
+    private unsafe void SampleRegionsOnce(List<Rectangle> regions, BackdropStyle p, ID3D11ShaderResourceView source)
+    {
+        if (regions.Count == 0) return;
+        var outRect = _capture.OutputRect;
+        var valid = new List<Rectangle>(regions.Count);
+        foreach (var region in regions)
         {
-            var desc = new Texture2DDescription
+            if (region.Width >= 2 && region.Height >= 2 && region.IntersectsWith(outRect))
             {
-                Width = LuminanceSample.ColumnCount,
-                Height = 5,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = Format.B8G8R8A8_UNorm,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Default,
-                BindFlags = BindFlags.RenderTarget,
-                CPUAccessFlags = CpuAccessFlags.None,
-                MiscFlags = ResourceOptionFlags.None
-            };
-            _lumTex = _device.CreateTexture2D(desc);
-            _lumRtv = _device.CreateRenderTargetView(_lumTex);
-            _lumStaging = _device.CreateTexture2D(new Texture2DDescription
-            {
-                Width = LuminanceSample.ColumnCount,
-                Height = 5,
-                MipLevels = 1,
-                ArraySize = 1,
-                Format = Format.B8G8R8A8_UNorm,
-                SampleDescription = new SampleDescription(1, 0),
-                Usage = ResourceUsage.Staging,
-                CPUAccessFlags = CpuAccessFlags.Read,
-                BindFlags = BindFlags.None,
-                MiscFlags = ResourceOptionFlags.None
-            });
+                valid.Add(region);
+            }
         }
 
-        SetConstants(region, Array.Empty<GlassLayer>(), p, Vector2.Zero);
+        if (valid.Count == 0) return;
+        EnsureLuminanceTargets(valid.Count);
+
         _context.OMSetRenderTargets(_lumRtv!);
-        _context.RSSetViewport(new Viewport(0, 0, LuminanceSample.ColumnCount, 5));
         _context.PSSetShader(_psDown);
         _context.PSSetShaderResource(0, source);
-        _context.Draw(3, 0);
+        for (var i = 0; i < valid.Count; i++)
+        {
+            SetConstants(valid[i], Array.Empty<GlassLayer>(), p, Vector2.Zero);
+            _context.RSSetViewport(new Viewport(0, i * 5, LuminanceSample.ColumnCount, 5));
+            _context.Draw(3, 0);
+        }
 
-        // 只把 128×5 结果拷进 staging 就返回，读回放到下一次调用再取。
+        // 只把 128×(5×带数) 结果拷进 staging 就返回，读回放到下一次调用再取。
         // 直接 Map 会等 GPU 完成整条队列，而亮度采样频率提高到 70ms 之后，这个同步点
         // 恰好压在合成拍附近，把提交整体推后（实测平均拍后相位从 14ms 涨到 22ms）。
         _context.CopyResource(_lumStaging!, _lumTex);
         _lumPending = true;
+    }
+
+    private void EnsureLuminanceTargets(int bandCount)
+    {
+        if (_lumTex != null && _lumStaging != null && _lumTexBands >= bandCount)
+        {
+            return;
+        }
+
+        _lumRtv?.Dispose();
+        _lumTex?.Dispose();
+        _lumStaging?.Dispose();
+        _lumTexBands = Math.Max(1, bandCount);
+        var height = (uint)(_lumTexBands * 5);
+        var desc = new Texture2DDescription
+        {
+            Width = LuminanceSample.ColumnCount,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Default,
+            BindFlags = BindFlags.RenderTarget,
+            CPUAccessFlags = CpuAccessFlags.None,
+            MiscFlags = ResourceOptionFlags.None
+        };
+        _lumTex = _device.CreateTexture2D(desc);
+        _lumRtv = _device.CreateRenderTargetView(_lumTex);
+        _lumStaging = _device.CreateTexture2D(new Texture2DDescription
+        {
+            Width = LuminanceSample.ColumnCount,
+            Height = height,
+            MipLevels = 1,
+            ArraySize = 1,
+            Format = Format.B8G8R8A8_UNorm,
+            SampleDescription = new SampleDescription(1, 0),
+            Usage = ResourceUsage.Staging,
+            CPUAccessFlags = CpuAccessFlags.Read,
+            BindFlags = BindFlags.None,
+            MiscFlags = ResourceOptionFlags.None
+        });
     }
 
     private bool _lumPending;
@@ -1819,7 +1846,7 @@ internal sealed class BackdropWindow : IDisposable
 
     /// <summary>非阻塞地取出上一次采样结果；未就绪返回 null。GPU 还没算完时不得阻塞等待。</summary>
     /// <remarks>
-    /// 128×5 降采样的 128 列直接作为水平采样列返回，不再只取整块平均：
+    /// 每条玻璃带各自返回 128 个水平采样列：不同行宽度、位置、背后明暗互不污染，
     /// 同一行玻璃左亮右暗时，每个字符可按自身中心所在列独立决定黑字/白字。
     /// </remarks>
     private unsafe LuminanceSample? DrainLuminance()
@@ -1833,30 +1860,61 @@ internal sealed class BackdropWindow : IDisposable
         {
             const int cols = LuminanceSample.ColumnCount;
             const int rows = 5;
-            double sum = 0;
-            var colSum = new double[LuminanceSample.ColumnCount];
-            for (var y = 0; y < rows; y++)
+            var bandCount = Math.Max(1, _lumBandCount);
+            var aggCols = new double[cols];
+            double totalSum = 0;
+            double totalArea = 0;
+            var bands = new List<LuminanceBandSample>(bandCount);
+            var baseRow = (byte*)mapped.DataPointer.ToPointer();
+            for (var b = 0; b < bandCount; b++)
             {
-                var row = (byte*)mapped.DataPointer.ToPointer() + y * mapped.RowPitch;
+                var colSum = new double[cols];
+                double sum = 0;
+                for (var y = 0; y < rows; y++)
+                {
+                    var row = baseRow + (b * rows + y) * mapped.RowPitch;
+                    for (var x = 0; x < cols; x++)
+                    {
+                        var bb = row[x * 4 + 0] / 255.0;
+                        var g = row[x * 4 + 1] / 255.0;
+                        var r = row[x * 4 + 2] / 255.0;
+                        var luma = 0.2126 * r + 0.7152 * g + 0.0722 * bb;
+                        sum += luma;
+                        if (x < colSum.Length) colSum[x] += luma;
+                    }
+                }
+
+                var avg = sum / (rows * cols);
+                var columns = new double[cols];
                 for (var x = 0; x < cols; x++)
                 {
-                    var b = row[x * 4 + 0] / 255.0;
-                    var g = row[x * 4 + 1] / 255.0;
-                    var r = row[x * 4 + 2] / 255.0;
-                    var luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                    sum += luma;
-                    if (x < colSum.Length) colSum[x] += luma;
+                    columns[x] = colSum[x] / rows;
+                }
+
+                var rect = b < _lumBandRects.Length ? _lumBandRects[b] : new Rectangle(0, 0, 1, 1);
+                bands.Add(new LuminanceBandSample(rect.X, rect.Y, rect.Width, rect.Height, avg, columns));
+                var weight = Math.Max(1.0, (double)Math.Max(1, rect.Width) * Math.Max(1, rect.Height));
+                totalSum += avg * weight;
+                totalArea += weight;
+                for (var x = 0; x < cols; x++)
+                {
+                    aggCols[x] += columns[x] * weight;
                 }
             }
 
             _lumPending = false;
-            var columns = new double[colSum.Length];
-            for (var x = 0; x < columns.Length; x++)
+            if (totalArea <= 0)
             {
-                columns[x] = colSum[x] / rows;
+                return new LuminanceSample(0.5, new double[cols]);
             }
 
-            return new LuminanceSample(sum / (rows * cols), columns);
+            var aggColumns = new double[cols];
+            for (var x = 0; x < cols; x++)
+            {
+                aggColumns[x] = aggCols[x] / totalArea;
+            }
+
+            return new LuminanceSample(totalSum / totalArea, aggColumns, bands.ToArray());
         }
         finally
         {
@@ -1882,53 +1940,49 @@ internal sealed class BackdropWindow : IDisposable
 
         try
         {
-            // 取法与 1.3 一致：测量玻璃带中间 70%，避开折射边缘与边光。
-            // bands 的坐标是玻璃窗口局部坐标（已含投影 margin 偏移），采样接口要的是屏幕坐标。
-            // 早期实现直接把局部坐标当屏幕坐标用：岛屿在 (300, 40) 时采样点落在 (32, 32)，
-            // 即屏幕左上角。只要那里恰好是深色窗口，玻璃底下明明是亮的桌面，文字也会反白。
-            var focus = rect;
-            if (bands.Length > 0)
+            // 每条玻璃带独立采样：水平覆盖玻璃带完整宽度（文字可贴近左右边缘，不能只采中间 70%），
+            // 垂直取中间 70%（避开折射边缘与边光）。多行各自采样，避免窄行/不同背景被并集平均污染。
+            var sampleRegions = new List<Rectangle>(bands.Length);
+            var sampleBandRects = new List<Rectangle>(bands.Length);
+            foreach (var band in bands)
             {
-                focus = OffsetRect(bands[0].Rect, rect.X, rect.Y);
-                for (var i = 1; i < bands.Length; i++)
+                var focus = OffsetRect(band.Rect, rect.X, rect.Y);
+                // 弹簧过冲时玻璃带可能越出窗口矩形，采样区域必须收回窗口内，否则会读到窗口外的像素。
+                var clipped = Rectangle.Intersect(Rectangle.Intersect(focus, rect), _capture.OutputRect);
+                if (clipped.Width < 2 || clipped.Height < 2)
                 {
-                    var b = OffsetRect(bands[i].Rect, rect.X, rect.Y);
-                    var x = Math.Min(focus.X, b.X);
-                    var y = Math.Min(focus.Y, b.Y);
-                    var r = Math.Max(focus.Right, b.Right);
-                    var bo = Math.Max(focus.Bottom, b.Bottom);
-                    focus = new Rectangle(x, y, r - x, bo - y);
+                    continue;
                 }
 
-                // 弹簧过冲时玻璃带可能越出窗口矩形，采样区域必须收回窗口内，否则会读到窗口外的像素。
-                var clipped = Rectangle.Intersect(focus, rect);
-                if (clipped.Width >= 2 && clipped.Height >= 2)
-                {
-                    focus = clipped;
-                }
-                else
-                {
-                    focus = rect;
-                }
+                focus = clipped;
+                var fw = Math.Max(2, focus.Width);
+                var fh = Math.Max(2, (int)Math.Round(focus.Height * 0.7));
+                var sample = new Rectangle(
+                    focus.X,
+                    focus.Y + (focus.Height - fh) / 2,
+                    fw, fh);
+                sampleRegions.Add(sample);
+                sampleBandRects.Add(band.Rect);
             }
 
-            var fw = Math.Max(2, (int)Math.Round(focus.Width * 0.7));
-            var fh = Math.Max(2, (int)Math.Round(focus.Height * 0.7));
-            var sample = new Rectangle(
-                focus.X + (focus.Width - fw) / 2,
-                focus.Y + (focus.Height - fh) / 2,
-                fw, fh);
+            if (sampleRegions.Count == 0)
+            {
+                return false;
+            }
 
             if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _lumLogged < 40)
             {
                 // 采样区域必须落在窗口矩形之内：这条日志用于 CI 断言，防止坐标口径再次错位。
-                Diagnostics.Log($"[LUM] 区域=({sample.X},{sample.Y}) {sample.Width}×{sample.Height} " +
-                                $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height}");
+                var first = sampleRegions[0];
+                Diagnostics.Log($"[LUM] 区域=({first.X},{first.Y}) {first.Width}×{first.Height} " +
+                                $"窗口=({rect.X},{rect.Y}) {rect.Width}×{rect.Height} 带={sampleRegions.Count}");
             }
 
+            _lumBandRects = sampleBandRects.ToArray();
+            _lumBandCount = sampleRegions.Count;
             _lumSurface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
             _lumPendingSince = Environment.TickCount64;
-            SampleRegionOnce(sample, p, source);
+            SampleRegionsOnce(sampleRegions, p, source);
             return _lumPending;
         }
         catch (Exception ex)
@@ -2044,7 +2098,21 @@ internal sealed class BackdropWindow : IDisposable
         }
 
         var lum = raw.Average * (1.0 - _lumSurface) + _lumSurface;
-        PublishLuminance(new LuminanceSample(lum, columns));
+        var bands = new LuminanceBandSample[raw.Bands.Length];
+        for (var b = 0; b < bands.Length; b++)
+        {
+            var src = raw.Bands[b];
+            var bandColumns = new double[src.Columns.Length];
+            for (var i = 0; i < bandColumns.Length; i++)
+            {
+                bandColumns[i] = src.Columns[i] * (1.0 - _lumSurface) + _lumSurface;
+            }
+
+            var bandAvg = src.Average * (1.0 - _lumSurface) + _lumSurface;
+            bands[b] = new LuminanceBandSample(src.X, src.Y, src.Width, src.Height, bandAvg, bandColumns);
+        }
+
+        PublishLuminance(new LuminanceSample(lum, columns, bands));
     }
 
     private void PublishLuminance(LuminanceSample sample)
@@ -3385,6 +3453,9 @@ internal sealed class BackdropWindow : IDisposable
         _lumTex?.Dispose(); _lumTex = null;
         _lumRtv?.Dispose(); _lumRtv = null;
         _lumStaging?.Dispose(); _lumStaging = null;
+        _lumTexBands = 0;
+        _lumBandCount = 0;
+        _lumBandRects = Array.Empty<Rectangle>();
         _lumPending = false;
         _backBufferRtv?.Dispose(); _backBufferRtv = null;
         _frameLatencyHandle = IntPtr.Zero;
