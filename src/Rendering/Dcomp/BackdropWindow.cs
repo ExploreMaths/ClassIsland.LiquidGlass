@@ -272,6 +272,7 @@ internal sealed class BackdropWindow : IDisposable
 
     private readonly ID3D11VertexShader _vs;
     private readonly ID3D11PixelShader _psDown;
+    private readonly ID3D11PixelShader _psLum;
     private readonly ID3D11PixelShader _psBlur;
     private readonly ID3D11PixelShader _psBlurDense;
     private readonly ID3D11PixelShader _psComposite;
@@ -365,7 +366,7 @@ internal sealed class BackdropWindow : IDisposable
     private BackdropWindow(IntPtr hwnd, IntPtr below, DesktopDuplicationCapture capture,
         IDCompositionDevice dcomp, IDCompositionTarget target, IDCompositionVisual visual,
         IDXGIFactory2 factory, ID3D11Device device, ID3D11DeviceContext context,
-        ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psBlur, ID3D11PixelShader psBlurDense,
+        ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psLum, ID3D11PixelShader psBlur, ID3D11PixelShader psBlurDense,
         ID3D11PixelShader psComposite,
         ID3D11PixelShader psShadow, ID3D11PixelShader psInner,
         ID3D11SamplerState sampler, ID3D11Buffer cbuffer, ID3D11RasterizerState raster)
@@ -381,6 +382,7 @@ internal sealed class BackdropWindow : IDisposable
         _context = context;
         _vs = vs;
         _psDown = psDown;
+        _psLum = psLum;
         _psBlur = psBlur;
         _psBlurDense = psBlurDense;
         _psComposite = psComposite;
@@ -518,6 +520,7 @@ internal sealed class BackdropWindow : IDisposable
             Diagnostics.Log("[INIT] 步骤：编译着色器");
             var vs = CompileVs(device, BackdropShaders.Common, BackdropShaders.VertexEntry);
             var psDown = CompilePs(device, BackdropShaders.Common, BackdropShaders.DownEntry);
+            var psLum = CompilePs(device, BackdropShaders.Common, BackdropShaders.LumEntry);
             var psBlur = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurEntry);
             var psBlurDense = CompilePs(device, BackdropShaders.Common, BackdropShaders.BlurDenseEntry);
             var psComposite = CompilePs(device, BackdropShaders.Common, BackdropShaders.CompositeEntry);
@@ -562,7 +565,7 @@ internal sealed class BackdropWindow : IDisposable
             ShowWindow(hwnd, 8); // SW_SHOWNA：不激活
 
             window = new BackdropWindow(hwnd, below, capture, dcomp, target, visual, factory,
-                device, context, vs, psDown, psBlur, psBlurDense, psComposite, psShadow, psInner,
+                device, context, vs, psDown, psLum, psBlur, psBlurDense, psComposite, psShadow, psInner,
                 sampler, cbuffer, raster);
             return true;
         }
@@ -1782,7 +1785,7 @@ internal sealed class BackdropWindow : IDisposable
         EnsureLuminanceTargets(valid.Count);
 
         _context.OMSetRenderTargets(_lumRtv!);
-        _context.PSSetShader(_psDown);
+        _context.PSSetShader(_psLum);
         _context.PSSetShaderResource(0, source);
         for (var i = 0; i < valid.Count; i++)
         {
@@ -3493,6 +3496,7 @@ internal sealed class BackdropWindow : IDisposable
         _psBlur.Dispose();
         _psBlurDense.Dispose();
         _psDown.Dispose();
+        _psLum.Dispose();
         _vs.Dispose();
         _capture.Dispose();
         DestroyWindow(_hwnd);

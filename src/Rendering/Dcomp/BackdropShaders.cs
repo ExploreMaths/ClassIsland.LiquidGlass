@@ -194,6 +194,26 @@ internal static class BackdropShaders
             return float4(saturate(rgb), c.a);
         }
 
+        // 文字反色专用亮度降采样：把每个 128×5 输出单元对应的整块屏幕区域做 2×2 盒式平均，
+        // 而不是只在单元中心采几个点。复杂壁纸/彩色图案下，单点采样会因高频道纹理在列间跳动，
+        // 导致逐字取色概率性翻黑/翻白；按整个单元面积取平均后，采样对亚像素位移和细纹理不敏感。
+        float4 PSLum(VSOut i) : SV_TARGET
+        {
+            float2 px = WinOrigin() + i.uv * WinSize();
+            float2 cell = WinSize() / float2(128.0, 5.0);
+            float2 o = cell * 0.25;
+            float4 c = Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(-o.x, -o.y))));
+            c += Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(o.x, -o.y))));
+            c += Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(-o.x, o.y))));
+            c += Src.Sample(Samp, ScreenPxUV(AvoidPointer(px + float2(o.x, o.y))));
+            c *= 0.25;
+
+            float3 rgb = c.rgb;
+            float luma = dot(rgb, float3(0.213, 0.715, 0.072));
+            rgb = lerp(luma.xxx, rgb, Saturation) * Contrast + (0.5 - Contrast * 0.5 + Brightness);
+            return float4(saturate(rgb), c.a);
+        }
+
         // 一趟分离高斯（9 抽头）
         float4 PSBlur(VSOut i) : SV_TARGET
         {
@@ -469,6 +489,7 @@ internal static class BackdropShaders
         """;
 
     public const string VertexEntry = "VSMain";    public const string DownEntry = "PSDown";
+    public const string LumEntry = "PSLum";
     public const string BlurEntry = "PSBlur";
     public const string BlurDenseEntry = "PSBlurDense";
     public const string ShadowEntry = "PSShadow";

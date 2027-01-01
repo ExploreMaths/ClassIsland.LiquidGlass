@@ -815,14 +815,18 @@ internal sealed class CpuGlassRenderer : IDisposable
             var colSum = new double[cols];
             for (var j = 0; j < rows; j++)
             {
-                var py = sy + (j + 0.5f) / rows * fh;
+                // 每个输出单元覆盖整块矩形，取 2×2 四分点盒式平均（对应 DComp 的 PSLum）。
+                // 复杂壁纸下只取中心附近几个点会因纹理高频细节造成列亮度概率性跳变。
+                var py0 = sy + (j + 0.25f) / rows * fh;
+                var py1 = sy + (j + 0.75f) / rows * fh;
                 for (var i = 0; i < cols; i++)
                 {
-                    var px = sx + (i + 0.5f) / cols * fw;
-                    var c = SampleFrame(frame, width, height, px - 0.5f, py - 0.5f)
-                            + SampleFrame(frame, width, height, px, py)
-                            + SampleFrame(frame, width, height, px - 1f, py)
-                            + SampleFrame(frame, width, height, px, py - 1f);
+                    var px0 = sx + (i + 0.25f) / cols * fw;
+                    var px1 = sx + (i + 0.75f) / cols * fw;
+                    var c = SampleFrame(frame, width, height, px0 - 0.5f, py0 - 0.5f)
+                            + SampleFrame(frame, width, height, px1 - 0.5f, py0 - 0.5f)
+                            + SampleFrame(frame, width, height, px0 - 0.5f, py1 - 0.5f)
+                            + SampleFrame(frame, width, height, px1 - 0.5f, py1 - 0.5f);
                     c *= 0.25f;
                     var luma = c.X * 0.213f + c.Y * 0.715f + c.Z * 0.072f;
                     var rgb = (new Vector3(luma) + (c - new Vector3(luma)) * sat) * contrast + new Vector3(bias);
