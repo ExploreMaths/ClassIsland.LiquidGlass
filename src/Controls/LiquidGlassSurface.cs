@@ -2928,7 +2928,7 @@ public sealed partial class LiquidGlassSurface : Control
                 // 即使 TextBlock 本身已接近目标色被跳过，这些 Run 也要单独反色。
                 if (splitState == null)
                 {
-                    SyncInlineRuns(tb, target, targetLum, perRunCharacter: true);
+                    SyncInlineRuns(tb, target, targetLum);
                 }
 
                 if (tb.Foreground is not ISolidColorBrush brush)
@@ -3300,41 +3300,21 @@ public sealed partial class LiquidGlassSurface : Control
     }
 
     /// <summary>将 TextBlock 内带独立前景的行内 Run（说明性标签）按档位反色；彩色 Run 保持不动。</summary>
-    private void SyncInlineRuns(TextBlock tb, Color adaptiveTarget, double adaptiveLum, bool perRunCharacter = false)
+    private void SyncInlineRuns(TextBlock tb, Color adaptiveTarget, double adaptiveLum)
     {
         if (tb.Inlines == null || tb.Inlines.Count == 0)
         {
             return;
         }
 
-        var runs = tb.Inlines.OfType<Run>().ToList();
-        var canSampleCharacters = perRunCharacter && runs.Count == tb.Inlines.Count;
-        Point? origin = canSampleCharacters ? tb.TranslatePoint(new Point(0, 0), this) : null;
-        var layout = canSampleCharacters ? tb.TextLayout : null;
-        var runStart = 0;
-
-        foreach (var run in runs)
+        foreach (var run in tb.Inlines.OfType<Run>())
         {
-            var runText = run.Text ?? string.Empty;
-            var thisRunStart = runStart;
-            runStart += runText.Length;
-
-            Color c;
-            if (run.Foreground is ISolidColorBrush brush)
-            {
-                c = brush.Color;
-            }
-            else if (run.Foreground is LinearGradientBrush gradient && gradient.GradientStops.Count > 0 &&
-                     IsTrackedRun(run))
-            {
-                // 上一拍由本函数写出的按字渐变色：用首色还原透明度/灰阶，下一拍重新按最新布局计算。
-                c = gradient.GradientStops[0].Color;
-            }
-            else
+            if (run.Foreground is not ISolidColorBrush brush)
             {
                 continue;
             }
 
+            var c = brush.Color;
             if (c.A == 0)
             {
                 continue;
@@ -3354,116 +3334,8 @@ public sealed partial class LiquidGlassSurface : Control
             var runAlpha = c.A < 250 ? c.A : (byte)255;
             // 与 TextBlock 同理：始终落成本地画刷，避免全局资源按整体档位覆盖分段结果。
             RememberRun(run, run.Foreground);
-
-            IBrush? adaptiveBrush = null;
-            if (origin != null && layout != null && runText.Length > 0)
-            {
-                // 绑定式 Run（如课程表时段 08:00-08:45、倒计时）不能拆成多个 Run，否则会丢宿主绑定；
-                // 改为按每个字素所在的采样列决定黑/白，跨过黑白分界的 Run 用硬边线性渐变按字分色，
-                // 同一 Run 内也能左黑右白且完全不破坏宿主对 Run.Text 的绑定。
-                var entries = new List<(bool White, double Left, double Right)>();
-                var idx = 0;
-                var sampled = true;
-                while (idx < runText.Length)
-                {
-                    var len = StringInfo.GetNextTextElementLength(runText, idx);
-                    if (len <= 0)
-                    {
-                        len = 1;
-                    }
-                    if (idx + len > runText.Length)
-                    {
-                        len = runText.Length - idx;
-                    }
-
-                    var gotRect = false;
-                    var rect = default(Rect);
-                    foreach (var candidate in layout.HitTestTextRange(thisRunStart + idx, len))
-                    {
-                        if (candidate.Width > 0.01 || candidate.Height > 0.01)
-                        {
-                            rect = candidate;
-                            gotRect = true;
-                            break;
-                        }
-                    }
-
-                    if (!gotRect)
-                    {
-                        sampled = false;
-                        break;
-                    }
-
-                    var surfaceLeft = origin.Value.X + tb.Padding.Left + rect.X;
-                    var surfaceRight = surfaceLeft + Math.Max(rect.Width, 0.01);
-                    var surfaceY = origin.Value.Y + tb.Padding.Top + rect.Y + rect.Height * 0.5;
-                    var white = ResolveForegroundLevelAtSpan(surfaceLeft, surfaceRight, surfaceY) >= 0.5;
-                    entries.Add((white, rect.X, rect.X + Math.Max(rect.Width, 0.01)));
-                    idx += len;
-                }
-
-                if (sampled && entries.Count > 0)
-                {
-                    var firstWhite = entries[0].White;
-                    var mixed = entries.Any(e => e.White != firstWhite);
-                    if (!mixed)
-                    {
-                        var color = firstWhite ? Colors.White : Colors.Black;
-                        adaptiveBrush = new SolidColorBrush(Color.FromArgb(runAlpha, color.R, color.G, color.B));
-                    }
-                    else
-                    {
-                        var minX = entries.Min(e => e.Left);
-                        var maxX = entries.Max(e => e.Right);
-                        var span = Math.Max(maxX - minX, 0.01);
-                        var stops = new GradientStops();
-                        var firstColor = WithAlpha(firstWhite ? Colors.White : Colors.Black, runAlpha);
-                        stops.Add(new GradientStop(firstColor, 0));
-                        for (var i = 1; i < entries.Count; i++)
-                        {
-                            if (entries[i].White == entries[i - 1].White)
-                            {
-                                continue;
-                            }
-
-                            var offset = Math.Clamp((entries[i].Left - minX) / span, 0, 1);
-                            var prevColor = WithAlpha(entries[i - 1].White ? Colors.White : Colors.Black, runAlpha);
-                            var nextColor = WithAlpha(entries[i].White ? Colors.White : Colors.Black, runAlpha);
-                            stops.Add(new GradientStop(prevColor, offset));
-                            stops.Add(new GradientStop(nextColor, offset));
-                        }
-
-                        var lastWhite = entries[^1].White;
-                        stops.Add(new GradientStop(WithAlpha(lastWhite ? Colors.White : Colors.Black, runAlpha), 1));
-                        adaptiveBrush = new LinearGradientBrush
-                        {
-                            StartPoint = new RelativePoint(0, 0.5, RelativeUnit.Relative),
-                            EndPoint = new RelativePoint(1, 0.5, RelativeUnit.Relative),
-                            GradientStops = stops
-                        };
-                    }
-                }
-            }
-
-            adaptiveBrush ??= new SolidColorBrush(Color.FromArgb(runAlpha, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
-            run.Foreground = adaptiveBrush;
+            run.Foreground = new SolidColorBrush(Color.FromArgb(runAlpha, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
         }
-    }
-
-    private static Color WithAlpha(Color color, byte alpha)
-        => Color.FromArgb(alpha, color.R, color.G, color.B);
-
-    private bool IsTrackedRun(Run run)
-    {
-        foreach (var entry in _patchedRuns)
-        {
-            if (entry.Target.TryGetTarget(out var tracked) && ReferenceEquals(tracked, run))
-            {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     private void RememberRun(Run run, IBrush? original)

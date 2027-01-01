@@ -174,45 +174,6 @@ public sealed partial class LiquidGlassSurface
         public int Failed;
     }
 
-    private static Color EvaluateLinearGradient(LinearGradientBrush brush, double fraction)
-    {
-        var stops = brush.GradientStops.OrderBy(s => s.Offset).ToList();
-        if (stops.Count == 0)
-        {
-            return Colors.Transparent;
-        }
-
-        if (fraction <= stops[0].Offset)
-        {
-            return stops[0].Color;
-        }
-
-        for (var i = 1; i < stops.Count; i++)
-        {
-            var prev = stops[i - 1];
-            var next = stops[i];
-            if (fraction > next.Offset + 1e-9)
-            {
-                continue;
-            }
-
-            var span = next.Offset - prev.Offset;
-            if (span <= 1e-9)
-            {
-                return fraction <= next.Offset - 1e-6 ? prev.Color : next.Color;
-            }
-
-            var t = Math.Clamp((fraction - prev.Offset) / span, 0.0, 1.0);
-            return Color.FromArgb(
-                (byte)Math.Round(prev.Color.A + (next.Color.A - prev.Color.A) * t),
-                (byte)Math.Round(prev.Color.R + (next.Color.R - prev.Color.R) * t),
-                (byte)Math.Round(prev.Color.G + (next.Color.G - prev.Color.G) * t),
-                (byte)Math.Round(prev.Color.B + (next.Color.B - prev.Color.B) * t));
-        }
-
-        return stops[^1].Color;
-    }
-
     private string EvaluateComponentColors(double splitFraction, out bool pass)
     {
         var stats = new Dictionary<object, ComponentProbeStat>();
@@ -428,8 +389,7 @@ public sealed partial class LiquidGlassSurface
                 continue;
             }
 
-            var runs = new List<(string Text, IBrush Brush, int Start)>();
-            var runCursor = 0;
+            var runs = new List<(string Text, Color Color)>();
             if (tb.Inlines != null && tb.Inlines.Count > 0)
             {
                 var unsupported = false;
@@ -441,16 +401,16 @@ public sealed partial class LiquidGlassSurface
                         break;
                     }
 
-                    var runBrush = run.Foreground ?? tb.Foreground ?? TextElement.GetForeground(tb);
+                    var runBrush = run.Foreground as ISolidColorBrush ??
+                                   tb.Foreground as ISolidColorBrush ??
+                                   TextElement.GetForeground(tb) as ISolidColorBrush;
                     if (runBrush == null)
                     {
                         unsupported = true;
                         break;
                     }
 
-                    var runText = run.Text ?? string.Empty;
-                    runs.Add((runText, runBrush, runCursor));
-                    runCursor += runText.Length;
+                    runs.Add((run.Text ?? string.Empty, runBrush.Color));
                 }
 
                 if (unsupported)
@@ -468,7 +428,7 @@ public sealed partial class LiquidGlassSurface
                     continue;
                 }
 
-                var brush = tb.Foreground ?? TextElement.GetForeground(tb);
+                var brush = tb.Foreground as ISolidColorBrush ?? TextElement.GetForeground(tb) as ISolidColorBrush;
                 if (brush == null)
                 {
                     stat.Skipped++;
@@ -476,7 +436,7 @@ public sealed partial class LiquidGlassSurface
                     continue;
                 }
 
-                runs.Add((text, brush, 0));
+                runs.Add((text, brush.Color));
             }
 
             var fullText = string.Concat(runs.Select(r => r.Text));
@@ -502,35 +462,19 @@ public sealed partial class LiquidGlassSurface
 
             EnsureGeometry(stat);
 
-            // 记录每个 Run 在文本布局中的横向范围，供按字素位置评估渐变/纯色前景。
-            var runBounds = new (double Left, double Right)[runs.Count];
-            for (var r = 0; r < runs.Count; r++)
+            // 构造每个 UTF-16 字符对应的画刷颜色
+            var colorByIndex = new Color[fullText.Length];
+            var cursor = 0;
+            foreach (var run in runs)
             {
-                var run = runs[r];
-                if (run.Text.Length == 0)
+                for (var k = 0; k < run.Text.Length && cursor + k < colorByIndex.Length; k++)
                 {
-                    runBounds[r] = (0, 0);
-                    continue;
+                    colorByIndex[cursor + k] = run.Color;
                 }
-
-                var minX = double.PositiveInfinity;
-                var maxX = double.NegativeInfinity;
-                foreach (var rect in layout.HitTestTextRange(run.Start, run.Text.Length))
-                {
-                    if (rect.Width <= 0.01 && rect.Height <= 0.01)
-                    {
-                        continue;
-                    }
-
-                    minX = Math.Min(minX, rect.X);
-                    maxX = Math.Max(maxX, rect.X + Math.Max(rect.Width, 0.01));
-                }
-
-                runBounds[r] = double.IsInfinity(minX) ? (0, 0) : (minX, maxX);
+                cursor += run.Text.Length;
             }
 
             var checkedBlock = false;
-            var runIndex = 0;
             var pattern = new StringBuilder();
             var idx = 0;
             while (idx < fullText.Length)
@@ -584,42 +528,7 @@ public sealed partial class LiquidGlassSurface
                     continue;
                 }
 
-                while (runIndex + 1 < runs.Count &&
-                       idx >= runs[runIndex].Start + runs[runIndex].Text.Length)
-                {
-                    runIndex++;
-                }
-
-                var currentBrush = runs[runIndex].Brush;
-                Color color;
-                if (currentBrush is ISolidColorBrush solidBrush)
-                {
-                    color = solidBrush.Color;
-                }
-                else if (currentBrush is LinearGradientBrush gradientBrush)
-                {
-                    var bounds = runBounds[runIndex];
-                    var span = bounds.Right - bounds.Left;
-                    if (span <= 0.01)
-                    {
-                        stat.Skipped++;
-                        totalSkipped++;
-                        idx += len;
-                        continue;
-                    }
-
-                    var fraction = Math.Clamp(
-                        (charRect.X + charRect.Width * 0.5 - bounds.Left) / span, 0.0, 1.0);
-                    color = EvaluateLinearGradient(gradientBrush, fraction);
-                }
-                else
-                {
-                    stat.Skipped++;
-                    totalSkipped++;
-                    idx += len;
-                    continue;
-                }
-
+                var color = colorByIndex[idx];
                 if (color.A < 40)
                 {
                     stat.Skipped++;
