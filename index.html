@@ -1049,10 +1049,10 @@ button{font:inherit;color:inherit}
 .spec-chip + .spec-chip::before{content:"·";display:inline-block;margin:0 9px;opacity:.5}
 #afLiveChip{color:rgba(255,247,234,.8)}
 .custom-controls{
-  border:0;border-top:1px solid rgba(255,255,255,.18);border-radius:0;background:none;
-  backdrop-filter:none;-webkit-backdrop-filter:none;padding:14px 0 0;
+  border:1px solid rgba(255,255,255,.14);border-radius:14px;background:rgba(7,8,18,.66);
+  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);padding:13px 14px;
 }
-.ctrl label{font-size:10px;color:rgba(255,247,234,.58);letter-spacing:.02em}
+.ctrl label{font-size:10px;color:rgba(255,247,234,.86);letter-spacing:.02em}
 .ctrl output{color:var(--paper)}
 .ctrl input[type=range]::-webkit-slider-runnable-track{height:1px;background:rgba(255,255,255,.26);border-radius:0}
 .ctrl input[type=range]::-moz-range-track{height:1px;background:rgba(255,255,255,.26);border-radius:0}
@@ -1168,7 +1168,7 @@ button{font:inherit;color:inherit}
   }
   .presets-tabs{max-width:none}
   .preset-slide{border-radius:16px;padding:22px 20px}
-  .custom-controls{padding:12px 0 0}
+  .custom-controls{padding:12px 13px}
   .evidence-note{margin-top:42px}
   .release-meta{font-size:9.5px}
   .site-footer{margin-top:44px}
@@ -3082,14 +3082,30 @@ if (window.gsap && !window.ScrollTrigger) {
       drawShade(ctx, w, h);
       return;
     }
-    /* Custom: deep violet night grid + coral/violet/teal glows */
+    /* Custom: bold diagonal stripe field so refraction / dispersion / blur
+       changes are immediately readable through the glass */
     ctx.fillStyle = '#0a0a16'; ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = 'rgba(255,255,255,.075)';
-    for (var x = 0; x < w; x += 46) ctx.fillRect(Math.round(x) + 0.5, 0, 1, h);
-    for (var y = 0; y < h; y += 46) ctx.fillRect(0, Math.round(y) + 0.5, w, 1);
-    cssGlow(ctx, w, h, 0.76, 0.28, 34, 'rgba(255,110,97,.42)');
-    cssGlow(ctx, w, h, 0.20, 0.72, 38, 'rgba(123,98,255,.48)');
-    cssGlow(ctx, w, h, 0.58, 0.80, 36, 'rgba(40,190,205,.34)');
+    ctx.save();
+    ctx.translate(w / 2, h / 2);
+    ctx.rotate(-Math.PI / 4);
+    var span = Math.hypot(w, h) + 160;
+    var period = Math.max(46, Math.min(w, h) * 0.095);
+    var bandColors = [
+      'rgba(255,111,97,.78)',
+      'rgba(123,98,255,.74)',
+      'rgba(40,190,205,.70)',
+      'rgba(255,190,112,.72)'
+    ];
+    var bi = 0;
+    for (var sxp = -span; sxp < span; sxp += period) {
+      var bwid = period * 0.5;
+      ctx.fillStyle = bandColors[bi % bandColors.length];
+      ctx.fillRect(sxp, -span, bwid, span * 2);
+      ctx.fillStyle = 'rgba(255,255,255,.16)';
+      ctx.fillRect(sxp + bwid + period * 0.08, -span, Math.max(1, period * 0.035), span * 2);
+      bi++;
+    }
+    ctx.restore();
     drawShade(ctx, w, h);
   }
 
