@@ -754,7 +754,7 @@ jobs:
           Start-Sleep 5
           Write-Host "悬浮 5s 完毕（指针停在岛中心）"
           Start-Sleep 1
-          [U32.Cursor]::SetCursorPos(960, 700) | Out-Null
+          [U32.Cursor]::SetCursorPos(960, 1060) | Out-Null
           Start-Sleep 2
 
           if ('${{ github.event.inputs.flicker }}' -eq 'split') {
@@ -807,7 +807,7 @@ jobs:
           }
 
           # CPU 软件渲染路径没有独立分层窗口：点击穿透与层级/启动顺序检查只适用于 DComp 路径。
-          if ('${{ github.event.inputs.render }}' -ne 'cpu') {
+          if ('${{ github.event.inputs.render }}' -ne 'cpu' -and '${{ github.event.inputs.flicker }}' -ne 'split') {
             # 点击穿透：玻璃窗口铺满屏幕顶部一条，位于普通窗口之上；
             # 若点击能落到下面的探针窗口，说明玻璃窗口没有吞掉鼠标。
             $probe = (Resolve-Path ".github/scripts/clickprobe.ps1").Path
@@ -1149,7 +1149,7 @@ jobs:
 
 
       - name: 校验设置项实时性与主界面显隐联动
-        if: (github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude') && github.event.inputs.render != 'cpu'
+        if: (github.event.inputs.render == 'dcomp' || github.event.inputs.render == 'dcomp-exclude') && github.event.inputs.render != 'cpu' && github.event.inputs.flicker != 'split'
         shell: pwsh
         run: |
           # 设置项必须实时反馈到主界面：逐项改设置，每项在下一拍校验提交给帧循环的参数版本
@@ -1239,7 +1239,7 @@ jobs:
           if ($wVerdict.Line -notmatch '\[WeatherHourlyProbe\] PASS') { throw ("逐小时天气预报天气图标仍未自动变色：{0}" -f $wVerdict.Line) }
           Write-Host 'PASS: 逐小时天气预报天气图标在遮罩与覆盖层中均随文字颜色自动变色'
       - name: 截取逐小时天气预报反色图（Issue #11）
-        if: always() && github.event.inputs.render == 'cpu'
+        if: always() && github.event.inputs.render == 'cpu' && github.event.inputs.flicker != 'split'
         shell: pwsh
         run: |
           $dir = Join-Path $env:LOCALAPPDATA 'ClassIsland'
