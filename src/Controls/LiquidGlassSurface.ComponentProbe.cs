@@ -17,6 +17,7 @@ namespace ClassIsland.LiquidGlass.Controls;
 
 public sealed partial class LiquidGlassSurface
 {
+    private static bool _componentProbeCompleted;
     private string? _componentProbeFlag;
     private DispatcherTimer? _componentProbeTimer;
     private DateTime _componentProbeStart;
@@ -29,7 +30,8 @@ public sealed partial class LiquidGlassSurface
     private void StartComponentProbeIfRequested()
     {
         var flag = Environment.GetEnvironmentVariable("LG_COMPONENT_PROBE");
-        if (string.IsNullOrWhiteSpace(flag) || _componentProbeFlag != null)
+        if (string.IsNullOrWhiteSpace(flag) || _componentProbeFlag != null ||
+            _componentProbeCompleted || File.Exists(flag + ".result"))
         {
             return;
         }
@@ -56,7 +58,7 @@ public sealed partial class LiquidGlassSurface
 
     private void TickComponentProbe()
     {
-        if (_componentProbeFlag == null)
+        if (_componentProbeFlag == null || _componentProbeCompleted)
         {
             return;
         }
@@ -121,11 +123,12 @@ public sealed partial class LiquidGlassSurface
 
     private void FinishComponentProbe(bool pass, string body)
     {
-        if (_componentProbeFlag == null)
+        if (_componentProbeFlag == null || _componentProbeCompleted)
         {
             return;
         }
 
+        _componentProbeCompleted = true;
         var resultPath = _componentProbeFlag + ".result";
         try
         {
