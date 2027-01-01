@@ -523,7 +523,7 @@
           "MaxWidth": 300,
           "IsFixedWidthEnabled": true,
           "FixedWidth": 20,
-          "HorizontalAlignment": 1,
+          "HorizontalAlignment": 2,
           "IsCustomMarginEnabled": false,
           "MarginLeft": 0,
           "MarginTop": 0,
