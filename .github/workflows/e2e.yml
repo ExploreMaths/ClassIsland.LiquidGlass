@@ -495,6 +495,19 @@ jobs:
           $plan.TimeRule.WeekDay = $today
           $j | ConvertTo-Json -Depth 30 | Set-Content $p -Encoding utf8
           Write-Host "已把周一课表(target $planId)改成今天星期$today 生效：$($plan.TimeLayoutId)"
+      - name: 反色探针显示全部组件（仅 split）
+        if: github.event.inputs.flicker == 'split'
+        shell: pwsh
+        run: |
+          $layoutPath = "ci/data/Config/ComponentLayouts/Default.json"
+          $layoutJson = Get-Content $layoutPath -Raw -Encoding utf8 | ConvertFrom-Json
+          foreach ($line in $layoutJson.Lines) {
+            $line.HideOnRule = $false
+            foreach ($child in $line.Children) { $child.HideOnRule = $false }
+          }
+          $layoutJson | ConvertTo-Json -Depth 40 | Set-Content $layoutPath -Encoding utf8
+          Write-Host "split 探针已临时禁用隐藏规则，确保主界面所有组件同时显示"
+
       - name: Launch ClassIsland with motion backdrop, screenshots at 15s/35s + gap collapse sequence
         shell: pwsh
         run: |
@@ -589,19 +602,6 @@ jobs:
 
           $outPath = (Resolve-Path "out").Path
           . .github/scripts/record-start.ps1 -OutPath $outPath -Record '${{ github.event.inputs.record }}' -RecSec '${{ github.event.inputs.recsec }}' -RecFps '${{ github.event.inputs.recfps }}'
-
-          # 反色探针要逐个覆盖主界面上的所有组件：测试数据里按星期/规则隐藏的作业文字
-          # 平时只会在特定日子出现，这里在启动前临时禁用全部隐藏规则，让双行组件同时显示。
-          if ('${{ github.event.inputs.flicker }}' -eq 'split') {
-            $layoutPath = "ci/data/Config/ComponentLayouts/Default.json"
-            $layoutJson = Get-Content $layoutPath -Raw -Encoding utf8 | ConvertFrom-Json
-            foreach ($line in $layoutJson.Lines) {
-              $line.HideOnRule = $false
-              foreach ($child in $line.Children) { $child.HideOnRule = $false }
-            }
-            $layoutJson | ConvertTo-Json -Depth 40 | Set-Content $layoutPath -Encoding utf8
-            Write-Host "split 探针已临时禁用隐藏规则，确保主界面所有组件同时显示"
-          }
 
           Start-Process $exe
           Add-Type -AssemblyName System.Windows.Forms
