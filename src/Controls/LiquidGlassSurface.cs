@@ -391,6 +391,18 @@ public sealed class LiquidGlassSurface : Control
             SwitchRenderPath();
         }
 
+        if (e.PropertyName == nameof(GlassSettings.SegmentedForeground))
+        {
+            ResetSegmentForegroundLevels();
+            _layoutTextDirty = true;
+            _lastTextSync = DateTime.MinValue;
+            if (!_settings.SegmentedForeground)
+            {
+                RestoreAllSplitTextBlocks();
+            }
+            Diagnostics.Log($"[FG] 分段反色={(_settings.SegmentedForeground ? "开启" : "关闭")}");
+        }
+
         MarkDirty();
     }
 
@@ -1603,41 +1615,45 @@ public sealed class LiquidGlassSurface : Control
         }
 
         // 水平 128 列各自做同样的双阈值迟滞：每个字符按自身中心所在列取色，可逐字独立黑/白。
+        // 关闭「分段反色」时跳过列档位更新，整块玻璃只使用上面的整体档位。
         var segmentChanged = false;
-        for (var i = 0; i < _segmentGray.Length; i++)
+        if (_settings.SegmentedForeground)
         {
-            var segLum = _settings.TextTransitionSmooth
-                ? _segmentLuminanceCurrent[i]
-                : _segmentLuminanceTarget[i];
-            var segWasWhite = _segmentGray[i] >= 0 ? _segmentGray[i] >= 0.5 : segLum <= ToWhite;
-            var segLevel = segWasWhite
-                ? (segLum >= ToBlack ? 0.0 : 1.0)
-                : (segLum <= ToWhite ? 1.0 : 0.0);
-            if (Math.Abs(segLevel - _segmentGray[i]) >= 0.001)
-            {
-                _segmentGray[i] = segLevel;
-                segmentChanged = true;
-            }
-        }
-
-        if (segmentChanged)
-        {
-            _segmentColorsDirty = true;
-            var black = 0;
-            var white = 0;
-            var flips = 0;
-            var firstFlip = -1;
             for (var i = 0; i < _segmentGray.Length; i++)
             {
-                if (_segmentGray[i] >= 0.5) white++; else black++;
-                if (i > 0 && (_segmentGray[i] >= 0.5) != (_segmentGray[i - 1] >= 0.5))
+                var segLum = _settings.TextTransitionSmooth
+                    ? _segmentLuminanceCurrent[i]
+                    : _segmentLuminanceTarget[i];
+                var segWasWhite = _segmentGray[i] >= 0 ? _segmentGray[i] >= 0.5 : segLum <= ToWhite;
+                var segLevel = segWasWhite
+                    ? (segLum >= ToBlack ? 0.0 : 1.0)
+                    : (segLum <= ToWhite ? 1.0 : 0.0);
+                if (Math.Abs(segLevel - _segmentGray[i]) >= 0.001)
                 {
-                    if (firstFlip < 0) firstFlip = i;
-                    flips++;
+                    _segmentGray[i] = segLevel;
+                    segmentChanged = true;
                 }
             }
-            Diagnostics.Log($"[FG] 分段 列={_segmentGray.Length} 黑={black} 白={white} 翻转={flips} 首翻={firstFlip} " +
-                            $"左={(_segmentGray[0] >= 0.5 ? "白" : "黑")} 右={(_segmentGray[^1] >= 0.5 ? "白" : "黑")}");
+
+            if (segmentChanged)
+            {
+                _segmentColorsDirty = true;
+                var black = 0;
+                var white = 0;
+                var flips = 0;
+                var firstFlip = -1;
+                for (var i = 0; i < _segmentGray.Length; i++)
+                {
+                    if (_segmentGray[i] >= 0.5) white++; else black++;
+                    if (i > 0 && (_segmentGray[i] >= 0.5) != (_segmentGray[i - 1] >= 0.5))
+                    {
+                        if (firstFlip < 0) firstFlip = i;
+                        flips++;
+                    }
+                }
+                Diagnostics.Log($"[FG] 分段 列={_segmentGray.Length} 黑={black} 白={white} 翻转={flips} 首翻={firstFlip} " +
+                                $"左={(_segmentGray[0] >= 0.5 ? "白" : "黑")} 右={(_segmentGray[^1] >= 0.5 ? "白" : "黑")}");
+            }
         }
 
         var globalChanged = Math.Abs(level - _appliedGray) >= 0.001;
@@ -1879,7 +1895,7 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>按可视元素中心位置取所在水平采样列的当前档位；未就绪时回退到整体档位。</summary>
     private double ResolveForegroundLevel(Visual visual)
     {
-        if (_glassBounds.Width < 2 || _glassBounds.Height < 2)
+        if (!_settings.SegmentedForeground || _glassBounds.Width < 2 || _glassBounds.Height < 2)
         {
             return _appliedGray;
         }
@@ -1896,6 +1912,11 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>取玻璃内横向位置 surfaceX 所在采样列的当前档位；列未就绪时回退到整体档位。</summary>
     private double ResolveForegroundLevelAtX(double surfaceX)
     {
+        if (!_settings.SegmentedForeground)
+        {
+            return _appliedGray;
+        }
+
         var index = ColumnIndexForX(surfaceX);
         if (index >= 0 && _segmentGray[index] >= 0)
         {
@@ -1934,7 +1955,7 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>取已有的逐字拆分状态；若宿主更新了 Text 导致 TextBlock 自动清空合成 Inlines，则同步回纯文本状态。</summary>
     private SplitTextState? GetExistingSplitState(TextBlock tb)
     {
-        if (!_splitTextStates.TryGetValue(tb, out var state))
+        if (!_settings.SegmentedForeground || !_splitTextStates.TryGetValue(tb, out var state))
         {
             return null;
         }
@@ -1957,6 +1978,11 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private SplitTextState? TryCreateSplitState(TextBlock tb)
     {
+        if (!_settings.SegmentedForeground)
+        {
+            return null;
+        }
+
         if (_splitTextStates.TryGetValue(tb, out var existing))
         {
             return existing;
@@ -2138,6 +2164,21 @@ public sealed class LiquidGlassSurface : Control
         }
 
         _splitTextStates.Remove(tb);
+    }
+
+    /// <summary>撤销全部逐字拆分（关闭分段反色或自适应关闭时），恢复宿主原始单文本。</summary>
+    private void RestoreAllSplitTextBlocks()
+    {
+        var splitEntries = new List<KeyValuePair<TextBlock, SplitTextState>>();
+        foreach (var entry in _splitTextStates)
+        {
+            splitEntries.Add(entry);
+        }
+
+        foreach (var entry in splitEntries)
+        {
+            RestoreSplitTextBlock(entry.Key, entry.Value);
+        }
     }
 
 
@@ -2472,6 +2513,11 @@ public sealed class LiquidGlassSurface : Control
             return;
         }
 
+        if (!_settings.SegmentedForeground)
+        {
+            RestoreAllSplitTextBlocks();
+        }
+
         if (_appliedGray < 0)
         {
             return;
@@ -2483,7 +2529,7 @@ public sealed class LiquidGlassSurface : Control
         // 布局变化（宽度变化、文本重建）同样需要立即补色一次：新建 TextBlock 携带宿主默认画刷，
         // 若等待 1 秒兜底，将出现「宽度变化时文本短暂显示为白色」。
         var grayChanged = Math.Abs(_appliedGray - _lastTextSyncGray) > 0.001;
-        var segmentDirty = _segmentColorsDirty;
+        var segmentDirty = _settings.SegmentedForeground && _segmentColorsDirty;
         _segmentColorsDirty = false;
         var colorChanged = grayChanged || segmentDirty;
         var layoutDirty = _layoutTextDirty;
@@ -3027,16 +3073,7 @@ public sealed class LiquidGlassSurface : Control
         ResetSegmentForegroundLevels();
 
         // 逐字拆分修改过 TextBlock.Inlines 的，先恢复原始单文本（保留 Text 绑定）再还原字色。
-        var splitEntries = new List<KeyValuePair<TextBlock, SplitTextState>>();
-        foreach (var entry in _splitTextStates)
-        {
-            splitEntries.Add(entry);
-        }
-
-        foreach (var entry in splitEntries)
-        {
-            RestoreSplitTextBlock(entry.Key, entry.Value);
-        }
+        RestoreAllSplitTextBlocks();
 
         if (_patchedText.Count == 0 && _patchedRuns.Count == 0 && _patchedLines.Count == 0)
         {

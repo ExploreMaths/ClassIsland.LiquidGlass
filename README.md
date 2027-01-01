@@ -121,6 +121,7 @@ data/
 - `WobbleStrength`（默认 1）：弹簧形变幅度
 - `WobbleFrequency`（默认 2.5）：弹簧刚度，单位 Hz
 - `WobbleDamping`（默认 0.6）：阻尼比，0.4 至 0.6 时保留一次可见余摆
+- `SegmentedForeground`（默认 `true`）：分段反色，开启时每个字按自身所在位置的背景明暗独立取色，关闭后整块玻璃统一按平均亮度取色；文本自适应生效时可用
 - `AdaptiveTextTransition`（默认 `instant`）：文本变色方式，`instant` 当拍切换、`smooth` 随 0.3 秒平滑亮度过渡；Adaptive 及以上预设生效
 - `AdaptiveBackgroundTransition`（默认 `smooth`）：背景（材质）变色方式，取值同上；仅 Adaptive Full 生效
 

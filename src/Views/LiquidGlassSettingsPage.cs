@@ -110,6 +110,12 @@ public class LiquidGlassSettingsPage : SettingsPageBase
 
         // 变色过渡：只在对应自适应生效时出现。文本自适应属于 Adaptive 及以上，
         // 背景自适应只有 Adaptive Full 打开，因此两行的显隐条件不同。
+        var segmentedForegroundRow = ToggleRow("分段反色",
+            "开启时每个字按自身所在位置的玻璃背景明暗独立变黑或变白；关闭时整块玻璃按整体平均亮度统一取色。仅在文本自适应生效时可用。",
+            "\uE8B3",
+            v => _settings.SegmentedForeground = v, _settings.SegmentedForeground);
+        panel.Children.Add(segmentedForegroundRow);
+
         var textTransitionBox = Choice(
             new[] { "instant", "smooth" },
             new[] { "立即切换", "平滑过渡" },
@@ -175,6 +181,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;
             edgeChromaticRow.IsVisible = lens && _settings.EdgeRefraction;
+            segmentedForegroundRow.IsVisible = _settings.ActiveAdaptiveForeground;
             textTransitionRow.IsVisible = _settings.ActiveAdaptiveForeground;
             backgroundTransitionRow.IsVisible = _settings.ActiveAdaptiveBackground;
         }
@@ -194,7 +201,8 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         // 「边缘折射/反射」开关变化时联动「边缘彩色」的可见性（预设变化由上方 SelectionChanged 处理）。
         _settings.PropertyChanged += (_, e) =>
         {
-            if (e.PropertyName is nameof(GlassSettings.EdgeReflection) or nameof(GlassSettings.EdgeRefraction))
+            if (e.PropertyName is nameof(GlassSettings.EdgeReflection) or nameof(GlassSettings.EdgeRefraction)
+                or nameof(GlassSettings.AdaptiveForeground))
             {
                 SyncPresetUi();
             }
@@ -385,6 +393,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         _settings.ChromaticAberration = defaults.ChromaticAberration;
         _settings.DepthEffect = defaults.DepthEffect;
         _settings.AdaptiveForeground = defaults.AdaptiveForeground;
+        _settings.SegmentedForeground = defaults.SegmentedForeground;
 
         Rebuild();
     }
