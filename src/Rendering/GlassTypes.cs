@@ -32,14 +32,17 @@ internal sealed class LuminanceSample
 {
     public const int ColumnCount = 128;
 
-    public LuminanceSample(double average, double[] columns)
+    public LuminanceSample(double average, double[] columns, LuminanceBandSample[]? bands = null)
     {
         Average = average;
         Columns = columns;
+        Bands = bands ?? Array.Empty<LuminanceBandSample>();
     }
 
     public double Average { get; }
     public double[] Columns { get; }
+    /// <summary>各玻璃带独立的 128 列亮度样本；为空时退回整块并集采样（兼容旧调用）。</summary>
+    public LuminanceBandSample[] Bands { get; }
 
     public static LuminanceSample Uniform(double value)
     {
@@ -47,6 +50,30 @@ internal sealed class LuminanceSample
         Array.Fill(columns, value);
         return new LuminanceSample(value, columns);
     }
+}
+
+/// <summary>
+/// 单条玻璃带的亮度采样：几何为玻璃窗口局部像素坐标（与 <see cref="GlassLayer.Rect"/> 同口径），
+/// <see cref="Columns"/> 覆盖该玻璃带完整宽度并均分为 128 列，避免多行宽度不同或左右 15% 文字盲区。
+/// </summary>
+internal sealed class LuminanceBandSample
+{
+    public LuminanceBandSample(int x, int y, int width, int height, double average, double[] columns)
+    {
+        X = x;
+        Y = y;
+        Width = width;
+        Height = height;
+        Average = average;
+        Columns = columns;
+    }
+
+    public int X { get; }
+    public int Y { get; }
+    public int Width { get; }
+    public int Height { get; }
+    public double Average { get; }
+    public double[] Columns { get; }
 }
 
 /// <summary>

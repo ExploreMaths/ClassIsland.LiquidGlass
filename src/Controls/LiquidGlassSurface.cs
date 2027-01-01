@@ -34,7 +34,7 @@ namespace ClassIsland.LiquidGlass.Controls;
 // 2. 将玻璃矩形与材质参数转发至 DirectComposition 分层窗口；
 // 3. 主界面长度变化时，由 <see cref="LiquidWobble"/> 驱动弹簧动画。
 /// </summary>
-public sealed class LiquidGlassSurface : Control
+public sealed partial class LiquidGlassSurface : Control
 {
     private const double PaddingDip = 18;
 
@@ -127,12 +127,20 @@ public sealed class LiquidGlassSurface : Control
     private float _luminanceTarget = 0.5f;
     private float _luminanceCurrent = 0.5f;
 
-    // 水平 128 列采样、逐字独立反色（Issue #16）：渲染器降采样得到 128 个水平亮度列，
-    // 每列各自维护亮度目标/平滑值与双阈值迟滞档位；每个字符按自身中心所在列取黑/白，
-    // 同一行甚至同一个 TextBlock 内都能逐字左黑右白。
-    private readonly float[] _segmentLuminanceTarget = CreateSampleArray(0.5f);
-    private readonly float[] _segmentLuminanceCurrent = CreateSampleArray(0.5f);
-    private readonly double[] _segmentGray = CreateSampleArray(-1.0);
+    // 每条玻璃带独立的 128 列采样、逐字独立反色（Issue #16）：
+    // 每列各自维护亮度目标/平滑值与双阈值迟滞档位；每个字符按自身所在玻璃带与水平范围取黑/白，
+    // 不同行互不污染，同一行甚至同一个 TextBlock 内都能逐字左黑右白。
+    private sealed class SegmentBandState
+    {
+        public Rect Rect;
+        public double Average;
+        public readonly float[] LumTarget = CreateSampleArray(0.5f);
+        public readonly float[] LumCurrent = CreateSampleArray(0.5f);
+        public readonly double[] Gray = CreateSampleArray(-1.0);
+    }
+
+    private SegmentBandState[] _segmentBands = Array.Empty<SegmentBandState>();
+    private int _bandSampleLogCount;
     private bool _segmentColorsDirty;
     private PanelRect _glassBounds;
 
@@ -309,6 +317,7 @@ public sealed class LiquidGlassSurface : Control
         Current = this;
         SettingsProbe.StartIfRequested();
         WeatherHourlyProbe.StartIfRequested();
+        StartComponentProbeIfRequested();
     }
 
     /// <summary>诊断用：输出主窗口中每条文字的颜色、透明度与可用状态。</summary>
@@ -1544,9 +1553,9 @@ public sealed class LiquidGlassSurface : Control
         {
             var fake = (Environment.TickCount64 / 1500) % 2 == 0 ? 0.08f : 0.95f;
             _luminanceTarget = fake;
-            for (var i = 0; i < _segmentLuminanceTarget.Length; i++)
+            foreach (var band in _segmentBands)
             {
-                _segmentLuminanceTarget[i] = fake;
+                Array.Fill(band.LumTarget, fake);
             }
         }
 
@@ -1588,9 +1597,12 @@ public sealed class LiquidGlassSurface : Control
             Diagnostics.Log($"[LUM] 目标={_luminanceTarget:F3} 平滑={_luminanceCurrent:F3}");
         }
 
-        for (var i = 0; i < _segmentLuminanceCurrent.Length; i++)
+        foreach (var band in _segmentBands)
         {
-            _segmentLuminanceCurrent[i] += (_segmentLuminanceTarget[i] - _segmentLuminanceCurrent[i]) * factor;
+            for (var i = 0; i < LuminanceSample.ColumnCount; i++)
+            {
+                band.LumCurrent[i] += (band.LumTarget[i] - band.LumCurrent[i]) * factor;
+            }
         }
 
         // 文本颜色取哪个亮度由设置决定：instant 用本帧原始采样（当拍切换），
@@ -1614,24 +1626,27 @@ public sealed class LiquidGlassSurface : Control
             level = lum <= ToWhite ? 1.0 : 0.0;
         }
 
-        // 水平 128 列各自做同样的双阈值迟滞：每个字符按自身中心所在列取色，可逐字独立黑/白。
+        // 每条玻璃带的 128 列各自做同样的双阈值迟滞：每个字符按自身所在带与水平范围取色，可逐字独立黑/白。
         // 关闭「分段反色」时跳过列档位更新，整块玻璃只使用上面的整体档位。
         var segmentChanged = false;
-        if (_settings.SegmentedForeground)
+        if (_settings.SegmentedForeground && _segmentBands.Length > 0)
         {
-            for (var i = 0; i < _segmentGray.Length; i++)
+            foreach (var band in _segmentBands)
             {
-                var segLum = _settings.TextTransitionSmooth
-                    ? _segmentLuminanceCurrent[i]
-                    : _segmentLuminanceTarget[i];
-                var segWasWhite = _segmentGray[i] >= 0 ? _segmentGray[i] >= 0.5 : segLum <= ToWhite;
-                var segLevel = segWasWhite
-                    ? (segLum >= ToBlack ? 0.0 : 1.0)
-                    : (segLum <= ToWhite ? 1.0 : 0.0);
-                if (Math.Abs(segLevel - _segmentGray[i]) >= 0.001)
+                for (var i = 0; i < LuminanceSample.ColumnCount; i++)
                 {
-                    _segmentGray[i] = segLevel;
-                    segmentChanged = true;
+                    var segLum = _settings.TextTransitionSmooth
+                        ? band.LumCurrent[i]
+                        : band.LumTarget[i];
+                    var segWasWhite = band.Gray[i] >= 0 ? band.Gray[i] >= 0.5 : segLum <= ToWhite;
+                    var segLevel = segWasWhite
+                        ? (segLum >= ToBlack ? 0.0 : 1.0)
+                        : (segLum <= ToWhite ? 1.0 : 0.0);
+                    if (Math.Abs(segLevel - band.Gray[i]) >= 0.001)
+                    {
+                        band.Gray[i] = segLevel;
+                        segmentChanged = true;
+                    }
                 }
             }
 
@@ -1642,17 +1657,25 @@ public sealed class LiquidGlassSurface : Control
                 var white = 0;
                 var flips = 0;
                 var firstFlip = -1;
-                for (var i = 0; i < _segmentGray.Length; i++)
+                for (var b = 0; b < _segmentBands.Length; b++)
                 {
-                    if (_segmentGray[i] >= 0.5) white++; else black++;
-                    if (i > 0 && (_segmentGray[i] >= 0.5) != (_segmentGray[i - 1] >= 0.5))
+                    var gray = _segmentBands[b].Gray;
+                    for (var i = 0; i < gray.Length; i++)
                     {
-                        if (firstFlip < 0) firstFlip = i;
-                        flips++;
+                        if (gray[i] >= 0.5) white++; else black++;
+                        if (i > 0 && (gray[i] >= 0.5) != (gray[i - 1] >= 0.5))
+                        {
+                            if (firstFlip < 0) firstFlip = b * LuminanceSample.ColumnCount + i;
+                            flips++;
+                        }
                     }
                 }
-                Diagnostics.Log($"[FG] 分段 列={_segmentGray.Length} 黑={black} 白={white} 翻转={flips} 首翻={firstFlip} " +
-                                $"左={(_segmentGray[0] >= 0.5 ? "白" : "黑")} 右={(_segmentGray[^1] >= 0.5 ? "白" : "黑")}");
+
+                var firstBand = _segmentBands[0];
+                var lastBand = _segmentBands[^1];
+                var bandPrefix = _segmentBands.Length == 1 ? string.Empty : $"带={_segmentBands.Length} ";
+                Diagnostics.Log($"[FG] 分段 {bandPrefix}列={LuminanceSample.ColumnCount} 黑={black} 白={white} 翻转={flips} 首翻={firstFlip} " +
+                                $"左={(firstBand.Gray[0] >= 0.5 ? "白" : "黑")} 右={(lastBand.Gray[^1] >= 0.5 ? "白" : "黑")}");
             }
         }
 
@@ -1679,28 +1702,91 @@ public sealed class LiquidGlassSurface : Control
         }
     }
 
-    /// <summary>接收渲染器的一帧亮度采样：更新总体亮度目标与 128 个水平采样列的亮度目标。</summary>
+    /// <summary>接收渲染器的一帧亮度采样：更新总体亮度目标与每条玻璃带 128 个水平采样列的亮度目标。</summary>
     private void ApplyLuminanceSample(LuminanceSample sample)
     {
         _luminanceTarget = (float)sample.Average;
-        if (_segmentLuminanceTarget.Length != LuminanceSample.ColumnCount ||
-            sample.Columns.Length != LuminanceSample.ColumnCount)
+        var scale = _windowPixelScale > 0.05f ? _windowPixelScale : 1f;
+        var margin = (int)Math.Ceiling(SpringMarginDip * scale);
+        SegmentBandState[] states;
+
+        if (sample.Bands.Length > 0)
         {
-            return;
+            var old = _segmentBands;
+            var preserve = old.Length == sample.Bands.Length;
+            states = new SegmentBandState[sample.Bands.Length];
+            for (var b = 0; b < sample.Bands.Length; b++)
+            {
+                var src = sample.Bands[b];
+                if (src.Columns.Length != LuminanceSample.ColumnCount)
+                {
+                    return;
+                }
+
+                var rect = new Rect(
+                    (src.X - margin) / scale,
+                    (src.Y - margin) / scale,
+                    src.Width / scale,
+                    src.Height / scale);
+                var state = preserve ? old[b] : new SegmentBandState();
+                state.Rect = rect;
+                state.Average = src.Average;
+                for (var i = 0; i < LuminanceSample.ColumnCount; i++)
+                {
+                    state.LumTarget[i] = (float)Math.Clamp(src.Columns[i], 0.0, 1.0);
+                }
+
+                if (!preserve)
+                {
+                    Array.Copy(state.LumTarget, state.LumCurrent, LuminanceSample.ColumnCount);
+                }
+
+                states[b] = state;
+            }
+        }
+        else
+        {
+            if (sample.Columns.Length != LuminanceSample.ColumnCount || _glassBounds.Width < 1 || _glassBounds.Height < 1)
+            {
+                return;
+            }
+
+            var old = _segmentBands;
+            var preserve = old.Length == 1;
+            var state = preserve ? old[0] : new SegmentBandState();
+            state.Rect = new Rect(_glassBounds.X, _glassBounds.Y, _glassBounds.Width, _glassBounds.Height);
+            state.Average = sample.Average;
+            for (var i = 0; i < LuminanceSample.ColumnCount; i++)
+            {
+                state.LumTarget[i] = (float)Math.Clamp(sample.Columns[i], 0.0, 1.0);
+            }
+
+            if (!preserve)
+            {
+                Array.Copy(state.LumTarget, state.LumCurrent, LuminanceSample.ColumnCount);
+            }
+
+            states = new[] { state };
         }
 
-        for (var i = 0; i < LuminanceSample.ColumnCount; i++)
+        _segmentBands = states;
+        if (Environment.GetEnvironmentVariable("LG_DIAG") == "1" && _bandSampleLogCount++ < 16)
         {
-            _segmentLuminanceTarget[i] = (float)Math.Clamp(sample.Columns[i], 0.0, 1.0);
+            var sb = new System.Text.StringBuilder();
+            foreach (var state in states)
+            {
+                sb.Append($"({state.Rect.X:F0},{state.Rect.Y:F0}) {state.Rect.Width:F0}×{state.Rect.Height:F0}；");
+            }
+            Diagnostics.Log($"[LUM] 带样本 {states.Length} 个 {sb.ToString().TrimEnd('；')}");
         }
     }
 
     /// <summary>清空水平采样列档位，使下一次采样重新按当前背景判定每列（逐字）黑白。</summary>
     private void ResetSegmentForegroundLevels()
     {
-        for (var i = 0; i < _segmentGray.Length; i++)
+        foreach (var band in _segmentBands)
         {
-            _segmentGray[i] = -1;
+            Array.Fill(band.Gray, -1.0);
         }
 
         _segmentColorsDirty = true;
@@ -1895,61 +1981,150 @@ public sealed class LiquidGlassSurface : Control
     /// <summary>按可视元素中心位置取所在水平采样列的当前档位；未就绪时回退到整体档位。</summary>
     private double ResolveForegroundLevel(Visual visual)
     {
-        if (!_settings.SegmentedForeground || _glassBounds.Width < 2 || _glassBounds.Height < 2)
+        if (!_settings.SegmentedForeground)
         {
             return _appliedGray;
         }
 
-        var center = visual.TranslatePoint(new Point(visual.Bounds.Width / 2, visual.Bounds.Height / 2), this);
+        var center = visual.TranslatePoint(new Point(visual.Bounds.Width * 0.5, visual.Bounds.Height * 0.5), this);
         if (center == null)
         {
             return _appliedGray;
         }
 
-        return ResolveForegroundLevelAtX(center.Value.X);
+        return ResolveForegroundLevelAtPoint(center.Value);
     }
 
-    /// <summary>取玻璃内横向位置 surfaceX 所在采样列的当前档位；列未就绪时回退到整体档位。</summary>
-    private double ResolveForegroundLevelAtX(double surfaceX)
+    private double ResolveForegroundLevelAtPoint(Point surfacePoint)
     {
         if (!_settings.SegmentedForeground)
         {
             return _appliedGray;
         }
 
-        var index = ColumnIndexForX(surfaceX);
-        if (index >= 0 && _segmentGray[index] >= 0)
+        var band = FindSegmentBand(surfacePoint);
+        if (band == null)
         {
-            return _segmentGray[index];
+            return _appliedGray;
+        }
+
+        var index = ColumnIndexForBand(band.Rect, surfacePoint.X);
+        if (index >= 0 && band.Gray[index] >= 0)
+        {
+            return band.Gray[index];
         }
 
         return _appliedGray;
     }
 
-    /// <summary>
-    /// 计算玻璃内横向位置落在哪个水平采样列。渲染器采样的是玻璃带并集中间 70% 的宽度，
-    /// 128 列均分该区间：先把位置归一化到玻璃带并集 [0,1]，再映射到采样窗口 [0.15, 0.85]。
-    /// </summary>
-    private int ColumnIndexForX(double surfaceX)
+    /// <summary>按字符在玻璃上的水平覆盖范围取各列档位平均（多数列亮则黑字），避免单个像素/线稿噪点让一个字孤立翻色。</summary>
+    private double ResolveForegroundLevelAtSpan(double leftX, double rightX, double surfaceY)
     {
-        if (_glassBounds.Width < 2 || _glassBounds.Height < 2)
+        if (!_settings.SegmentedForeground)
+        {
+            return _appliedGray;
+        }
+
+        if (rightX < leftX)
+        {
+            (leftX, rightX) = (rightX, leftX);
+        }
+
+        var band = FindSegmentBand(new Point((leftX + rightX) * 0.5, surfaceY));
+        if (band == null)
+        {
+            return _appliedGray;
+        }
+
+        var i0 = ColumnIndexForBand(band.Rect, leftX);
+        var i1 = ColumnIndexForBand(band.Rect, rightX);
+        if (i0 < 0 || i1 < 0)
+        {
+            return _appliedGray;
+        }
+
+        double sum = 0;
+        var count = 0;
+        for (var i = i0; i <= i1; i++)
+        {
+            if (band.Gray[i] >= 0)
+            {
+                sum += band.Gray[i];
+                count++;
+            }
+        }
+
+        if (count == 0)
+        {
+            return _appliedGray;
+        }
+
+        return sum / count >= 0.5 ? 1.0 : 0.0;
+    }
+
+    private SegmentBandState? FindSegmentBand(Point surfacePoint)
+    {
+        var bands = _segmentBands;
+        if (bands.Length == 0)
+        {
+            return null;
+        }
+
+        if (bands.Length == 1)
+        {
+            return bands[0];
+        }
+
+        SegmentBandState? best = null;
+        var bestScore = double.PositiveInfinity;
+        foreach (var band in bands)
+        {
+            var r = band.Rect;
+            if (r.Width <= 0.01 || r.Height <= 0.01)
+            {
+                continue;
+            }
+
+            var dx = surfacePoint.X < r.X ? r.X - surfacePoint.X
+                : surfacePoint.X > r.Right ? surfacePoint.X - r.Right : 0.0;
+            var dy = surfacePoint.Y < r.Y ? r.Y - surfacePoint.Y
+                : surfacePoint.Y > r.Bottom ? surfacePoint.Y - r.Bottom : 0.0;
+            var score = dy * dy * 4.0 + dx * dx;
+            if (score < bestScore - 1e-6 ||
+                (Math.Abs(score - bestScore) <= 1e-6 && best != null &&
+                 r.Width * r.Height < best.Rect.Width * best.Rect.Height))
+            {
+                bestScore = score;
+                best = band;
+            }
+        }
+
+        return best;
+    }
+
+    /// <summary>
+    /// 计算横向位置落在所属玻璃带的哪个水平采样列。渲染器按玻璃带完整宽度均分 128 列，
+    /// 因此这里直接按该带自身矩形归一化，不再使用并集宽度或裁掉左右 15% 采样盲区。
+    /// </summary>
+    private static int ColumnIndexForBand(Rect band, double surfaceX)
+    {
+        if (band.Width <= 0.01)
         {
             return -1;
         }
 
-        var normalized = (surfaceX - _glassBounds.X) / _glassBounds.Width;
-        var t = (normalized - 0.15) / 0.70;
-        if (t <= 0)
+        var normalized = (surfaceX - band.X) / band.Width;
+        if (normalized <= 0)
         {
             return 0;
         }
 
-        if (t >= 0.9999)
+        if (normalized >= 0.9999)
         {
             return LuminanceSample.ColumnCount - 1;
         }
 
-        return Math.Clamp((int)(t * LuminanceSample.ColumnCount), 0, LuminanceSample.ColumnCount - 1);
+        return Math.Clamp((int)(normalized * LuminanceSample.ColumnCount), 0, LuminanceSample.ColumnCount - 1);
     }
 
     /// <summary>取已有的逐字拆分状态；若宿主更新了 Text 导致 TextBlock 自动清空合成 Inlines，则同步回纯文本状态。</summary>
@@ -2033,6 +2208,7 @@ public sealed class LiquidGlassSurface : Control
 
         var layout = tb.TextLayout;
         var paddingLeft = tb.Padding.Left;
+        var paddingTop = tb.Padding.Top;
         var entries = new List<(int Start, int Length, bool White)>();
         var pattern = new StringBuilder();
         var idx = 0;
@@ -2049,7 +2225,9 @@ public sealed class LiquidGlassSurface : Control
                 len = text.Length - idx;
             }
 
-            double centerLocalX = 0;
+            double leftLocalX = 0;
+            double rightLocalX = 0;
+            double centerLocalY = 0;
             var gotRect = false;
             if (layout != null)
             {
@@ -2057,7 +2235,9 @@ public sealed class LiquidGlassSurface : Control
                 {
                     if (rect.Width > 0.01 || rect.Height > 0.01)
                     {
-                        centerLocalX = rect.X + rect.Width * 0.5;
+                        leftLocalX = rect.X;
+                        rightLocalX = rect.X + Math.Max(rect.Width, 0.01);
+                        centerLocalY = rect.Y + rect.Height * 0.5;
                         gotRect = true;
                         break;
                     }
@@ -2067,13 +2247,17 @@ public sealed class LiquidGlassSurface : Control
             if (!gotRect)
             {
                 var layoutWidth = layout?.Width ?? tb.Bounds.Width;
-                centerLocalX = layoutWidth * ((idx + len * 0.5) / text.Length);
+                var centerLocalX = layoutWidth * ((idx + len * 0.5) / text.Length);
+                var halfWidth = layoutWidth * (len / (double)Math.Max(1, text.Length)) * 0.5;
+                leftLocalX = centerLocalX - halfWidth;
+                rightLocalX = centerLocalX + halfWidth;
+                centerLocalY = tb.Bounds.Height * 0.5;
             }
 
-            var surfaceX = origin.Value.X + paddingLeft + centerLocalX;
-            var white = ColumnIndexForX(surfaceX) >= 0
-                ? ResolveForegroundLevelAtX(surfaceX) >= 0.5
-                : ResolveForegroundLevel(tb) >= 0.5;
+            var surfaceLeft = origin.Value.X + paddingLeft + leftLocalX;
+            var surfaceRight = origin.Value.X + paddingLeft + rightLocalX;
+            var surfaceY = origin.Value.Y + paddingTop + centerLocalY;
+            var white = ResolveForegroundLevelAtSpan(surfaceLeft, surfaceRight, surfaceY) >= 0.5;
             entries.Add((idx, len, white));
             pattern.Append(white ? '1' : '0');
             idx += len;
@@ -2290,7 +2474,7 @@ public sealed class LiquidGlassSurface : Control
     /// </summary>
     private Color ResolveWeatherIconColorForControl(string mode, Control ctrl)
     {
-        var tier = IsInsideAccentMask(ctrl) ? AccentForegroundTier() : _appliedGray;
+        var tier = IsInsideAccentMask(ctrl) ? AccentForegroundTier() : ResolveForegroundLevel(ctrl);
         if (mode == "default" && IsRainyWeatherIcon(ctrl))
         {
             return tier >= 0.5 ? WeatherRainyDarkColor : WeatherRainyLightColor;
