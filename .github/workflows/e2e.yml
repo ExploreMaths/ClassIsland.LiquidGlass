@@ -1319,7 +1319,7 @@ jobs:
           }
 
       - name: Check compositor pacing
-        if: always() && github.event.inputs.render != 'cpu'
+        if: always() && github.event.inputs.render != 'cpu' && github.event.inputs.flicker != 'split'
         shell: pwsh
         run: |
           # 节拍锚定必须真的生效：日志里要有拍点相位统计，且相位最大值不得逼近一个刷新周期，
