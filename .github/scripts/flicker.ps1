@@ -33,7 +33,7 @@ if ($Mode -eq 'bw') {
     if ($IntervalMs -lt 500) { $IntervalMs = 2000 }
 }
 
-# Mode = 'split'：静态左白右黑（在 44% 处切分，切过顶部时钟文本），用于验证同一 TextBlock 内逐字独立反色。
+# Mode = 'split'：静态左白右黑（在 50% 处切分，每个组件单独一行居中接受黑白各半测试）。
 if ($Mode -eq 'split') {
     $script:palette = @([System.Drawing.Color]::FromArgb(255, 255, 255), [System.Drawing.Color]::FromArgb(0, 0, 0))
 }
@@ -67,7 +67,7 @@ if ($Mode -eq 'split') {
         param($sender, $e)
         $w = $sender.ClientSize.Width
         $h = $sender.ClientSize.Height
-        $split = [int]($w * 0.44)
+        $split = [int]($w * 0.5)
         $e.Graphics.FillRectangle([System.Drawing.Brushes]::White, 0, 0, $split, $h)
         $e.Graphics.FillRectangle([System.Drawing.Brushes]::Black, $split, 0, $w - $split, $h)
     })

@@ -25,7 +25,8 @@ public sealed partial class LiquidGlassSurface
 
     /// <summary>
     /// E2E 探针：在左白右黑分割背景（flicker=split）下逐个主界面组件检查文字、天气图标与分割线，
-    /// 确认每个控件的实际颜色与所在屏幕位置的背景明暗一致。只读，不修改任何设置或布局。
+    /// 确认每个控件的实际颜色与所在屏幕位置的背景明暗一致；每组顶层组件都必须同时覆盖黑白两侧
+    /// （左半白底黑字、右半黑底白字），覆盖容器组件本身。只读，不修改任何设置或布局。
     /// </summary>
     private void StartComponentProbeIfRequested()
     {
@@ -72,7 +73,7 @@ public sealed partial class LiquidGlassSurface
                 return;
             }
 
-            double fraction = 0.44;
+            double fraction = 0.5;
             var fractionText = Environment.GetEnvironmentVariable("LG_COMPONENT_PROBE_SPLIT");
             if (!string.IsNullOrWhiteSpace(fractionText) &&
                 double.TryParse(fractionText, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed) &&
@@ -164,6 +165,8 @@ public sealed partial class LiquidGlassSurface
         public int TextChars;
         public int Icons;
         public int Lines;
+        public int LeftChecks;
+        public int RightChecks;
         public int Skipped;
         public int Failed;
     }
@@ -203,30 +206,33 @@ public sealed partial class LiquidGlassSurface
         var boundaryDip = screen.Bounds.X + screen.Bounds.Width * splitFraction;
         var surfaceScreenX = glassScreenRect.X;
 
-        ComponentProbeStat GetStat(Visual v)
+        bool IsComponentType(Type type)
+        {
+            return type.Name.EndsWith("Component", StringComparison.Ordinal) &&
+                   (type.Namespace?.StartsWith("ClassIsland", StringComparison.Ordinal) ?? false);
+        }
+
+        Visual? FindTopComponent(Visual v)
         {
             Visual? component = null;
             foreach (var ancestor in v.GetVisualAncestors())
             {
-                var type = ancestor.GetType();
-                if (type.Name.EndsWith("Component", StringComparison.Ordinal) &&
-                    (type.Namespace?.StartsWith("ClassIsland", StringComparison.Ordinal) ?? false))
+                if (ReferenceEquals(ancestor, items))
+                {
+                    break;
+                }
+
+                if (IsComponentType(ancestor.GetType()))
                 {
                     component = ancestor;
-                    break;
                 }
             }
 
-            if (component == null)
-            {
-                component = v;
-            }
+            return component;
+        }
 
-            if (stats.TryGetValue(component, out var found))
-            {
-                return found;
-            }
-
+        ComponentProbeStat CreateStat(Visual component, string? hint = null)
+        {
             var name = component.GetType().Name;
             typeCounters.TryGetValue(name, out var count);
             count++;
@@ -236,10 +242,50 @@ public sealed partial class LiquidGlassSurface
                 Instance = component,
                 TypeName = name,
                 Index = count,
-                Order = order++
+                Order = order++,
+                Hint = hint ?? string.Empty
             };
             stats[component] = stat;
             return stat;
+        }
+
+        ComponentProbeStat GetStat(Visual v)
+        {
+            var component = FindTopComponent(v) ?? v;
+            if (stats.TryGetValue(component, out var found))
+            {
+                return found;
+            }
+
+            return CreateStat(component);
+        }
+
+        void EnsureGeometry(ComponentProbeStat stat)
+        {
+            if (stat.Geometry.Length > 0 || stat.Instance is not Visual component)
+            {
+                return;
+            }
+
+            var tl = component.TranslatePoint(new Point(0, 0), this);
+            if (tl == null)
+            {
+                return;
+            }
+
+            stat.Geometry = $"pos={tl.Value.X:F0},{tl.Value.Y:F0} wh={component.Bounds.Width:F0}×{component.Bounds.Height:F0}";
+        }
+
+        void CountSide(ComponentProbeStat stat, bool expectedWhite)
+        {
+            if (expectedWhite)
+            {
+                stat.RightChecks++;
+            }
+            else
+            {
+                stat.LeftChecks++;
+            }
         }
 
         void AddMismatch(ComponentProbeStat stat, string detail)
@@ -278,6 +324,36 @@ public sealed partial class LiquidGlassSurface
                 cur = cur.GetVisualParent();
             }
             return opacity >= 0.05;
+        }
+
+        // 先收集所有顶层组件（容器内的子组件不单独计数），包括只有一条分割线的
+        // SeparatorComponent，确保默认组件库的每个组件都会被覆盖检查。
+        foreach (var visual in items.GetVisualDescendants().OfType<Visual>())
+        {
+            if (!IsComponentType(visual.GetType()) || !IsVisibleInMain(visual))
+            {
+                continue;
+            }
+
+            var hasComponentAncestor = false;
+            foreach (var ancestor in visual.GetVisualAncestors())
+            {
+                if (ReferenceEquals(ancestor, items))
+                {
+                    break;
+                }
+
+                if (IsComponentType(ancestor.GetType()))
+                {
+                    hasComponentAncestor = true;
+                    break;
+                }
+            }
+
+            if (!hasComponentAncestor && !stats.ContainsKey(visual))
+            {
+                CreateStat(visual, visual.GetType().Name == "SeparatorComponent" ? "|" : null);
+            }
         }
 
         static bool IsGrayscale(Color c, out double lum)
@@ -381,20 +457,7 @@ public sealed partial class LiquidGlassSurface
                 continue;
             }
 
-            var synthetic = _splitTextStates.TryGetValue(tb, out var splitState) && splitState.Synthetic;
-            if (stat.Geometry.Length == 0)
-            {
-                stat.Geometry = $"pos={origin.Value.X:F0},{origin.Value.Y:F0} wh={tb.Bounds.Width:F0}×{tb.Bounds.Height:F0}";
-            }
-            var blockLeft = surfaceScreenX + origin.Value.X * scale;
-            var blockRight = blockLeft + tb.Bounds.Width * scale;
-            if (!synthetic && blockLeft < boundaryDip - 1.0 && blockRight > boundaryDip + 1.0)
-            {
-                // 仍有宿主自带 Inlines 的文本块不支持逐字拆分，整块按中心取色；跨越分界时不误判。
-                stat.Skipped++;
-                totalSkipped++;
-                continue;
-            }
+            EnsureGeometry(stat);
 
             // 构造每个 UTF-16 字符对应的画刷颜色
             var colorByIndex = new Color[fullText.Length];
@@ -490,6 +553,7 @@ public sealed partial class LiquidGlassSurface
                 checkedBlock = true;
                 stat.TextChars++;
                 totalChecked++;
+                CountSide(stat, expectedWhite);
                 var actualWhite = lum >= 0.5;
                 pattern.Append(actualWhite ? '白' : '黑').Append(expectedWhite ? 'e' : 'x').Append(' ');
                 if (actualWhite != expectedWhite)
@@ -531,6 +595,7 @@ public sealed partial class LiquidGlassSurface
                 }
 
                 var stat = GetStat(ctrl);
+                EnsureGeometry(stat);
                 if (ctrl.Bounds.Width <= 0.5 || ctrl.Bounds.Height <= 0.5)
                 {
                     continue;
@@ -580,6 +645,7 @@ public sealed partial class LiquidGlassSurface
 
                 stat.Icons++;
                 totalChecked++;
+                CountSide(stat, expectedWhite);
                 var actualWhite = lum >= 0.5;
                 if (actualWhite != expectedWhite)
                 {
@@ -603,7 +669,8 @@ public sealed partial class LiquidGlassSurface
             }
 
             var stat = GetStat(line);
-            if (line.Bounds.Width <= 0.5)
+            EnsureGeometry(stat);
+            if (line.Bounds.Width <= 0.5 && line.Bounds.Height <= 0.5)
             {
                 continue;
             }
@@ -616,8 +683,25 @@ public sealed partial class LiquidGlassSurface
                 continue;
             }
 
-            var left = surfaceScreenX + tl.Value.X * scale;
-            var right = left + line.Bounds.Width * scale;
+            // 垂直分割线（SeparatorComponent / 课程表分隔线）Bounds.Width 可能为 0，
+            // 用描边厚度还原它实际覆盖的横向像素；水平线则按 Bounds.Width。
+            double leftLocal;
+            double rightLocal;
+            if (line.Bounds.Width <= 0.5)
+            {
+                var stroke = Math.Max(line.StrokeThickness, 0.01);
+                var centerLocalX = tl.Value.X + line.Bounds.Width * 0.5;
+                leftLocal = centerLocalX - stroke * 0.5;
+                rightLocal = centerLocalX + stroke * 0.5;
+            }
+            else
+            {
+                leftLocal = tl.Value.X;
+                rightLocal = leftLocal + line.Bounds.Width;
+            }
+
+            var left = surfaceScreenX + leftLocal * scale;
+            var right = surfaceScreenX + rightLocal * scale;
             bool expectedWhite;
             if (right <= boundaryDip - 1.0)
             {
@@ -629,8 +713,33 @@ public sealed partial class LiquidGlassSurface
             }
             else
             {
-                stat.Skipped++;
-                totalSkipped++;
+                // 2px 竖线正好压在黑白分界上时，左半白底右半黑底，单条 Line 只能有一种描边色；
+                // 对 SeparatorComponent 只要求描边确实被插件压到黑/白端点（灰阶且非中间灰），
+                // 它的玻璃行背景已由黑白分界一分为二。
+                if (stat.TypeName == "SeparatorComponent")
+                {
+                    var c0 = brush.Color;
+                    if (c0.A < 40 || !IsGrayscale(c0, out var l0) ||
+                        Math.Abs(l0 - 0.5) < 0.15)
+                    {
+                        stat.Skipped++;
+                        totalSkipped++;
+                    }
+                    else
+                    {
+                        stat.Lines++;
+                        totalChecked++;
+                        stat.LeftChecks++;
+                        stat.RightChecks++;
+                        stat.Pattern += "分界 ";
+                    }
+                }
+                else
+                {
+                    stat.Skipped++;
+                    totalSkipped++;
+                }
+
                 continue;
             }
 
@@ -644,6 +753,7 @@ public sealed partial class LiquidGlassSurface
 
             stat.Lines++;
             totalChecked++;
+            CountSide(stat, expectedWhite);
             var actualWhite = lum >= 0.5;
             if (actualWhite != expectedWhite)
             {
@@ -652,14 +762,28 @@ public sealed partial class LiquidGlassSurface
             }
         }
 
-        var ordered = stats.Values.Where(s => s.TextChars > 0 || s.Icons > 0 || s.Lines > 0 || s.Skipped > 0 || s.TextBlocks > 0)
-            .OrderBy(s => s.Order).ToList();
-        var sb = new StringBuilder();
-        sb.Append($"组件={ordered.Count} 检查字符={totalChecked} 失败={totalFailed} 跳过={totalSkipped} 屏幕左={glassScreenRect.X:F0} 比例={scale:F2} 分界={boundaryDip:F0} 局部界={(boundaryDip - surfaceScreenX) / scale:F0}");
+        var ordered = stats.Values.OrderBy(s => s.Order).ToList();
+        int dualCount = 0;
         foreach (var stat in ordered)
         {
+            EnsureGeometry(stat);
+            if (stat.LeftChecks > 0 && stat.RightChecks > 0)
+            {
+                dualCount++;
+            }
+            else
+            {
+                AddMismatch(stat, $"未覆盖黑白两侧 左={stat.LeftChecks} 右={stat.RightChecks}");
+            }
+        }
+
+        var sb = new StringBuilder();
+        sb.Append($"组件={ordered.Count} 检查字符={totalChecked} 双色组件={dualCount}/{ordered.Count} 失败={totalFailed} 跳过={totalSkipped} 屏幕左={glassScreenRect.X:F0} 比例={scale:F2} 分界={boundaryDip:F0} 局部界={(boundaryDip - surfaceScreenX) / scale:F0}");
+        foreach (var stat in ordered)
+        {
+            var dual = stat.LeftChecks > 0 && stat.RightChecks > 0 ? "是" : "否";
             sb.Append('\n');
-            sb.Append($"{stat.TypeName}#{stat.Index}({stat.Hint}) 文本块={stat.TextBlocks} 字符={stat.TextChars} 图标={stat.Icons} 分割线={stat.Lines} 跳过={stat.Skipped} 失败={stat.Failed} {stat.Geometry} 模式={stat.Pattern}");
+            sb.Append($"{stat.TypeName}#{stat.Index}({stat.Hint}) 文本块={stat.TextBlocks} 字符={stat.TextChars} 图标={stat.Icons} 分割线={stat.Lines} 左={stat.LeftChecks} 右={stat.RightChecks} 双色={dual} 跳过={stat.Skipped} 失败={stat.Failed} {stat.Geometry} 模式={stat.Pattern}");
         }
 
         if (mismatches.Count > 0)
@@ -671,7 +795,7 @@ public sealed partial class LiquidGlassSurface
             }
         }
 
-        pass = totalChecked > 0 && totalFailed == 0;
+        pass = totalChecked > 0 && totalFailed == 0 && ordered.Count > 0 && dualCount == ordered.Count;
         return sb.ToString();
     }
 }

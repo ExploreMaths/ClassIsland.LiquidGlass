@@ -23,7 +23,7 @@ on:
         options: ['on', 'off']
         default: 'off'
       flicker:
-        description: '运动背景：on=黑白整块交替（验证文字反色同帧）；split=左白右黑分段（验证逐字独立反色）；off=关闭'
+        description: '运动背景：on=黑白整块交替（验证文字反色同帧）；split=左白右黑 50% 分段（默认组件逐个居中黑白各半校验）；off=关闭'
         type: choice
         options: ['on', 'off', 'split']
         default: 'on'
@@ -495,18 +495,12 @@ jobs:
           $plan.TimeRule.WeekDay = $today
           $j | ConvertTo-Json -Depth 30 | Set-Content $p -Encoding utf8
           Write-Host "已把周一课表(target $planId)改成今天星期$today 生效：$($plan.TimeLayoutId)"
-      - name: 反色探针显示全部组件（仅 split）
+      - name: 反色探针切换默认组件测试布局（仅 split）
         if: github.event.inputs.flicker == 'split'
         shell: pwsh
         run: |
-          $layoutPath = "ci/data/Config/ComponentLayouts/Default.json"
-          $layoutJson = Get-Content $layoutPath -Raw -Encoding utf8 | ConvertFrom-Json
-          foreach ($line in $layoutJson.Lines) {
-            $line.HideOnRule = $false
-            foreach ($child in $line.Children) { $child.HideOnRule = $false }
-          }
-          $layoutJson | ConvertTo-Json -Depth 40 | Set-Content $layoutPath -Encoding utf8
-          Write-Host "split 探针已临时禁用隐藏规则，确保主界面所有组件同时显示"
+          Copy-Item ci/default-components-layout.json ci/data/Config/ComponentLayouts/Default.json -Force
+          Write-Host "split 探针已切换为 ClassIsland 全部 11 个内置组件布局（每个组件单独一行居中，分界 50%）"
 
       - name: Launch ClassIsland with motion backdrop, screenshots at 15s/35s + gap collapse sequence
         shell: pwsh
@@ -569,7 +563,7 @@ jobs:
           # 主界面逐组件反色探针：仅在左白右黑分割背景（flicker=split）下启用。
           if ('${{ github.event.inputs.flicker }}' -eq 'split') {
             $env:LG_COMPONENT_PROBE = (Resolve-Path "out").Path + "\component-probe.flag"
-            $env:LG_COMPONENT_PROBE_SPLIT = '0.44'
+            $env:LG_COMPONENT_PROBE_SPLIT = '0.50'
           }
           $env:LG_SETTINGS_SHOT_OUT = (Resolve-Path "out").Path + "\settings-page.png"
           if ('${{ github.event.inputs.opacity }}' -ne '') { $env:LG_FORCE_ALPHA = '${{ github.event.inputs.opacity }}' }
@@ -588,10 +582,10 @@ jobs:
           New-Item -ItemType Directory -Force out | Out-Null
           $env:FLICKER_LOG = (Resolve-Path "out").Path + "\flicker.log"
           if ('${{ github.event.inputs.flicker }}' -ne 'off') {
-            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 44% 切分（验证逐字独立反色）。
+            # bw：固定黑白 2s 交替（验证文字反色与背景同帧）；split：左白右黑 50% 切分（每个默认组件单独居中黑白各半测试）。
             $flickMode = if ('${{ github.event.inputs.flicker }}' -eq 'split') { 'split' } else { 'bw' }
             $flickArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-              (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', $flickMode, '-IntervalMs', '2000')
+              (Resolve-Path ".github/scripts/flicker.ps1").Path, '-Mode', $flickMode, '-Height', '1080', '-IntervalMs', '2000')
             $flickProc = Start-Process pwsh -ArgumentList $flickArgs -PassThru -WindowStyle Hidden
             Write-Host "运动背景进程 pid=$($flickProc.Id) 模式=$flickMode"
           } else {
@@ -895,6 +889,32 @@ jobs:
             $bmp.Dispose()
           } else { Write-Host "未找到 shot-15s.png（截图缺失，仅靠日志断言）" }
           Write-Host ("PASS: CPU 渲染路径已出图，渲染日志 " + $rendered.Count + " 条")
+
+      - name: 校验默认组件全覆盖与各自黑白各半（仅 split）
+        if: github.event.inputs.flicker == 'split'
+        shell: pwsh
+        run: |
+          $result = "out/component-probe.flag.result"
+          if (-not (Test-Path $result)) { throw '缺少 component-probe.flag.result' }
+          $text = Get-Content $result -Raw -Encoding UTF8
+          if (-not $text.StartsWith('PASS ')) { throw ("组件反色探针未通过：{0}" -f ($text -replace "`r?`n", ' | ')) }
+          $lines = @($text -split "`r?`n")
+          $expected = @('DateComponent','ClockComponent','CountDownComponent','WeatherComponent','ScheduleComponent','TextComponent','SeparatorComponent','GroupComponent','RollingComponent','SlideComponent','StackComponent')
+          foreach ($t in $expected) {
+            $line = $lines | Where-Object { $_ -match "^$t#" } | Select-Object -First 1
+            if (-not $line) { throw "缺少 ClassIsland 默认组件：$t" }
+            if ($line -notmatch '双色=是') { throw "默认组件未覆盖黑白两侧：$line" }
+          }
+          $summary = [regex]::Match($text, '组件=(\d+) 检查字符=(\d+) 双色组件=(\d+)/(\d+) 失败=(\d+)')
+          if (-not $summary.Success) { throw ("组件探针摘要格式不符：{0}" -f $lines[0]) }
+          $components = [int]$summary.Groups[1].Value
+          $dual = [int]$summary.Groups[3].Value
+          $total = [int]$summary.Groups[4].Value
+          $failed = [int]$summary.Groups[5].Value
+          if ($components -lt $expected.Count -or $dual -ne $total -or $failed -ne 0) {
+            throw ("默认组件覆盖不完整：{0}" -f $lines[0])
+          }
+          Write-Host ("PASS: ClassIsland 默认 {0} 个组件全部单独居中接受黑白各半校验，双色组件 {1}/{2}，失败 {3}" -f $components, $dual, $total, $failed)
 
       - name: 校验逐字独立反色（左白右黑）
         if: github.event.inputs.flicker == 'split'
