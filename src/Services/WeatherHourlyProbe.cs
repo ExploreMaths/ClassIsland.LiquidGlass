@@ -18,7 +18,8 @@ namespace ClassIsland.LiquidGlass.Services;
 /// Issue #11 回归探针：真实触发上游「逐小时天气预报」提醒，
 /// 在遮罩阶段（1 个天气图标）与玻璃覆盖层阶段（6 个逐小时图标）逐拍运行
 /// <see cref="LiquidGlassSurface.ProbeSyncAndVerifyWeatherIcons"/>，
-/// 确认天气图标在默认设置（跟随文字颜色）下随前景档位与遮罩对比色自动变色。
+/// 确认遮罩阶段天气图标与遮罩文本一致、不改写宿主前景（完全继承宿主画刷），
+/// 覆盖层阶段天气图标在默认设置（跟随文字颜色）下随前景档位自动变色。
 /// 仅在 CI 由环境变量 LG_WEATHER_HOURLY_PROBE 指向的标志文件触发，结束后还原设置与天气数据。
 /// </summary>
 public static class WeatherHourlyProbe
@@ -199,7 +200,7 @@ public static class WeatherHourlyProbe
                     if (!_loggedMask)
                     {
                         _loggedMask = true;
-                        Diagnostics.Log($"[WeatherHourlyProbe] 遮罩可见，天气图标 {maskIcons} 个");
+                        Diagnostics.Log($"[WeatherHourlyProbe] 遮罩可见，天气图标 {maskIcons} 个（保持宿主继承色）");
                     }
                     _sawMask = true;
                     _maskTicks++;
@@ -262,7 +263,7 @@ public static class WeatherHourlyProbe
         if (passed)
         {
             Diagnostics.Log(
-                $"[WeatherHourlyProbe] PASS 逐小时天气预报天气图标随文字颜色自动变色：" +
+                $"[WeatherHourlyProbe] PASS 逐小时天气预报天气图标（遮罩内不改色，覆盖层随文字颜色变色）：" +
                 $"遮罩阶段 {_maskTicks} 拍（{_maxMaskIcons} 个图标）、覆盖层阶段 {_overlayTicks} 拍（{_maxOverlayIcons} 个图标），" +
                 $"模式={surface.ProbeLastWeatherMode}，最后校验图标数={surface.ProbeLastWeatherIconFound}");
         }

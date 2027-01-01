@@ -1473,107 +1473,6 @@ public sealed partial class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 遮罩内天气图标的对比档位：1=白图标，0=黑图标。
-    /// 优先读取遮罩实际底色（Fluent 的 SlantedMaskControl.Fill / Classic 的 OverlayMask.Background），
-    /// 按底色亮度取反差色；取不到底色时退回图标父级实际继承的前景色，最后才查主题资源。
-    /// 旧实现直接查应用级 TextOnAccent 资源且未传 ActualThemeVariant，会命中 Fluent 的 Default（浅色）
-    /// 字典；深色主题搭配白色/浅色自定义主题色时遮罩是白底、宿主文字是黑字，插件却把图标刷成白色，
-    /// 导致「天气预报」右侧图标与白遮罩融为一体（2.1.71.0 用户反馈）。
-    /// </summary>
-    private static double ResolveAccentMaskTier(Control ctrl)
-    {
-        if (TryGetAccentMaskBackgroundColor(ctrl) is Color bc)
-        {
-            var lum = (0.2126 * bc.R + 0.7152 * bc.G + 0.0722 * bc.B) / 255.0;
-            return lum >= 0.5 ? 0.0 : 1.0;
-        }
-
-        if (ctrl.GetVisualParent() is Control parent &&
-            GetSolidColor(TextElement.GetForeground(parent)) is Color fc)
-        {
-            var lum = (0.2126 * fc.R + 0.7152 * fc.G + 0.0722 * fc.B) / 255.0;
-            return lum >= 0.5 ? 1.0 : 0.0;
-        }
-
-        return AccentForegroundTier();
-    }
-
-    private static Color? GetSolidColor(IBrush? brush)
-        => brush is ISolidColorBrush s && s.Color.A > 0 ? s.Color : null;
-
-    private static Color? TryGetAccentMaskBackgroundColor(Control ctrl)
-    {
-        try
-        {
-            for (var node = ctrl.GetVisualParent(); node != null; node = node.GetVisualParent())
-            {
-                if (node.GetType().Name == "SlantedMaskControl")
-                {
-                    var fill = node.GetType().GetProperty("Fill")?.GetValue(node) as IBrush;
-                    if (GetSolidColor(fill) is Color c) return c;
-                }
-
-                if (node is Border border &&
-                    border.Name is "OverlayMask" or "OverlayMaskShadowRoot" or "BackgroundBorderOverlayMask")
-                {
-                    if (GetSolidColor(border.Background) is Color bg) return bg;
-
-                    foreach (var d in border.GetVisualDescendants())
-                    {
-                        if (d.GetType().Name != "SlantedMaskControl") continue;
-                        var fill = d.GetType().GetProperty("Fill")?.GetValue(d) as IBrush;
-                        if (GetSolidColor(fill) is Color c) return c;
-                    }
-                }
-            }
-        }
-        catch
-        {
-            // 视觉树/属性不可用时退回其他判据
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// 主题色上的对比色档位：1=白字，0=黑字。
-    /// 取宿主自身的 <c>TextOnAccentFillColorPrimaryBrush</c>（遮罩正文使用该画刷），
-    /// 无法取得时按遮罩底色 <c>AccentFillColorDefaultBrush</c> 的亮度推算；仍无法判定时，深色遮罩取白字。
-    /// 必须传 <see cref="Application.ActualThemeVariant"/>，否则默认主题字典会一直返回 Fluent 的 Default（浅色）值。
-    /// </summary>
-    private static double AccentForegroundTier()
-    {
-        try
-        {
-            var app = Application.Current;
-            var theme = app?.ActualThemeVariant;
-            if (app != null &&
-                app.TryGetResource("TextOnAccentFillColorPrimaryBrush", theme, out var onAccent) &&
-                onAccent is ISolidColorBrush fg)
-            {
-                var c = fg.Color;
-                var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
-                return lum >= 0.5 ? 1.0 : 0.0;
-            }
-
-            if (app != null &&
-                app.TryGetResource("AccentFillColorDefaultBrush", theme, out var accent) &&
-                accent is ISolidColorBrush bg)
-            {
-                var c = bg.Color;
-                var lum = (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) / 255.0;
-                return lum >= 0.5 ? 0.0 : 1.0;
-            }
-        }
-        catch
-        {
-            // 资源不可用时走兜底逻辑
-        }
-
-        return 1.0;
-    }
-
-    /// <summary>
     /// 冻结窗口已过但提醒仍在播放（长时间倒计时即属此类）时，重新接入自适应前景色：
     /// 先作废亮度缓存以强制重新测量，再放开文本刷新节流，使首帧即写入正确文字颜色。
     /// </summary>
@@ -2534,12 +2433,14 @@ public sealed partial class LiquidGlassSurface : Control
     }
 
     /// <summary>
-    /// 单个天气图标控件的目标色：遮罩内的图标跟随遮罩文字对比色，其余跟随岛行自适应前景档位。
+    /// 单个天气图标控件的目标色：跟随岛行/覆盖层的自适应前景档位。
+    /// 遮罩内的天气图标与遮罩文本一样完全交由宿主按主题色前景绘制，插件不写入任何颜色，
+    /// 由 <see cref="SyncWeatherIconForeground"/> 在调用本方法前直接跳过。
     /// 默认模式下雨天图标保留语义蓝（浅底普通蓝、深底更亮的深色模式蓝）；其余图标与文字同色。
     /// </summary>
     private Color ResolveWeatherIconColorForControl(string mode, Control ctrl)
     {
-        var tier = IsInsideAccentMask(ctrl) ? ResolveAccentMaskTier(ctrl) : ResolveForegroundLevel(ctrl);
+        var tier = ResolveForegroundLevel(ctrl);
         if (mode == "default" && IsRainyWeatherIcon(ctrl))
         {
             return tier >= 0.5 ? WeatherRainyDarkColor : WeatherRainyLightColor;
@@ -2576,22 +2477,25 @@ public sealed partial class LiquidGlassSurface : Control
         int changed = 0;
         int checkedIcons = 0;
         Color? firstColor = null;
-        var maskTiers = new List<string>();
         foreach (var ctrl in icons)
         {
             var prop = GetWeatherForegroundProperty(ctrl.GetType());
             if (prop == null) continue;
 
-            // 固定色不需要等待亮度采样；跟随/反色模式在尚未拿到档位时跳过非遮罩图标，
-            // 遮罩内图标仍可先按遮罩自身对比色落地。
             var inMask = IsInsideAccentMask(ctrl);
-            if (!fixedMode && !inMask && _appliedGray < 0) continue;
-
-            var color = ResolveWeatherIconColorForControl(mode, ctrl);
             if (inMask)
             {
-                maskTiers.Add(ResolveAccentMaskTier(ctrl) >= 0.5 ? "1" : "0");
+                // 遮罩上的天气图标与遮罩文本一致：完全保持宿主主题前景，不随插件模式/亮度改写。
+                // 若之前被旧逻辑写过本地前景，这里清除覆盖，让图标重新继承遮罩的 TextElement.Foreground。
+                ClearWeatherIconOverrideIfPatched(ctrl, prop);
+                checkedIcons++;
+                continue;
             }
+
+            // 固定色不需要等待亮度采样；跟随/反色模式在尚未拿到档位时跳过。
+            if (!fixedMode && _appliedGray < 0) continue;
+
+            var color = ResolveWeatherIconColorForControl(mode, ctrl);
             firstColor ??= color;
             checkedIcons++;
             var cur = prop.GetValue(ctrl) as IBrush;
@@ -2632,12 +2536,44 @@ public sealed partial class LiquidGlassSurface : Control
         _probeLastWeatherIconFound = checkedIcons;
         _probeLastWeatherMode = mode;
         var cc = firstColor ?? Colors.Transparent;
-        string key = $"{mode}|{cc}|{_appliedGray:0.0}|{AccentForegroundTier():0.0}|{string.Join("", maskTiers)}|{icons.Count}";
+        string key = $"{mode}|{cc}|{_appliedGray:0.0}|{icons.Count}";
         if (key != _lastWeatherIconSyncKey)
         {
             _lastWeatherIconSyncKey = key;
             Diagnostics.Log($"[WEATHER-ICON] 模式={mode} 目标色=#{cc.R:X2}{cc.G:X2}{cc.B:X2} 图标控件={checkedIcons} 本次改写={changed} 容器={containers.Count}");
         }
+    }
+
+    private void ClearWeatherIconOverrideIfPatched(Control ctrl, System.Reflection.PropertyInfo? prop)
+    {
+        for (var i = _patchedWeatherIcons.Count - 1; i >= 0; i--)
+        {
+            if (!_patchedWeatherIcons[i].Target.TryGetTarget(out var t) || !ReferenceEquals(t, ctrl)) continue;
+            try
+            {
+                ClearWeatherIconOverride(ctrl, prop);
+            }
+            catch { }
+            _patchedWeatherIcons.RemoveAt(i);
+        }
+    }
+
+    private static void ClearWeatherIconOverride(Control ctrl, System.Reflection.PropertyInfo? prop)
+    {
+        if (prop != null)
+        {
+            ctrl.ClearValue(prop);
+        }
+        ctrl.ClearValue(TextElement.ForegroundProperty);
+    }
+
+    private bool IsWeatherIconPatched(Control ctrl)
+    {
+        foreach (var entry in _patchedWeatherIcons)
+        {
+            if (entry.Target.TryGetTarget(out var t) && ReferenceEquals(t, ctrl)) return true;
+        }
+        return false;
     }
 
     private static List<Control> CollectWeatherIconControls(List<Control> containers)
@@ -2697,21 +2633,21 @@ public sealed partial class LiquidGlassSurface : Control
         {
             var prop = GetWeatherForegroundProperty(ctrl.GetType());
             if (prop == null) continue;
-            var inMask = IsInsideAccentMask(ctrl);
-            if (!fixedMode && !inMask && _appliedGray < 0) continue;
+            if (IsInsideAccentMask(ctrl))
+            {
+                // 遮罩内天气图标应完全由宿主绘制；只确认插件没有留下任何本地前景覆盖。
+                if (IsWeatherIconPatched(ctrl))
+                    return $"遮罩内天气图标仍被插件着色：{ctrl.GetType().Name}";
+                checkedCount++;
+                continue;
+            }
+            if (!fixedMode && _appliedGray < 0) continue;
             var expected = ResolveWeatherIconColorForControl(mode, ctrl);
             if (prop.GetValue(ctrl) is ISolidColorBrush sb)
             {
                 checkedCount++;
                 if (sb.Color != expected)
                     return $"图标 {ctrl.GetType().Name} 颜色为 #{sb.Color.R:X2}{sb.Color.G:X2}{sb.Color.B:X2}，期望 #{expected.R:X2}{expected.G:X2}{expected.B:X2}";
-                if (inMask && TryGetAccentMaskBackgroundColor(ctrl) is Color maskBg)
-                {
-                    var iconLum = (0.2126 * sb.Color.R + 0.7152 * sb.Color.G + 0.0722 * sb.Color.B) / 255.0;
-                    var maskLum = (0.2126 * maskBg.R + 0.7152 * maskBg.G + 0.0722 * maskBg.B) / 255.0;
-                    if (Math.Abs(iconLum - maskLum) < 0.15)
-                        return $"遮罩天气图标与遮罩底色对比不足：图标 #{sb.Color.R:X2}{sb.Color.G:X2}{sb.Color.B:X2} 底色 #{maskBg.R:X2}{maskBg.G:X2}{maskBg.B:X2}";
-                }
             }
         }
         _probeLastWeatherIconFound = checkedCount;
@@ -2753,48 +2689,30 @@ public sealed partial class LiquidGlassSurface : Control
             if (!ReferenceEquals(prop.GetValue(child), orig))
                 return "恢复原画刷失败（引用不一致）";
 
-            // 遮罩底色反差回归（Issue #11 / 2.1.71.0 用户反馈）：
-            // 深色主题 + 白色自定义主题色时遮罩为白底、宿主文字为黑字；
-            // 旧实现查应用级默认主题资源得到白色，把图标刷成白色后与白遮罩融为一体。
-            var whiteMask = new Border
-            {
-                Name = "OverlayMask",
-                Background = new SolidColorBrush(Colors.White)
-            };
-            var whiteMaskPanel = new StackPanel();
-            var whiteMaskContent = new Border { Name = "OverlayMaskContent" };
-            var whiteMaskInner = new StackPanel();
-            var whiteMaskIcon = new TextBlock { Text = "w" };
-            whiteMaskInner.Children.Add(whiteMaskIcon);
-            whiteMaskContent.Child = whiteMaskInner;
-            whiteMaskPanel.Children.Add(whiteMaskContent);
-            whiteMask.Child = whiteMaskPanel;
-            TextElement.SetForeground(whiteMask, new SolidColorBrush(Colors.Black));
-            var whiteTier = ResolveAccentMaskTier(whiteMaskIcon);
-            if (whiteTier >= 0.5)
-                return "自检失败：白遮罩应取黑图标档位";
-            if (ResolveWeatherIconColor("follow", whiteTier) != Colors.Black)
-                return "自检失败：白遮罩内天气图标应为黑色";
+            // 遮罩内天气图标回归（2.1.71.0 用户反馈）：
+            // 遮罩上的天气图标与遮罩文本一致，插件完全不写入颜色；旧覆盖必须清除并恢复继承。
+            var maskRoot = new Border { Name = "OverlayMask" };
+            var maskPanel = new StackPanel();
+            var maskContent = new Border { Name = "OverlayMaskContent" };
+            var maskInner = new StackPanel();
+            var maskIcon = new TextBlock { Text = "w" };
+            maskInner.Children.Add(maskIcon);
+            maskContent.Child = maskInner;
+            maskPanel.Children.Add(maskContent);
+            maskRoot.Child = maskPanel;
+            if (!IsInsideAccentMask(maskIcon))
+                return "自检失败：未识别遮罩内天气图标";
+            if (IsInsideAccentMask(child))
+                return "自检失败：遮罩外控件被误判为遮罩内";
 
-            var blackMask = new Border
-            {
-                Name = "OverlayMask",
-                Background = new SolidColorBrush(Colors.Black)
-            };
-            var blackMaskPanel = new StackPanel();
-            var blackMaskContent = new Border { Name = "OverlayMaskContent" };
-            var blackMaskInner = new StackPanel();
-            var blackMaskIcon = new TextBlock { Text = "w" };
-            blackMaskInner.Children.Add(blackMaskIcon);
-            blackMaskContent.Child = blackMaskInner;
-            blackMaskPanel.Children.Add(blackMaskContent);
-            blackMask.Child = blackMaskPanel;
-            TextElement.SetForeground(blackMask, new SolidColorBrush(Colors.White));
-            var blackTier = ResolveAccentMaskTier(blackMaskIcon);
-            if (blackTier < 0.5)
-                return "自检失败：黑遮罩应取白图标档位";
-            if (ResolveWeatherIconColor("follow", blackTier) != Colors.White)
-                return "自检失败：黑遮罩内天气图标应为白色";
+            var maskIconProp = GetWeatherForegroundProperty(maskIcon.GetType());
+            if (maskIconProp == null) return "自检失败：遮罩图标前景属性不可用";
+            SetWeatherControlBrush(maskIcon, maskIconProp, new SolidColorBrush(Colors.White));
+            ClearWeatherIconOverride(maskIcon, maskIconProp);
+            if (maskIcon.IsSet(maskIconProp))
+                return "自检失败：遮罩内天气图标的本地前景覆盖未清除";
+            if (maskIcon.IsSet(TextElement.ForegroundProperty))
+                return "自检失败：遮罩内天气图标的 TextElement 前景未恢复继承";
             return null;
         }
         finally
