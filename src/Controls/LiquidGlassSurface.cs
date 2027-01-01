@@ -2770,9 +2770,10 @@ public sealed partial class LiquidGlassSurface : Control
             whiteMaskPanel.Children.Add(whiteMaskContent);
             whiteMask.Child = whiteMaskPanel;
             TextElement.SetForeground(whiteMask, new SolidColorBrush(Colors.Black));
-            if (ResolveAccentMaskTier(whiteMaskIcon) >= 0.5)
+            var whiteTier = ResolveAccentMaskTier(whiteMaskIcon);
+            if (whiteTier >= 0.5)
                 return "自检失败：白遮罩应取黑图标档位";
-            if (ResolveWeatherIconColorForControl("default", whiteMaskIcon) != Colors.Black)
+            if (ResolveWeatherIconColor("follow", whiteTier) != Colors.Black)
                 return "自检失败：白遮罩内天气图标应为黑色";
 
             var blackMask = new Border
@@ -2789,9 +2790,10 @@ public sealed partial class LiquidGlassSurface : Control
             blackMaskPanel.Children.Add(blackMaskContent);
             blackMask.Child = blackMaskPanel;
             TextElement.SetForeground(blackMask, new SolidColorBrush(Colors.White));
-            if (ResolveAccentMaskTier(blackMaskIcon) < 0.5)
+            var blackTier = ResolveAccentMaskTier(blackMaskIcon);
+            if (blackTier < 0.5)
                 return "自检失败：黑遮罩应取白图标档位";
-            if (ResolveWeatherIconColorForControl("default", blackMaskIcon) != Colors.White)
+            if (ResolveWeatherIconColor("follow", blackTier) != Colors.White)
                 return "自检失败：黑遮罩内天气图标应为白色";
             return null;
         }
