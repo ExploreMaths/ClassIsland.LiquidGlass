@@ -23,15 +23,27 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     private readonly IDXGIFactory2 _factory;
     private IDXGIOutputDuplication? _duplication;
     private int _accessLostCount;
+    private int _adapterIndex;
+    private int _outputIndex;
+    private Rectangle _targetRect;
+    private bool _hasTargetRect;
+    private DateTime _lastTargetSwitch;
+    private int _lastSwitchCx = int.MinValue;
+    private int _lastSwitchCy = int.MinValue;
 
     private DesktopDuplicationCapture(ID3D11Device device, ID3D11DeviceContext context,
-        IDXGIFactory2 factory, IDXGIOutputDuplication duplication, Rectangle outputRect)
+        IDXGIFactory2 factory, IDXGIOutputDuplication duplication, Rectangle outputRect,
+        int adapterIndex, int outputIndex, Rectangle targetRect)
     {
         Device = device;
         Context = context;
         _factory = factory;
         _duplication = duplication;
         OutputRect = outputRect;
+        _adapterIndex = adapterIndex;
+        _outputIndex = outputIndex;
+        _targetRect = targetRect;
+        _hasTargetRect = targetRect.Width > 0 && targetRect.Height > 0;
     }
 
     public ID3D11Device Device { get; }
@@ -41,7 +53,14 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     /// <summary>被抓输出的桌面矩形（多显示器时是那一块，不是并集）。</summary>
     public Rectangle OutputRect { get; private set; }
 
-    public static bool TryCreate(out DesktopDuplicationCapture? capture, out string error)
+    /// <summary>更新宿主主窗口矩形（屏幕物理像素）。用于把抓屏输出切到窗口所在显示器。</summary>
+    public void UpdateTarget(Rectangle targetWindow)
+    {
+        _targetRect = targetWindow;
+        _hasTargetRect = targetWindow.Width > 0 && targetWindow.Height > 0;
+    }
+
+    public static bool TryCreate(out DesktopDuplicationCapture? capture, out string error, Rectangle targetWindow = default)
     {
         capture = null;
         error = string.Empty;
@@ -66,45 +85,8 @@ internal sealed class DesktopDuplicationCapture : IDisposable
         try
         {
             var factory = DXGI.CreateDXGIFactory2<IDXGIFactory2>(false);
-
-            // 不固定使用 adapter0/output0：多显示器时选取覆盖虚拟桌面左上角且面积最大的输出。
-            IDXGIOutputDuplication? best = null;
-            var bestArea = -1;
-            var bestRect = Rectangle.Empty;
-
-            for (uint a = 0; a < 8; a++)
-            {
-                if (factory.EnumAdapters1(a, out var adapter).Failure || adapter == null) break;
-                using (adapter)
-                {
-                    for (uint o = 0; o < 8; o++)
-                    {
-                        if (adapter.EnumOutputs(o, out var output).Failure || output == null) break;
-                        using (output)
-                        {
-                            var r = output.Description.DesktopCoordinates;
-                            var rect = new Rectangle((int)r.Left, (int)r.Top,
-                                (int)(r.Right - r.Left), (int)(r.Bottom - r.Top));
-                            if (rect.Width * rect.Height <= bestArea) continue;
-                            try
-                            {
-                                using var output1 = output.QueryInterface<IDXGIOutput1>();
-                                var dup = output1.DuplicateOutput(device);
-                                best?.Dispose();
-                                best = dup;
-                                bestArea = rect.Width * rect.Height;
-                                bestRect = rect;
-                            }
-                            catch
-                            {
-                                // 这个输出不支持 DD（虚拟输出常见），换下一个
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (best == null)
+            if (!TryFindBestOutput(factory, device, targetWindow, -1, -1,
+                    out var best, out var bestRect, out var bestAdapter, out var bestOutput) || best == null)
             {
                 error = "所有输出都不支持 Desktop Duplication";
                 context.Dispose();
@@ -113,7 +95,8 @@ internal sealed class DesktopDuplicationCapture : IDisposable
                 return false;
             }
 
-            capture = new DesktopDuplicationCapture(device, context, factory, best, bestRect);
+            capture = new DesktopDuplicationCapture(device, context, factory, best, bestRect,
+                bestAdapter, bestOutput, targetWindow);
             return true;
         }
         catch (Exception ex)
@@ -126,8 +109,90 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     }
 
     /// <summary>
-    /// 取一帧。返回的纹理在 <see cref="Release"/> 之前有效，期间可以建 SRV 采样。
+    /// 选择并建立输出复制：优先与宿主窗口重叠面积最大的输出；同分时优先上次选中的输出；
+    /// 没有窗口信息时退回面积最大的输出。遍历所有适配器/输出，不固定 adapter0/output0。
     /// </summary>
+    private static bool TryFindBestOutput(IDXGIFactory2 factory, ID3D11Device device,
+        Rectangle target, int preferredAdapter, int preferredOutput,
+        out IDXGIOutputDuplication? best, out Rectangle bestRect, out int bestAdapter, out int bestOutput)
+    {
+        best = null;
+        bestRect = Rectangle.Empty;
+        bestAdapter = -1;
+        bestOutput = -1;
+        var hasTarget = target.Width > 0 && target.Height > 0;
+        var targetCx = target.X + target.Width / 2;
+        var targetCy = target.Y + target.Height / 2;
+        var bestCenterRank = -1;
+        var bestPreferred = -1;
+        long bestOverlap = -1;
+        long bestArea = -1;
+
+        for (uint a = 0; ; a++)
+        {
+            if (factory.EnumAdapters1(a, out var adapter).Failure || adapter == null) break;
+            using (adapter)
+            {
+                for (uint o = 0; ; o++)
+                {
+                    if (adapter.EnumOutputs(o, out var output).Failure || output == null) break;
+                    using (output)
+                    {
+                        var r = output.Description.DesktopCoordinates;
+                        var rect = new Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+                        var area = (long)rect.Width * rect.Height;
+                        long overlap = hasTarget ? IntersectionArea(rect, target) : 0;
+                        // 优先窗口中心所在的输出（避免跨屏大窗口的「最大重叠」输出与中心判定来回切换）；
+                        // 其次沿用上次输出，再其次比较重叠面积与总面积。
+                        var centerRank = hasTarget && rect.Contains(targetCx, targetCy) ? 1 : 0;
+                        var preferred = preferredAdapter == (int)a && preferredOutput == (int)o;
+                        var preferredRank = preferred && (!hasTarget || overlap > 0) ? 1 : 0;
+
+                        // 先按几何打分；不可能胜过当前候选的输出无需尝试 DuplicateOutput。
+                        var better = centerRank > bestCenterRank ||
+                                     (centerRank == bestCenterRank &&
+                                      (preferredRank > bestPreferred ||
+                                       (preferredRank == bestPreferred &&
+                                        (overlap > bestOverlap ||
+                                         (overlap == bestOverlap && area > bestArea)))));
+                        if (!better) continue;
+
+                        try
+                        {
+                            using var output1 = output.QueryInterface<IDXGIOutput1>();
+                            var dup = output1.DuplicateOutput(device);
+                            best?.Dispose();
+                            best = dup;
+                            bestRect = rect;
+                            bestAdapter = (int)a;
+                            bestOutput = (int)o;
+                            bestCenterRank = centerRank;
+                            bestPreferred = preferredRank;
+                            bestOverlap = overlap;
+                            bestArea = area;
+                        }
+                        catch
+                        {
+                            // 这个输出不支持 DD（虚拟输出/其他适配器常见），换下一个。
+                        }
+                    }
+                }
+            }
+        }
+
+        return best != null;
+    }
+
+    private static long IntersectionArea(Rectangle a, Rectangle b)
+    {
+        var left = Math.Max(a.Left, b.Left);
+        var top = Math.Max(a.Top, b.Top);
+        var right = Math.Min(a.Right, b.Right);
+        var bottom = Math.Min(a.Bottom, b.Bottom);
+        if (right <= left || bottom <= top) return 0;
+        return (long)(right - left) * (bottom - top);
+    }
+
     /// <summary>桌面复制是否可用（不可用时帧循环应额外让出 CPU）。</summary>
     public bool Available => _duplication != null;
 
@@ -138,6 +203,25 @@ internal sealed class DesktopDuplicationCapture : IDisposable
     {
         texture = null;
         info = default;
+
+        // 主窗口被拖到另一台显示器：当前输出不再覆盖窗口中心时切换抓屏输出。
+        // 加 400ms 节流，避免窗口跨屏拖动时每帧重建。
+        if (_duplication != null && _hasTargetRect &&
+            (DateTime.UtcNow - _lastTargetSwitch).TotalMilliseconds >= 400)
+        {
+            var centerX = _targetRect.X + _targetRect.Width / 2;
+            var centerY = _targetRect.Y + _targetRect.Height / 2;
+            var movedSinceSwitch = Math.Abs(centerX - _lastSwitchCx) >= 16 || Math.Abs(centerY - _lastSwitchCy) >= 16;
+            if (!OutputRect.Contains(centerX, centerY) && movedSinceSwitch)
+            {
+                _lastTargetSwitch = DateTime.UtcNow;
+                _lastSwitchCx = centerX;
+                _lastSwitchCy = centerY;
+                Diagnostics.Log($"[CAP] 主窗口已移动到其他显示器（窗口中心 {centerX},{centerY} 不在输出 {OutputRect} 内），切换抓屏输出");
+                Recreate();
+            }
+        }
+
         if (_duplication == null)
         {
             // 此前重建失败后直接返回且不再尝试，桌面复制即永久失效。
@@ -222,20 +306,18 @@ internal sealed class DesktopDuplicationCapture : IDisposable
         {
             _duplication?.Dispose();
             _duplication = null;
-            if (_factory.EnumAdapters1(0, out var adapter).Failure || adapter == null) return;
-            using (adapter)
+            var target = _hasTargetRect ? _targetRect : default;
+            if (!TryFindBestOutput(_factory, Device, target, _adapterIndex, _outputIndex,
+                    out var dup, out var rect, out var adapterIndex, out var outputIndex) || dup == null)
             {
-                if (adapter.EnumOutputs(0, out var output).Failure || output == null) return;
-                using (output)
-                {
-                    using var output1 = output.QueryInterface<IDXGIOutput1>();
-                    _duplication = output1.DuplicateOutput(Device);
-                    _skipFirstFrame = true;
-                    var r = output.Description.DesktopCoordinates;
-                    OutputRect = new Rectangle((int)r.Left, (int)r.Top,
-                        (int)(r.Right - r.Left), (int)(r.Bottom - r.Top));
-                }
+                return;
             }
+
+            _duplication = dup;
+            OutputRect = rect;
+            _adapterIndex = adapterIndex;
+            _outputIndex = outputIndex;
+            _skipFirstFrame = true;
         }
         catch
         {

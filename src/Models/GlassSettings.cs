@@ -107,14 +107,14 @@ public class GlassSettings : INotifyPropertyChanged
     public double RefractionHeight
     {
         get => _refractionHeight;
-        set => Set(ref _refractionHeight, value);
+        set => Set(ref _refractionHeight, ClampFinite(value, 12, 0, 64));
     }
 
     /// <summary>折射位移量（DIP）。</summary>
     public double RefractionAmount
     {
         get => _refractionAmount;
-        set => Set(ref _refractionAmount, value);
+        set => Set(ref _refractionAmount, ClampFinite(value, 24, 0, 96));
     }
 
     /// <summary>
@@ -124,7 +124,7 @@ public class GlassSettings : INotifyPropertyChanged
     public double GlassThickness
     {
         get => _glassThickness;
-        set => Set(ref _glassThickness, Math.Clamp(value, 50, 100));
+        set => Set(ref _glassThickness, ClampFinite(value, 100, 50, 100));
     }
 
     public bool DepthEffect
@@ -144,21 +144,21 @@ public class GlassSettings : INotifyPropertyChanged
     public double BlurRadius
     {
         get => _blurRadius;
-        set => Set(ref _blurRadius, value);
+        set => Set(ref _blurRadius, ClampFinite(value, 0, 0, 64));
     }
 
     /// <summary>饱和度增益，对应上游 vibrancy() 的 1.5。</summary>
     public double Saturation
     {
         get => _saturation;
-        set => Set(ref _saturation, value);
+        set => Set(ref _saturation, ClampFinite(value, 1, 0, 4));
     }
 
     /// <summary>表面着色（提高可读性）的白色不透明度。</summary>
     public double SurfaceOpacity
     {
         get => _surfaceOpacity;
-        set => Set(ref _surfaceOpacity, value);
+        set => Set(ref _surfaceOpacity, ClampFinite(value, 0, 0, 1));
     }
 
     /// <summary>
@@ -169,7 +169,7 @@ public class GlassSettings : INotifyPropertyChanged
     public double HighlightOpacity
     {
         get => _highlightOpacity;
-        set => Set(ref _highlightOpacity, value);
+        set => Set(ref _highlightOpacity, ClampFinite(value, 1, 0, 2));
     }
 
     /// <summary>
@@ -185,7 +185,7 @@ public class GlassSettings : INotifyPropertyChanged
     /// <summary>当前生效的边光样式（预设不区分样式，直接取用户选择）。</summary>
     public string ActiveHighlightStyle => _highlightStyle;
 
-    private static string NormalizeHighlightStyle(string? value) => value switch
+    private static string NormalizeHighlightStyle(string? value) => value?.Trim().ToLowerInvariant() switch
     {
         "ambient" => "ambient",
         "plain" => "plain",
@@ -196,14 +196,14 @@ public class GlassSettings : INotifyPropertyChanged
     public double InnerShadowOpacity
     {
         get => _innerShadowOpacity;
-        set => Set(ref _innerShadowOpacity, value);
+        set => Set(ref _innerShadowOpacity, ClampFinite(value, 0, 0, 1));
     }
 
     /// <summary>外阴影模糊半径（DIP）。</summary>
     public double ShadowRadius
     {
         get => _shadowRadius;
-        set => Set(ref _shadowRadius, value);
+        set => Set(ref _shadowRadius, ClampFinite(value, 24, 0, 96));
     }
 
     /// <summary>是否启用弹簧：行宽变化时玻璃形变并回弹。关闭后玻璃宽度即时贴合布局，不再形变。</summary>
@@ -217,21 +217,21 @@ public class GlassSettings : INotifyPropertyChanged
     public double WobbleStrength
     {
         get => _wobbleStrength;
-        set => Set(ref _wobbleStrength, value);
+        set => Set(ref _wobbleStrength, ClampFinite(value, 1, 0, 3));
     }
 
     /// <summary>晃动频率（Hz）。</summary>
     public double WobbleFrequency
     {
         get => _wobbleFrequency;
-        set => Set(ref _wobbleFrequency, value);
+        set => Set(ref _wobbleFrequency, ClampFinite(value, 2.5, 0.5, 12));
     }
 
     /// <summary>晃动阻尼比。</summary>
     public double WobbleDamping
     {
         get => _wobbleDamping;
-        set => Set(ref _wobbleDamping, value);
+        set => Set(ref _wobbleDamping, ClampFinite(value, 0.6, 0.05, 2));
     }
 
     /// <summary>仅供旧配置兼容：2.x 使用桌面复制抓屏，本进程窗口必须始终排除出捕获，
@@ -273,7 +273,21 @@ public class GlassSettings : INotifyPropertyChanged
     public string Preset
     {
         get => _preset;
-        set => Set(ref _preset, value);
+        set => Set(ref _preset, NormalizePreset(value));
+    }
+
+    private static string NormalizePreset(string? value)
+    {
+        var p = value?.Trim().ToLowerInvariant();
+        return p switch
+        {
+            GlassPresets.Transparent => GlassPresets.Transparent,
+            GlassPresets.Surface => GlassPresets.Surface,
+            GlassPresets.Adaptive => GlassPresets.Adaptive,
+            GlassPresets.AdaptiveFull or "adaptive-full" or "adaptive_full" => GlassPresets.AdaptiveFull,
+            GlassPresets.Custom => GlassPresets.Custom,
+            _ => GlassPresets.Custom
+        };
     }
 
     /// <summary>当前生效的预设；自定义时为 null。</summary>
@@ -328,7 +342,8 @@ public class GlassSettings : INotifyPropertyChanged
         IsLensPreset && !_edgeRefraction ? 0 : (ActivePreset?.RefractionAmount ?? _refractionAmount);
     /// <summary>玻璃白边粗细倍率：50% 为基准宽度 1×，100% 为 2×，直通与非直通共用。</summary>
     [JsonIgnore]
-    public double ActiveStrokeThicknessScale => Math.Clamp(_glassThickness, 50, 100) / 50.0;
+    public double ActiveStrokeThicknessScale =>
+        ClampFinite(_glassThickness, 100, 50, 100) / 50.0;
     [JsonIgnore]
     public double ActiveBlurRadius => ActivePreset?.BlurRadius ?? _blurRadius;
     [JsonIgnore]
@@ -426,14 +441,32 @@ public class GlassSettings : INotifyPropertyChanged
     [JsonIgnore]
     public bool BackgroundTransitionSmooth => _adaptiveBackgroundTransition == "smooth";
 
-    private static string NormalizeTransition(string? value) =>
-        string.Equals(value, "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
+    private static string NormalizeTransition(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "instant";
+        return string.Equals(value.Trim(), "instant", StringComparison.OrdinalIgnoreCase) ? "instant" : "smooth";
+    }
 
-    private static string NormalizeWeatherIconMode(string? value) =>
-        value is "invert" or "white" or "black" ? value : "default";
+    private static string NormalizeWeatherIconMode(string? value)
+    {
+        var v = value?.Trim().ToLowerInvariant();
+        return v is "invert" or "white" or "black" ? v : "default";
+    }
 
-    private static string NormalizeLogRoute(string? value) =>
-        value is "filebin" or "qu.ax" or "gofile" ? value : "auto";
+    private static string NormalizeLogRoute(string? value)
+    {
+        var v = value?.Trim().ToLowerInvariant();
+        return v is "filebin" or "qu.ax" or "gofile" ? v : "auto";
+    }
+
+    private static double ClampFinite(double value, double fallback, double min, double max)
+    {
+        if (!double.IsFinite(value))
+        {
+            value = fallback;
+        }
+        return Math.Clamp(value, min, max);
+    }
 
     private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {

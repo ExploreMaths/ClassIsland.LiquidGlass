@@ -86,7 +86,11 @@ public static class LineGlassStore
                 }
 
                 // 旧版只有 ShowGlass：false 时当时的实际观感是「宿主底色也被置透明，只剩组件」，归入 None。
-                entry.Mode ??= entry.ShowGlass == false ? LineGlassMode.None : LineGlassMode.Glass;
+                // 越界/损坏的枚举值同样回落到旧字段/默认值，避免该行既不画玻璃又被隐藏宿主背景而整行消失。
+                if (entry.Mode is not { } mode || !Enum.IsDefined(mode))
+                {
+                    entry.Mode = entry.ShowGlass == false ? LineGlassMode.None : LineGlassMode.Glass;
+                }
                 entry.ShowGlass = null;
                 Entries[pair.Key] = entry;
             }
@@ -206,7 +210,8 @@ public static class LineGlassStore
             return LineGlassMode.Glass;
         }
 
-        return entry.Mode ?? (entry.ShowGlass == false ? LineGlassMode.None : LineGlassMode.Glass);
+        var mode = entry.Mode ?? (entry.ShowGlass == false ? LineGlassMode.None : LineGlassMode.Glass);
+        return Enum.IsDefined(mode) ? mode : LineGlassMode.Glass;
     }
 
     /// <summary>从可视树节点（行内任意控件）向上找到所属行与所属列表，再查询其模式。</summary>

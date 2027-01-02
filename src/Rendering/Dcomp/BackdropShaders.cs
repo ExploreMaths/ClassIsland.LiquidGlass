@@ -4,13 +4,12 @@ namespace ClassIsland.LiquidGlass.Rendering.Dcomp;
 /// DirectComposition 路径用的 HLSL，与旧路径逐段对齐：
 /// <c>LegacyGlassRenderer</c>（投影 / 折射 / 表面 / 边光 / 内阴影）与
 /// <c>GlassRenderer.PrepareContent</c>（色控 + 模糊，含「全透明材质直通原图」）。
-/// 条带可多条（最多 8），按顺序层叠。
+/// 条带可多条（最多 32），按顺序层叠。
 /// </summary>
 internal static class BackdropShaders
 {
     /// <summary>
-    /// 常量缓冲：72 个 float（288 字节，16 的倍数）。标量 + 8 个 Vector4 + 8 个半径，
-    /// 顺序必须与 C# 的 <c>CbParams</c> 完全一致。
+    /// 常量缓冲：与 C# 的 <c>CbParams</c> 顺序完全一致（32 条玻璃带）。
     /// </summary>
     public const string Common = """
         cbuffer Params : register(b0)
@@ -35,7 +34,7 @@ internal static class BackdropShaders
             float HighlightStyle;      // 0=Default(45°,Plus) 1=Ambient(单侧,SrcOver) 2=Plain(纯色 0.38,Plus)
             float BandCount;
             float RefractionPad;       // 折射可越界的余量（blur>0 时 ceil(3σ)，否则 0）
-            float BDX, BDY;            // 本趟模糊方向（窗口 uv 步长）
+            float BDX, BDY;            // 本趟模糊方向（窗口纹理 uv 步长）
             float ShadowOy;            // 投影下移量 ShadowRadius/6
             float ShadowAlpha;         // 投影黑度 0.1
             float InnerSigma;          // 内阴影模糊 sigma = ShadowRadius（像素）
@@ -49,17 +48,9 @@ internal static class BackdropShaders
             float PointerX, PointerY;  // 光标位置（屏幕像素）
             float PointerR;            // 需要绕开光标的半径（像素）
             float PointerOn;           // 1=本帧画面里带着光标
-            float4 Band0;              // 条带（窗口像素）：x, y, w, h
-            float4 Band1;
-            float4 Band2;
-            float4 Band3;
-            float4 Band4;
-            float4 Band5;
-            float4 Band6;
-            float4 Band7;
-            float4 BandO0;             // 每条带子自身的不透明度（x=band0 .. w=band3）
-            float4 BandO1;             // x=band4 .. w=band7
-            float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7; // 各条带圆角半径（像素）
+            float4 Band[32];           // 条带（窗口像素）：x, y, w, h
+            float4 BandO[8];           // 每条带子自身的不透明度（每 float4 打包 4 条）
+            float4 BandR[32];          // 各条带圆角半径（.x，像素；按 16 字节对齐便于常量缓冲动态索引）
         };
 
         Texture2D<float4> Src : register(t0);       // 背景（窗口 uv，或全分辨率屏幕）
@@ -114,38 +105,19 @@ internal static class BackdropShaders
 
         float4 BandOf(int i)
         {
-            if (i == 0) return Band0;
-            if (i == 1) return Band1;
-            if (i == 2) return Band2;
-            if (i == 3) return Band3;
-            if (i == 4) return Band4;
-            if (i == 5) return Band5;
-            if (i == 6) return Band6;
-            return Band7;
+            return Band[i];
         }
 
         float BandOpacityOf(int i)
         {
-            if (i == 0) return BandO0.x;
-            if (i == 1) return BandO0.y;
-            if (i == 2) return BandO0.z;
-            if (i == 3) return BandO0.w;
-            if (i == 4) return BandO1.x;
-            if (i == 5) return BandO1.y;
-            if (i == 6) return BandO1.z;
-            return BandO1.w;
+            float4 o = BandO[i >> 2];
+            int c = i & 3;
+            return c == 0 ? o.x : c == 1 ? o.y : c == 2 ? o.z : o.w;
         }
 
         float BandRadiusOf(int i)
         {
-            if (i == 0) return BR0;
-            if (i == 1) return BR1;
-            if (i == 2) return BR2;
-            if (i == 3) return BR3;
-            if (i == 4) return BR4;
-            if (i == 5) return BR5;
-            if (i == 6) return BR6;
-            return BR7;
+            return BandR[i].x;
         }
 
         // —— 与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）
@@ -218,12 +190,15 @@ internal static class BackdropShaders
         float4 PSBlur(VSOut i) : SV_TARGET
         {
             const float w[5] = { 0.2270270270, 0.1945945946, 0.1216216216, 0.0540540541, 0.0162162162 };
-            float4 c = Src.Sample(Samp, i.uv) * w[0];
+            // 投影/内阴影纹理按交换链的 64px 对齐尺寸分配，而绘制视口只覆盖真实窗口矩形；
+            // 输出像素的 uv 必须按 WinSize/TexExtent 映射回纹理归一化坐标，否则 padding 区域会拉伸/偏移。
+            float2 suv = i.uv * WinSize() / TexExtent();
+            float4 c = Src.Sample(Samp, suv) * w[0];
             [unroll]
             for (int k = 1; k < 5; k++)
             {
-                c += Src.Sample(Samp, i.uv + BlurDir() * k) * w[k];
-                c += Src.Sample(Samp, i.uv - BlurDir() * k) * w[k];
+                c += Src.Sample(Samp, suv + BlurDir() * k) * w[k];
+                c += Src.Sample(Samp, suv - BlurDir() * k) * w[k];
             }
             return c;
         }
@@ -258,7 +233,7 @@ internal static class BackdropShaders
             float2 coord = i.uv * WinSize();
             float a = 0.0;
             [unroll]
-            for (int k = 0; k < 8; k++)
+            for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
                 float4 b = BandOf(k);
@@ -277,7 +252,7 @@ internal static class BackdropShaders
             float2 coord = i.uv * WinSize();
             float a = 0.0;
             [unroll]
-            for (int k = 0; k < 8; k++)
+            for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
                 float4 b = BandOf(k);
@@ -338,7 +313,7 @@ internal static class BackdropShaders
             bool bodyInvisible = BodyInvisible > 0.5;
 
             [unroll]
-            for (int k = 0; k < 8; k++)
+            for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
 
@@ -478,7 +453,7 @@ internal static class BackdropShaders
             float shadow = ShadowTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
             float shadowScale = 0.0;
             [unroll]
-            for (int k = 0; k < 8; k++)
+            for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
                 shadowScale = max(shadowScale, BandOpacityOf(k));

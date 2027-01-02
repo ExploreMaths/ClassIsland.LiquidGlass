@@ -27,6 +27,7 @@ internal sealed class CpuGlassRenderer : IDisposable
     private struct BandData
     {
         public float X, Y, W, H, Hx, Hy, R, Opacity;
+        public int Id;
     }
 
     private readonly CpuScreenCapture _capture;
@@ -100,6 +101,29 @@ internal sealed class CpuGlassRenderer : IDisposable
         }
     }
 
+    private static BackdropStyle SanitizeStyle(BackdropStyle p)
+    {
+        double Clamp(double v, double fallback, double min, double max)
+            => double.IsFinite(v) ? Math.Clamp(v, min, max) : fallback;
+        var scale = Clamp(p.Scale, 1, 0.1, 8);
+        return p with
+        {
+            CornerRadius = Clamp(p.CornerRadius, 8 * scale, 0, 128 * scale),
+            RefractionHeight = Clamp(p.RefractionHeight, 12 * scale, 0, 96 * scale),
+            StrokeThicknessScale = Clamp(p.StrokeThicknessScale, 1, 0.1, 8),
+            RefractionAmount = Clamp(p.RefractionAmount, 24 * scale, 0, 192 * scale),
+            BlurRadius = Clamp(p.BlurRadius, 0, 0, 128 * scale),
+            Saturation = Clamp(p.Saturation, 1, 0, 4),
+            Brightness = Clamp(p.Brightness, 0, -1, 1),
+            Contrast = Clamp(p.Contrast, 1, 0, 4),
+            SurfaceOpacity = Clamp(p.SurfaceOpacity, 0, 0, 1),
+            HighlightOpacity = Clamp(p.HighlightOpacity, 1, 0, 2),
+            InnerShadowOpacity = Clamp(p.InnerShadowOpacity, 0, 0, 1),
+            Scale = scale,
+            ShadowRadius = Clamp(p.ShadowRadius, 24 * scale, 0, 96 * scale)
+        };
+    }
+
     public bool Render(int left, int top, int width, int height, GlassLayer[] bands, BackdropStyle p, out LuminanceSample? luminance)
     {
         luminance = null;
@@ -109,6 +133,8 @@ internal sealed class CpuGlassRenderer : IDisposable
             _h = 0;
             return false;
         }
+
+        p = SanitizeStyle(p);
 
         if (!_capture.Capture(left, top, width, height))
         {
@@ -140,7 +166,8 @@ internal sealed class CpuGlassRenderer : IDisposable
                 X = b.Rect.X, Y = b.Rect.Y, W = b.Rect.Width, H = b.Rect.Height,
                 Hx = b.Rect.Width * 0.5f, Hy = b.Rect.Height * 0.5f,
                 R = MathF.Max(1f, (float)b.CornerRadius),
-                Opacity = Math.Clamp((float)b.Opacity, 0f, 1f)
+                Opacity = Math.Clamp((float)b.Opacity, 0f, 1f),
+                Id = b.BandId
             };
         }
 
@@ -171,21 +198,28 @@ internal sealed class CpuGlassRenderer : IDisposable
         {
             _shadowKey = key;
             BuildShadow(bd, c, width, height, hw, hh, _shadowA);
-            var vsW = Math.Max(1, Win32.GetSystemMetrics(Win32.SmCxVirtualScreen));
-            var vsH = Math.Max(1, Win32.GetSystemMetrics(Win32.SmCyVirtualScreen));
-            var shadowStepX = (float)(MathF.Max(1f, (float)p.ShadowRadius) / 2.39f) / vsW;
-            var shadowStepY = (float)(MathF.Max(1f, (float)p.ShadowRadius) / 2.39f) / vsH;
-            Blur9(_shadowA, _shadowB, hw, hh, shadowStepX * hw, 0f);
-            Blur9(_shadowB, _shadowA, hw, hh, 0f, shadowStepY * hh);
+            // 模糊 sigma 以玻璃局部像素为准：半分辨率纹理上 1 个 texel = width/hw 个玻璃像素，
+            // 不能再按虚拟屏宽度缩放（否则玻璃越窄/屏幕越大，阴影越弱，还与分辨率变化耦合）。
+            var shadowSigma = (float)(SanitizeFinite(p.ShadowRadius, 24, 0, 96) / 2.39);
+            var shadowStepX = shadowSigma * hw / Math.Max(1, width);
+            var shadowStepY = shadowSigma * hh / Math.Max(1, height);
+            Blur9(_shadowA, _shadowB, hw, hh, shadowStepX, 0f);
+            Blur9(_shadowB, _shadowA, hw, hh, 0f, shadowStepY);
 
             BuildInner(bd, c, width, height, hw, hh, _innerA);
-            Blur9(_innerA, _innerB, hw, hh, shadowStepX * hw, 0f);
-            Blur9(_innerB, _innerA, hw, hh, 0f, shadowStepY * hh);
+            Blur9(_innerA, _innerB, hw, hh, shadowStepX, 0f);
+            Blur9(_innerB, _innerA, hw, hh, 0f, shadowStepY);
         }
 
         // 4) 合成（只算玻璃带 + 投影的包围盒）
-        var pad = (int)Math.Ceiling(Math.Max(Math.Max(p.ShadowRadius, p.RefractionAmount), p.BlurRadius)
-                                   + Math.Max(0.0, p.ShadowRadius / 6.0) + 4.0);
+        // 所有材质量先收敛到有限范围再取整：极大值/NaN 直接转 int 会溢出成 int.MinValue，
+        // 使包围盒 maxX/maxY 变负、整块 Composite 被跳过（表现为玻璃彻底消失但 Render 仍返回 true）。
+        var shadowR = SanitizeFinite(p.ShadowRadius, 24, 0, 96);
+        var refractA = SanitizeFinite(p.RefractionAmount, 24, 0, 96);
+        var blurR = SanitizeFinite(p.BlurRadius, 0, 0, 64);
+        var padD = Math.Ceiling(Math.Max(Math.Max(shadowR, refractA), blurR)
+                                + Math.Max(0.0, shadowR / 6.0) + 4.0);
+        var pad = (int)Math.Clamp(padD, 0.0, Math.Max(width, height) + 64.0);
         int minX = width, minY = height, maxX = -1, maxY = -1;
         for (var i = 0; i < bands.Length; i++)
         {
@@ -243,11 +277,20 @@ internal sealed class CpuGlassRenderer : IDisposable
         _shadowKey = 0;
     }
 
+    private static double SanitizeFinite(double value, double fallback, double min, double max)
+    {
+        if (!double.IsFinite(value)) value = fallback;
+        return Math.Clamp(value, min, max);
+    }
+
     private static int ShadowKey(GlassLayer[] bands, BackdropStyle p, int width, int height)
     {
         unchecked
         {
-            var h = (int)p.ShadowRadius * 397 ^ (int)p.Scale * 31 ^ width * 17 ^ height;
+            // 用浮点位模式参与哈希：不能截断成 int，否则小数半径变化不会重建缓存。
+            var shadowBits = BitConverter.SingleToInt32Bits((float)SanitizeFinite(p.ShadowRadius, 24, 0, 96));
+            var scaleBits = BitConverter.SingleToInt32Bits((float)SanitizeFinite(p.Scale, 1, 0.1, 8));
+            var h = shadowBits * 397 ^ scaleBits * 31 ^ width * 17 ^ height;
             for (var i = 0; i < bands.Length; i++)
             {
                 var b = bands[i];
@@ -255,7 +298,8 @@ internal sealed class CpuGlassRenderer : IDisposable
                 h = h * 31 + b.Rect.Y;
                 h = h * 31 + b.Rect.Width;
                 h = h * 31 + b.Rect.Height;
-                h = h * 31 + (int)b.CornerRadius;
+                h = h * 31 + BitConverter.SingleToInt32Bits((float)b.CornerRadius);
+                h = h * 31 + b.BandId;
             }
 
             return h;
@@ -801,32 +845,29 @@ internal sealed class CpuGlassRenderer : IDisposable
         double totalArea = 0;
         var bandSamples = new List<LuminanceBandSample>(Math.Max(1, bands.Length));
 
-        void SampleOne(int x0, int y0, int x1, int y1, int bandX, int bandY, int bandW, int bandH)
+        void SampleOne(int x0, int y0, int x1, int y1, int bandX, int bandY, int bandW, int bandH, int bandId)
         {
-            var fwFull = x1 - x0;
-            var fhFull = y1 - y0;
-            if (fwFull < 2 || fhFull < 2) return;
-            // 水平覆盖整条玻璃带（包含左右边缘处的文字），垂直取中间 70% 避开折射边光。
-            var fw = Math.Max(2, fwFull);
-            var fh = Math.Max(2, (int)Math.Round(fhFull * 0.7));
-            var sx = x0;
-            var sy = y0 + (fhFull - fh) / 2;
+            if (x1 - x0 < 2 || y1 - y0 < 2 || bandW < 1 || bandH < 1) return;
+            // 每列都按「完整玻璃带」的水平坐标取样，再夹到当前可见区 [x0,x1]；
+            // 这样即使玻璃带被窗口/屏幕裁切，列索引仍与 UI 的完整带映射一一对应。
+            var nominalY0 = bandY + bandH * 0.15;
+            var nominalH = Math.Max(1.0, bandH * 0.7);
             double sum = 0;
             var colSum = new double[cols];
             for (var j = 0; j < rows; j++)
             {
                 // 每个输出单元覆盖整块矩形，取 2×2 四分点盒式平均（对应 DComp 的 PSLum）。
                 // 复杂壁纸下只取中心附近几个点会因纹理高频细节造成列亮度概率性跳变。
-                var py0 = sy + (j + 0.25f) / rows * fh;
-                var py1 = sy + (j + 0.75f) / rows * fh;
+                var py0 = Math.Clamp(nominalY0 + (j + 0.25) / rows * nominalH, y0, y1);
+                var py1 = Math.Clamp(nominalY0 + (j + 0.75) / rows * nominalH, y0, y1);
                 for (var i = 0; i < cols; i++)
                 {
-                    var px0 = sx + (i + 0.25f) / cols * fw;
-                    var px1 = sx + (i + 0.75f) / cols * fw;
-                    var c = SampleFrame(frame, width, height, px0 - 0.5f, py0 - 0.5f)
-                            + SampleFrame(frame, width, height, px1 - 0.5f, py0 - 0.5f)
-                            + SampleFrame(frame, width, height, px0 - 0.5f, py1 - 0.5f)
-                            + SampleFrame(frame, width, height, px1 - 0.5f, py1 - 0.5f);
+                    var px0 = Math.Clamp(bandX + (i + 0.25) / cols * bandW, x0, x1);
+                    var px1 = Math.Clamp(bandX + (i + 0.75) / cols * bandW, x0, x1);
+                    var c = SampleFrame(frame, width, height, (float)px0 - 0.5f, (float)py0 - 0.5f)
+                            + SampleFrame(frame, width, height, (float)px1 - 0.5f, (float)py0 - 0.5f)
+                            + SampleFrame(frame, width, height, (float)px0 - 0.5f, (float)py1 - 0.5f)
+                            + SampleFrame(frame, width, height, (float)px1 - 0.5f, (float)py1 - 0.5f);
                     c *= 0.25f;
                     var luma = c.X * 0.213f + c.Y * 0.715f + c.Z * 0.072f;
                     var rgb = (new Vector3(luma) + (c - new Vector3(luma)) * sat) * contrast + new Vector3(bias);
@@ -850,7 +891,7 @@ internal sealed class CpuGlassRenderer : IDisposable
 
             var raw = sum / (rows * cols);
             var avg = raw * (1.0 - surface) + surface;
-            var sample = new LuminanceBandSample(bandX, bandY, bandW, bandH, avg, columns);
+            var sample = new LuminanceBandSample(bandX, bandY, bandW, bandH, avg, columns, bandId);
             bandSamples.Add(sample);
             var weight = Math.Max(1.0, (double)Math.Max(1, bandW) * Math.Max(1, bandH));
             totalSum += avg * weight;
@@ -869,13 +910,13 @@ internal sealed class CpuGlassRenderer : IDisposable
             var x1 = Math.Clamp((int)MathF.Round(b.X + b.W), 0, width);
             var y1 = Math.Clamp((int)MathF.Round(b.Y + b.H), 0, height);
             SampleOne(x0, y0, x1, y1,
-                (int)MathF.Round(b.X), (int)MathF.Round(b.Y), (int)MathF.Round(b.W), (int)MathF.Round(b.H));
+                (int)MathF.Round(b.X), (int)MathF.Round(b.Y), (int)MathF.Round(b.W), (int)MathF.Round(b.H), b.Id);
         }
 
         if (bandSamples.Count == 0)
         {
             // 兜底：没有有效玻璃带时按整个窗口中部采样，不附带带几何（由控件回退到并集映射）。
-            SampleOne(0, 0, width, height, 0, 0, width, height);
+            SampleOne(0, 0, width, height, 0, 0, width, height, 0);
         }
 
         if (totalArea <= 0)

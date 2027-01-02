@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
@@ -132,6 +133,7 @@ public sealed partial class LiquidGlassSurface : Control
     // 不同行互不污染，同一行甚至同一个 TextBlock 内都能逐字左黑右白。
     private sealed class SegmentBandState
     {
+        public int BandId;
         public Rect Rect;
         public double Average;
         public readonly float[] LumTarget = CreateSampleArray(0.5f);
@@ -160,7 +162,9 @@ public sealed partial class LiquidGlassSurface : Control
 
     // 主界面中有少量文本将颜色写为本地值（如「无作业日」与课表汇总），
     // 宿主切换前景色时不会一并更新，此处单独记录并校正。
-    private readonly List<(WeakReference<TextBlock> Target, IBrush? Original)> _patchedText = new();
+    private readonly record struct OriginalBrush(IBrush? Value, bool HadLocal);
+
+    private readonly List<(WeakReference<TextBlock> Target, OriginalBrush Original)> _patchedText = new();
     // 「压在宿主自绘底板上的文字」（天气预警徽标「低温」等）：记录钉在 TextBlock 上的局部画刷实例，
     // 用引用是否仍相等来判断局部值有没有被宿主换掉，而不是比颜色（比颜色会与上一档的继承值撞色）。
     private readonly ConditionalWeakTable<TextBlock, OwnBackdropPin> _ownBackdropPinned = new();
@@ -180,6 +184,20 @@ public sealed partial class LiquidGlassSurface : Control
 
     private readonly ConditionalWeakTable<TextBlock, SplitTextState> _splitTextStates = new();
 
+    private sealed class BandIdHolder
+    {
+        public int Id;
+    }
+
+    private static readonly ConditionalWeakTable<object, BandIdHolder> BandIds = new();
+    private static int _nextBandId;
+
+    /// <summary>给每条玻璃带分配稳定的身份：同一 Border/容器在布局变化、增删行后仍保持同一 id。</summary>
+    private static int BandIdOf(object owner)
+    {
+        return BandIds.GetValue(owner, _ => new BandIdHolder { Id = Interlocked.Increment(ref _nextBandId) }).Id;
+    }
+
     private sealed class OwnBackdropPin
     {
         public OwnBackdropPin(SolidColorBrush brush) => Brush = brush;
@@ -189,10 +207,10 @@ public sealed partial class LiquidGlassSurface : Control
 
     // 行内 Run（「距上课还剩」「秒」「本节」「长」等带 l-instructive 说明样式的标签）的前景由样式类
     // 独立设置、覆盖 TextBlock 前景，仅改 TextBlock.Foreground 管不到，需单独记录与反色（Issue #4 第1条）。
-    private readonly List<(WeakReference<Run> Target, IBrush? Original)> _patchedRuns = new();
+    private readonly List<(WeakReference<Run> Target, OriginalBrush Original)> _patchedRuns = new();
     // 课程表「分割线」组件（SeparatorComponent）是 Line，描边走 TextFillColorSecondaryBrush。
     // 资源级覆盖在提醒/遮罩期间会被撤销，只靠资源会让它比文字晚几秒才换色，故和文本一样直接记录并改 Stroke。
-    private readonly List<(WeakReference<Line> Target, IBrush? Original)> _patchedLines = new();
+    private readonly List<(WeakReference<Line> Target, OriginalBrush Original)> _patchedLines = new();
     private DateTime _lastTextSync;
     // 上一次文本跟色所用档位。档位变化时立即重刷，不再等待 2 秒节流（实测文字变色明显滞后于画面）。
 
@@ -947,9 +965,11 @@ public sealed partial class LiquidGlassSurface : Control
                 // 桌面混叠，把折射、色散全冲淡。
                 // 行的「不透明度」设置与宿主悬停淡出仍作用于玻璃的 alpha（否则会出现
                 // 「文字已经淡出、玻璃还是实心」），但它们不参与「有没有玻璃」的判定。
-                var rowSettingOpacity = ReadRowSettingOpacity(container);
+                // 直接使用沿祖先链累乘得到的实际不透明度：它已经包含行设置不透明度与宿主悬停淡出
+                // （悬停时宿主把整行 Opacity 改为 0.05）。不要再除一次行设置值，否则 Opacity=0.05 的行
+                // 悬停时玻璃 alpha 会被放大成 1（文字已淡出、玻璃仍实心），非悬停时行设置也会被完全抵消。
                 var opacityChain = RowOpacity(border.GetVisualParent() ?? border);
-                var alpha = Math.Clamp(opacityChain / Math.Max(rowSettingOpacity, 0.000001), 0.0, 1.0);
+                var alpha = Math.Clamp(opacityChain, 0.0, 1.0);
 
                 var borderMatrix = border.TransformToVisual(this);
                 if (borderMatrix == null)
@@ -968,7 +988,7 @@ public sealed partial class LiquidGlassSurface : Control
                     null => "null",
                     _ => bg.ToString()
                 };
-                shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, alpha));
+                shapes.Add(new GlassRect(shape.X, shape.Y, shape.Width, shape.Height, radius, alpha, BandIdOf(border)));
             }
 
             if (shapes.Count > 0)
@@ -986,7 +1006,7 @@ public sealed partial class LiquidGlassSurface : Control
 
             var rect = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
                 .TransformToAABB(matrix.Value);
-            list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius));
+            list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius, BandId: BandIdOf(container)));
         }
 
         // 合并整岛时仅剔除完全不透明的行（Opacity=0）：其余行的淡出只影响 alpha，
@@ -1024,34 +1044,6 @@ public sealed partial class LiquidGlassSurface : Control
         }
 
         return Math.Clamp(opacity, 0.0, 1.0);
-    }
-
-    /// <summary>
-    /// 该行在「行设置」中配置的不透明度（MainWindowLineSettings/ComponentSettings.Opacity）。
-    /// 该值仅决定该行是否可见，不参与玻璃透明度计算；不可取得时按 1 处理。
-    /// </summary>
-    private static double ReadRowSettingOpacity(Control container)
-    {
-        var context = container.DataContext;
-        if (context == null)
-        {
-            return 1.0;
-        }
-
-        try
-        {
-            var property = context.GetType().GetProperty("Opacity");
-            if (property?.GetValue(context) is double value)
-            {
-                return Math.Clamp(value, 0.0, 1.0);
-            }
-        }
-        catch
-        {
-            // ignored
-        }
-
-        return 1.0;
     }
 
     /// <summary>
@@ -1202,7 +1194,7 @@ public sealed partial class LiquidGlassSurface : Control
             var w = r.Width * factor;
             var cx = centerX + (r.X + r.Width / 2 - centerX) * factor;
             result.Add(new GlassRect(cx - w / 2, r.Y, w, r.Height,
-                Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity));
+                Math.Min(r.Radius, Math.Min(w, r.Height) / 2), r.Opacity, r.BandId));
         }
 
         return result;
@@ -1677,7 +1669,15 @@ public sealed partial class LiquidGlassSurface : Control
         if (sample.Bands.Length > 0)
         {
             var old = _segmentBands;
-            var preserve = old.Length == sample.Bands.Length;
+            var oldById = new Dictionary<int, SegmentBandState>();
+            for (var i = 0; i < old.Length; i++)
+            {
+                if (old[i].BandId != 0 && !oldById.ContainsKey(old[i].BandId))
+                {
+                    oldById[old[i].BandId] = old[i];
+                }
+            }
+
             states = new SegmentBandState[sample.Bands.Length];
             for (var b = 0; b < sample.Bands.Length; b++)
             {
@@ -1692,7 +1692,19 @@ public sealed partial class LiquidGlassSurface : Control
                     (src.Y - margin) / scale,
                     src.Width / scale,
                     src.Height / scale);
-                var state = preserve ? old[b] : new SegmentBandState();
+                SegmentBandState? previous = null;
+                if (src.BandId != 0)
+                {
+                    oldById.TryGetValue(src.BandId, out previous);
+                }
+                else if (old.Length == sample.Bands.Length && old[b].BandId == 0)
+                {
+                    // 兼容没有身份的老调用方（如探针/测试）：仅在同为无身份的旧样本间沿用。
+                    previous = old[b];
+                }
+
+                var state = previous ?? new SegmentBandState();
+                state.BandId = src.BandId;
                 state.Rect = rect;
                 state.Average = src.Average;
                 for (var i = 0; i < LuminanceSample.ColumnCount; i++)
@@ -1700,7 +1712,7 @@ public sealed partial class LiquidGlassSurface : Control
                     state.LumTarget[i] = (float)Math.Clamp(src.Columns[i], 0.0, 1.0);
                 }
 
-                if (!preserve)
+                if (previous == null)
                 {
                     Array.Copy(state.LumTarget, state.LumCurrent, LuminanceSample.ColumnCount);
                 }
@@ -1716,8 +1728,9 @@ public sealed partial class LiquidGlassSurface : Control
             }
 
             var old = _segmentBands;
-            var preserve = old.Length == 1;
-            var state = preserve ? old[0] : new SegmentBandState();
+            var previous = old.Length == 1 && old[0].BandId == -1 ? old[0] : null;
+            var state = previous ?? new SegmentBandState();
+            state.BandId = -1;
             state.Rect = new Rect(_glassBounds.X, _glassBounds.Y, _glassBounds.Width, _glassBounds.Height);
             state.Average = sample.Average;
             for (var i = 0; i < LuminanceSample.ColumnCount; i++)
@@ -1725,7 +1738,7 @@ public sealed partial class LiquidGlassSurface : Control
                 state.LumTarget[i] = (float)Math.Clamp(sample.Columns[i], 0.0, 1.0);
             }
 
-            if (!preserve)
+            if (previous == null)
             {
                 Array.Copy(state.LumTarget, state.LumCurrent, LuminanceSample.ColumnCount);
             }
@@ -1934,7 +1947,7 @@ public sealed partial class LiquidGlassSurface : Control
             return false;
         }
 
-        RememberText(tb, tb.Foreground);
+        RememberText(tb, new OriginalBrush(tb.Foreground, tb.IsSet(TextBlock.ForegroundProperty)));
         var brush = new SolidColorBrush(want);
         _adaptiveTextBrushes.Remove(tb);
         _adaptiveTextBrushes.Add(tb, brush);
@@ -2115,10 +2128,9 @@ public sealed partial class LiquidGlassSurface : Control
             state.Synthetic = false;
             state.Pattern = string.Empty;
             state.LastLogged = string.Empty;
-            if (hostText != null)
-            {
-                state.Source = hostText;
-            }
+            // 宿主把 Text 置空（null/空串）会同时清掉合成 Inlines：此时必须把 Source 也置空，
+            // 否则后续 SyncSplitTextBlock 会拿旧 Source 重建 Inlines，把已经清空的文本「复活」。
+            state.Source = hostText ?? string.Empty;
         }
     }
 
@@ -2132,6 +2144,16 @@ public sealed partial class LiquidGlassSurface : Control
 
         RefreshSplitStateFromHost(tb, state);
         return state;
+    }
+
+    /// <summary>若该 TextBlock 处于逐字拆分状态，撤销合成 Inlines 并回到宿主原始文本（用于宿主前景变透明/彩色/遮罩等跳过路径）。</summary>
+    private void RestoreSplitStateIfAny(TextBlock tb)
+    {
+        if (_splitTextStates.TryGetValue(tb, out var state))
+        {
+            RefreshSplitStateFromHost(tb, state);
+            RestoreSplitTextBlock(tb, state);
+        }
     }
 
     /// <summary>
@@ -2317,6 +2339,9 @@ public sealed partial class LiquidGlassSurface : Control
     /// <summary>撤销逐字拆分，恢复原始 Text（用 SetCurrentValue 保留绑定）并回到普通文本块。</summary>
     private void RestoreSplitTextBlock(TextBlock tb, SplitTextState state)
     {
+        // 先与宿主当前 Text/Inlines 对齐：若宿主已经清空合成 Inlines 并赋了新文本，
+        // 这里不能再把旧 Source 写回去覆盖宿主的新内容。
+        RefreshSplitStateFromHost(tb, state);
         if (state.Synthetic)
         {
             tb.Inlines.Clear();
@@ -2352,7 +2377,10 @@ public sealed partial class LiquidGlassSurface : Control
     private sealed class WeatherIconPatch
     {
         public required WeakReference<Control> Target { get; init; }
-        public required IBrush? Original { get; set; }
+        public required IBrush? OriginalProp { get; set; }
+        public required bool PropHadLocal { get; set; }
+        public required IBrush? OriginalText { get; set; }
+        public required bool TextHadLocal { get; set; }
         public required IBrush? Applied { get; set; }
     }
 
@@ -2521,17 +2549,34 @@ public sealed partial class LiquidGlassSurface : Control
                 e.Target.TryGetTarget(out var t) && ReferenceEquals(t, ctrl));
             if (entry == null)
             {
+                var propAp = FindForegroundPropertyField(ctrl.GetType(), prop.Name)?.GetValue(null) as AvaloniaProperty;
                 entry = new WeatherIconPatch
                 {
                     Target = new WeakReference<Control>(ctrl),
-                    Original = cur ?? TextElement.GetForeground(ctrl),
+                    OriginalProp = cur,
+                    PropHadLocal = propAp != null && ctrl.IsSet(propAp),
+                    OriginalText = TextElement.GetForeground(ctrl),
+                    TextHadLocal = ctrl.IsSet(TextElement.ForegroundProperty),
                     Applied = null
                 };
                 _patchedWeatherIcons.Add(entry);
             }
-            else if (entry.Applied != null && !ReferenceEquals(cur, entry.Applied))
+            else if (entry.Applied != null)
             {
-                entry.Original = cur;
+                // 宿主在补丁期间改写了图标前景（例如切换本地画刷或继承色）：更新还原基准及其来源标志。
+                if (!ReferenceEquals(cur, entry.Applied))
+                {
+                    var propAp = FindForegroundPropertyField(ctrl.GetType(), prop.Name)?.GetValue(null) as AvaloniaProperty;
+                    entry.OriginalProp = cur;
+                    entry.PropHadLocal = propAp != null && ctrl.IsSet(propAp);
+                }
+
+                var curText = TextElement.GetForeground(ctrl);
+                if (!ReferenceEquals(curText, entry.Applied))
+                {
+                    entry.OriginalText = curText;
+                    entry.TextHadLocal = ctrl.IsSet(TextElement.ForegroundProperty);
+                }
             }
 
             var brush = GetWeatherBrushForColor(color);
@@ -2635,9 +2680,26 @@ public sealed partial class LiquidGlassSurface : Control
             try
             {
                 var prop = GetWeatherForegroundProperty(ctrl.GetType());
-                if (prop != null && entry.Original != null)
+                if (prop != null)
                 {
-                    SetWeatherControlBrush(ctrl, prop, entry.Original);
+                    var propAp = FindForegroundPropertyField(ctrl.GetType(), prop.Name)?.GetValue(null) as AvaloniaProperty;
+                    if (entry.PropHadLocal && entry.OriginalProp != null)
+                    {
+                        prop.SetValue(ctrl, entry.OriginalProp);
+                    }
+                    else if (propAp != null)
+                    {
+                        ctrl.ClearValue(propAp);
+                    }
+                    else
+                    {
+                        prop.SetValue(ctrl, entry.OriginalProp ?? TextElement.GetForeground(ctrl));
+                    }
+                }
+
+                if (entry.TextHadLocal && entry.OriginalText != null)
+                {
+                    TextElement.SetForeground(ctrl, entry.OriginalText);
                 }
                 else
                 {
@@ -2874,6 +2936,7 @@ public sealed partial class LiquidGlassSurface : Control
                 // 遮罩（波纹）里的字用自己的对比色，不参与背景自适应
                 if (IsInsideAccentMask(tb))
                 {
+                    RestoreSplitStateIfAny(tb);
                     continue;
                 }
 
@@ -2902,6 +2965,11 @@ public sealed partial class LiquidGlassSurface : Control
                                 ? overlayBrush.Color.A
                                 : (byte)255;
                             SyncSplitTextBlock(tb, splitState, splitOverlayAlpha);
+                        }
+                        else
+                        {
+                            // 宿主把遮罩文字改成透明/非纯色时，撤销旧合成 Inlines，让宿主自己的前景生效。
+                            RestoreSplitTextBlock(tb, splitState);
                         }
 
                         continue;
@@ -2933,6 +3001,7 @@ public sealed partial class LiquidGlassSurface : Control
 
                 if (tb.Foreground is not ISolidColorBrush brush)
                 {
+                    RestoreSplitStateIfAny(tb);
                     LogTextSkip(tb, "非纯色画刷");
                     continue;
                 }
@@ -2940,6 +3009,8 @@ public sealed partial class LiquidGlassSurface : Control
                 var c = brush.Color;
                 if (c.A == 0)
                 {
+                    // 透明前景：撤销逐字拆分，否则合成 Run 上的旧不透明颜色仍会显示出来。
+                    RestoreSplitStateIfAny(tb);
                     continue;
                 }
 
@@ -2948,6 +3019,7 @@ public sealed partial class LiquidGlassSurface : Control
                 var min = Math.Min(c.R, Math.Min(c.G, c.B));
                 if (max - min > 24)
                 {
+                    RestoreSplitStateIfAny(tb);
                     continue;
                 }
 
@@ -2972,6 +3044,7 @@ public sealed partial class LiquidGlassSurface : Control
                 // 「黑字压蓝绿胶囊」（实测截图），因此祖先链存在饱和背景色时直接跳过。
                 if (HasChromaticSurface(tb))
                 {
+                    RestoreSplitStateIfAny(tb);
                     LogTextSkip(tb, "彩色底");
                     continue;
                 }
@@ -2985,6 +3058,7 @@ public sealed partial class LiquidGlassSurface : Control
                 // 一并染成当前档位色（白字压浅色徽标）。
                 if (TryGetSiblingBackdrop(tb, out var backdropColor))
                 {
+                    RestoreSplitStateIfAny(tb);
                     var backdropLum = (0.2126 * backdropColor.R + 0.7152 * backdropColor.G + 0.0722 * backdropColor.B) / 255.0;
                     var ownColor = backdropLum < 0.5 ? Colors.White : Colors.Black;
 
@@ -3011,7 +3085,7 @@ public sealed partial class LiquidGlassSurface : Control
 
                         _ownBackdropPinned.Add(tb, new OwnBackdropPin(pinBrush));
                         // 低温这类徽标文字本来没有局部 Foreground，还原时清掉局部值即可回到继承链。
-                        RememberText(tb, null);
+                        RememberText(tb, new OriginalBrush(tb.Foreground, tb.IsSet(TextBlock.ForegroundProperty)));
                         tb.Foreground = pinBrush;
                         LogTextSkip(tb, ownColor == Colors.Black ? "自有底块→黑字" : "自有底块→白字");
                     }
@@ -3070,7 +3144,7 @@ public sealed partial class LiquidGlassSurface : Control
                 var lineTarget = ResolveForegroundLevel(line) >= 0.5 ? Colors.White : Colors.Black;
                 // 即使当前描边已经是目标色也要落成本地画刷：提醒/遮罩期间资源覆盖会被撤销，
                 // 若仍依赖 TextFillColorSecondaryBrush，撤销瞬间会退回宿主色，等覆盖恢复才又变回来。
-                RememberLine(line, line.Stroke);
+                RememberLine(line, new OriginalBrush(line.Stroke, line.IsSet(Avalonia.Controls.Shapes.Shape.StrokeProperty)));
                 // 保留原画刷的 alpha（次级前景约 0.78），只把颜色压到当前档位。
                 line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, lineTarget.R, lineTarget.G, lineTarget.B));
             }
@@ -3279,7 +3353,7 @@ public sealed partial class LiquidGlassSurface : Control
         }
     }
 
-    private void RememberText(TextBlock tb, IBrush? original)
+    private void RememberText(TextBlock tb, OriginalBrush original)
     {
         // 宿主每次重建岛屿内容都会替换一批 TextBlock：若不清理失效引用，列表将只增不减，
         // 并连带将每个旧 TextBlock 的原画刷（强引用）长期保留在内存中。
@@ -3333,12 +3407,12 @@ public sealed partial class LiquidGlassSurface : Control
             // 否则深色背景下「本节」等会被硬改成纯白，和主文字一样亮。
             var runAlpha = c.A < 250 ? c.A : (byte)255;
             // 与 TextBlock 同理：始终落成本地画刷，避免全局资源按整体档位覆盖分段结果。
-            RememberRun(run, run.Foreground);
+            RememberRun(run, new OriginalBrush(run.Foreground, run.IsSet(TextElement.ForegroundProperty)));
             run.Foreground = new SolidColorBrush(Color.FromArgb(runAlpha, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
         }
     }
 
-    private void RememberRun(Run run, IBrush? original)
+    private void RememberRun(Run run, OriginalBrush original)
     {
         if (_patchedRuns.Count > 128)
         {
@@ -3356,7 +3430,7 @@ public sealed partial class LiquidGlassSurface : Control
         _patchedRuns.Add((new WeakReference<Run>(run), original));
     }
 
-    private void RememberLine(Line line, IBrush? original)
+    private void RememberLine(Line line, OriginalBrush original)
     {
         if (_patchedLines.Count > 32)
         {
@@ -3393,13 +3467,15 @@ public sealed partial class LiquidGlassSurface : Control
             if (target.TryGetTarget(out var tb))
             {
                 _ownBackdropPinned.Remove(tb);
-                if (original != null)
+                if (original.HadLocal && original.Value != null)
                 {
-                    tb.Foreground = original;
+                    // 原先有局部值：把宿主原本写在本地的那只画刷放回去。
+                    tb.Foreground = original.Value;
                 }
                 else
                 {
                     // 原先是继承取色（没有局部值）：清掉局部值，回到宿主默认的继承链。
+                    // 不能把当时读到的继承画刷再写成本地值，否则宿主后续切换主题/资源色时这里不会跟随。
                     tb.ClearValue(TextBlock.ForegroundProperty);
                 }
             }
@@ -3411,7 +3487,14 @@ public sealed partial class LiquidGlassSurface : Control
         {
             if (target.TryGetTarget(out var run))
             {
-                run.Foreground = original;
+                if (original.HadLocal && original.Value != null)
+                {
+                    run.Foreground = original.Value;
+                }
+                else
+                {
+                    run.ClearValue(TextElement.ForegroundProperty);
+                }
             }
         }
 
@@ -3421,9 +3504,9 @@ public sealed partial class LiquidGlassSurface : Control
         {
             if (target.TryGetTarget(out var line))
             {
-                if (original != null)
+                if (original.HadLocal && original.Value != null)
                 {
-                    line.Stroke = original;
+                    line.Stroke = original.Value;
                 }
                 else
                 {
@@ -3883,7 +3966,8 @@ public sealed partial class LiquidGlassSurface : Control
                     (int)Math.Round(r.X * scale) + margin, (int)Math.Round(r.Y * scale) + margin,
                     (int)Math.Round(r.Width * scale), (int)Math.Round(r.Height * scale)),
                 r.Radius * scale,
-                forceAlpha ?? r.Opacity));
+                forceAlpha ?? r.Opacity,
+                r.BandId));
         }
 
         if (bands.Count == 0) return false;

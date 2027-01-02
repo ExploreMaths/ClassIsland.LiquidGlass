@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Avalonia.Controls;
@@ -44,6 +45,9 @@ internal sealed class CpuScreenCapture : IDisposable
     private IntPtr _bits = IntPtr.Zero;
     private int _width;
     private int _height;
+    // 仅在成功收到一次新的回调帧时递增；失败/超时不会递增，Capture 据此拒绝复用旧帧。
+    private long _frameSerial;
+    private volatile bool _awaitingFrame;
 
     // 抓屏结果（BGRA，行主序，stride = FrameWidth*4），复用同一块缓冲
     private byte[] _frame = Array.Empty<byte>();
@@ -132,17 +136,23 @@ internal sealed class CpuScreenCapture : IDisposable
             lock (_gate)
             {
                 _pendingRect = new Win32.RECT { Left = left, Top = top, Right = right, Bottom = bottom };
+                var serialBefore = Interlocked.Read(ref _frameSerial);
                 _frameArrived.Reset();
+                _awaitingFrame = true;
                 MagNative.PostThreadMessageW(_threadId, MagNative.WmAppCapture, IntPtr.Zero, IntPtr.Zero);
                 if (!_frameArrived.Wait(TimeSpan.FromMilliseconds(300)))
                 {
+                    _awaitingFrame = false;
                     LogOnce("抓屏失败：Magnification 回调 300ms 未返回");
                     _captureFailCount++;
                     return false;
                 }
 
-                if (_bits == IntPtr.Zero || _width <= 0 || _height <= 0)
+                _awaitingFrame = false;
+                var gotNewFrame = Interlocked.Read(ref _frameSerial) != serialBefore;
+                if (!gotNewFrame || _bits == IntPtr.Zero || _width <= 0 || _height <= 0)
                 {
+                    // MagSetWindowSource 失败/回调失败/超时都会走到这里：绝不再把上一帧的 _bits 当新帧复制。
                     _captureFailCount++;
                     return false;
                 }
@@ -362,6 +372,7 @@ internal sealed class CpuScreenCapture : IDisposable
         var h = rect.Bottom - rect.Top;
         if (w <= 0 || h <= 0)
         {
+            _awaitingFrame = false;
             _frameArrived.Set();
             return;
         }
@@ -398,6 +409,7 @@ internal sealed class CpuScreenCapture : IDisposable
         if (!MagNative.MagSetWindowSource(_magHwnd, rect))
         {
             Diagnostics.Log($"[CPU] MagSetWindowSource 失败 err={Marshal.GetLastWin32Error()}");
+            _awaitingFrame = false;
             _frameArrived.Set();
             return;
         }
@@ -405,8 +417,9 @@ internal sealed class CpuScreenCapture : IDisposable
         MagNative.InvalidateRect(_magHwnd, IntPtr.Zero, true);
 
         // 回调在消息循环里派发：在这里泵消息，直到拿到帧或超时。
-        var deadline = Environment.TickCount + 250;
-        while (Environment.TickCount < deadline && !_frameArrived.IsSet)
+        // 用 Stopwatch 而不是 Environment.TickCount：后者在系统运行约 24.8 天时会回绕，加法窗口判断会失效。
+        var deadline = Stopwatch.StartNew();
+        while (deadline.ElapsedMilliseconds < 250 && !_frameArrived.IsSet)
         {
             while (MagNative.PeekMessageW(out var msg, IntPtr.Zero, 0, 0, MagNative.PmRemove))
             {
@@ -422,6 +435,10 @@ internal sealed class CpuScreenCapture : IDisposable
             Thread.Sleep(1);
         }
 
+        if (!_frameArrived.IsSet)
+        {
+            _awaitingFrame = false;
+        }
         _frameArrived.Set();
     }
 
@@ -442,7 +459,7 @@ internal sealed class CpuScreenCapture : IDisposable
     {
         try
         {
-            if (srcdata == IntPtr.Zero || srcheader.Width <= 0 || srcheader.Height <= 0)
+            if (!_awaitingFrame || srcdata == IntPtr.Zero || srcheader.Width <= 0 || srcheader.Height <= 0)
             {
                 return;
             }
@@ -470,11 +487,15 @@ internal sealed class CpuScreenCapture : IDisposable
 
             _width = w;
             _height = h;
+            _awaitingFrame = false;
+            Interlocked.Increment(ref _frameSerial);
             _frameArrived.Set();
         }
         catch (Exception ex)
         {
+            _awaitingFrame = false;
             LogOnce($"Magnification 回调异常：{ex.GetType().Name} {ex.Message}");
+            _frameArrived.Set();
         }
     }
 

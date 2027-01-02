@@ -49,7 +49,7 @@ internal readonly record struct BackdropStyle(
 }
 
 /// <summary>一条玻璃带：控件局部坐标换算至窗口像素后的矩形与圆角半径。</summary>
-internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, double Opacity = 1.0);
+internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, double Opacity = 1.0, int BandId = 0);
 
 /// <summary>
 /// DirectComposition 版液态玻璃：独立分层窗口，内容由 D3D11 直接提交至合成器。
@@ -65,6 +65,9 @@ internal readonly record struct GlassLayer(Rectangle Rect, double CornerRadius, 
 /// </summary>
 internal sealed class BackdropWindow : IDisposable
 {
+    /// <summary>着色器常量缓冲支持的最大玻璃带数量（与 BackdropShaders 的 32 条带声明一致）。</summary>
+    private const int MaxBands = 32;
+
     private const int WS_POPUP = unchecked((int)0x80000000);
     private const int SW_HIDE = 0;
     private const int SW_SHOWNA = 8;
@@ -251,9 +254,9 @@ internal sealed class BackdropWindow : IDisposable
         public float PointerX, PointerY;
         public float PointerR;
         public float PointerOn;
-        public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7;
-        public Vector4 BandO0, BandO1;   // 每条带子的不透明度（沿用行自身设置）
-        public float BR0, BR1, BR2, BR3, BR4, BR5, BR6, BR7;
+        public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7, Band8, Band9, Band10, Band11, Band12, Band13, Band14, Band15, Band16, Band17, Band18, Band19, Band20, Band21, Band22, Band23, Band24, Band25, Band26, Band27, Band28, Band29, Band30, Band31;
+        public Vector4 BandO0, BandO1, BandO2, BandO3, BandO4, BandO5, BandO6, BandO7;   // 每条带子的不透明度（沿用行自身设置）
+        public Vector4 BandR0, BandR1, BandR2, BandR3, BandR4, BandR5, BandR6, BandR7, BandR8, BandR9, BandR10, BandR11, BandR12, BandR13, BandR14, BandR15, BandR16, BandR17, BandR18, BandR19, BandR20, BandR21, BandR22, BandR23, BandR24, BandR25, BandR26, BandR27, BandR28, BandR29, BandR30, BandR31;
     }
 
     private readonly IntPtr _hwnd;
@@ -328,6 +331,7 @@ internal sealed class BackdropWindow : IDisposable
     private BackdropStyle _params;
     private GlassLayer[] _bands = Array.Empty<GlassLayer>();
     private bool _dirty = true;
+    private int _bandOverflowLogged;
     private volatile bool _stop;
     // 玻璃窗口期望的可见性（随主界面/玻璃带显隐）与实际已提交的 Win32 可见状态。
     private volatile bool _visible = true;
@@ -413,7 +417,14 @@ internal sealed class BackdropWindow : IDisposable
         // 模糊内核自检：CI 里没有可比的画面，只能把模糊本身量化，见 BlurSelfTest。
         BlurSelfTest.RunIfRequested();
 
-        if (!DesktopDuplicationCapture.TryCreate(out var capture, out error) || capture == null)
+        var hostWindowRect = Rectangle.Empty;
+        if (below != IntPtr.Zero && GetWindowRect(below, out var hostRectNative))
+        {
+            hostWindowRect = new Rectangle(hostRectNative.Left, hostRectNative.Top,
+                hostRectNative.Right - hostRectNative.Left, hostRectNative.Bottom - hostRectNative.Top);
+        }
+
+        if (!DesktopDuplicationCapture.TryCreate(out var capture, out error, hostWindowRect) || capture == null)
         {
             return false;
         }
@@ -630,12 +641,18 @@ internal sealed class BackdropWindow : IDisposable
         {
             var wasHidden = !_visible;
             _visible = true;
-            var bandsChanged = bands.Count != _bands.Length;
+            var capped = bands.Count > MaxBands ? bands.Take(MaxBands).ToArray() : bands.ToArray();
+            if (bands.Count > MaxBands && _bandOverflowLogged != bands.Count)
+            {
+                _bandOverflowLogged = bands.Count;
+                Diagnostics.Log($"[DRAW] 玻璃带数量 {bands.Count} 超过上限 {MaxBands}，仅绘制前 {MaxBands} 条");
+            }
+            var bandsChanged = capped.Length != _bands.Length;
             if (!bandsChanged)
             {
-                for (var i = 0; i < bands.Count; i++)
+                for (var i = 0; i < capped.Length; i++)
                 {
-                    if (bands[i] != _bands[i]) { bandsChanged = true; break; }
+                    if (capped[i] != _bands[i]) { bandsChanged = true; break; }
                 }
             }
 
@@ -643,7 +660,7 @@ internal sealed class BackdropWindow : IDisposable
             {
                 _rect = rectPx;
                 _params = parameters;
-                _bands = bands.Count > 8 ? bands.Take(8).ToArray() : bands.ToArray();
+                _bands = capped;
                 _dirty = true;
                 _shadowDirty = true;
                 _paramVersion++;
@@ -784,6 +801,8 @@ internal sealed class BackdropWindow : IDisposable
         }
     }
 
+    private DateTime _lastTargetProbe;
+
     private void Loop()
     {
         var sincePresent = Stopwatch.StartNew();
@@ -798,6 +817,17 @@ internal sealed class BackdropWindow : IDisposable
             // 发往该窗口的消息（DWM、输入、会话变更）在队列中持续累积，DWM 亦可能因此停止更新该窗口。
             // 每轮把队列抽空，代价是几次 PeekMessage。
             PumpMessages();
+
+            // 每 250ms 把宿主主窗口的当前位置告诉抓屏源：窗口被拖到另一块显示器时切换输出。
+            if ((DateTime.UtcNow - _lastTargetProbe).TotalMilliseconds >= 250)
+            {
+                _lastTargetProbe = DateTime.UtcNow;
+                if (_below != IntPtr.Zero && GetWindowRect(_below, out var targetNative))
+                {
+                    _capture.UpdateTarget(new Rectangle(targetNative.Left, targetNative.Top,
+                        targetNative.Right - targetNative.Left, targetNative.Bottom - targetNative.Top));
+                }
+            }
 
             // 上一轮提交的亮度回读在此非阻塞取回并发布；与是否抓到新帧无关，
             // 保证玻璃展示新背景后的下一轮循环就能把亮度送给 UI 线程换字色。
@@ -1766,6 +1796,9 @@ internal sealed class BackdropWindow : IDisposable
     private int _lumTexBands;
     private int _lumBandCount;
     private Rectangle[] _lumBandRects = Array.Empty<Rectangle>();
+    private Rectangle[] _lumBandSampleRects = Array.Empty<Rectangle>();
+    private int[] _lumBandIds = Array.Empty<int>();
+    private System.Drawing.Point _lumRectOrigin;
 
     /// <summary>把当前桌面副本的各玻璃带区域分别降采样到 128×5，按带纵向排布后拷入暂存纹理。</summary>
     private unsafe void SampleRegionsOnce(List<Rectangle> regions, BackdropStyle p, ID3D11ShaderResourceView source)
@@ -1888,14 +1921,26 @@ internal sealed class BackdropWindow : IDisposable
                 }
 
                 var avg = sum / (rows * cols);
-                var columns = new double[cols];
+                var rawColumns = new double[cols];
                 for (var x = 0; x < cols; x++)
                 {
-                    columns[x] = colSum[x] / rows;
+                    rawColumns[x] = colSum[x] / rows;
                 }
 
                 var rect = b < _lumBandRects.Length ? _lumBandRects[b] : new Rectangle(0, 0, 1, 1);
-                bands.Add(new LuminanceBandSample(rect.X, rect.Y, rect.Width, rect.Height, avg, columns));
+                var columns = rawColumns;
+                if (b < _lumBandSampleRects.Length)
+                {
+                    var clipped = _lumBandSampleRects[b];
+                    // PSLum 的 128 列分布在被裁切的可见区宽度上，而 UI 按完整玻璃带宽度映射；
+                    // 重映射回完整带的 128 列，部分移出屏幕/输出矩形时文字才不会取错列。
+                    columns = LuminanceColumnRemap.ToFullBand(rawColumns,
+                        clipped.X, clipped.Width,
+                        _lumRectOrigin.X + rect.X, rect.Width);
+                }
+
+                var bandId = b < _lumBandIds.Length ? _lumBandIds[b] : 0;
+                bands.Add(new LuminanceBandSample(rect.X, rect.Y, rect.Width, rect.Height, avg, columns, bandId));
                 var weight = Math.Max(1.0, (double)Math.Max(1, rect.Width) * Math.Max(1, rect.Height));
                 totalSum += avg * weight;
                 totalArea += weight;
@@ -1947,6 +1992,8 @@ internal sealed class BackdropWindow : IDisposable
             // 垂直取中间 70%（避开折射边缘与边光）。多行各自采样，避免窄行/不同背景被并集平均污染。
             var sampleRegions = new List<Rectangle>(bands.Length);
             var sampleBandRects = new List<Rectangle>(bands.Length);
+            var sampleClippedRects = new List<Rectangle>(bands.Length);
+            var sampleBandIds = new List<int>(bands.Length);
             foreach (var band in bands)
             {
                 var focus = OffsetRect(band.Rect, rect.X, rect.Y);
@@ -1966,6 +2013,8 @@ internal sealed class BackdropWindow : IDisposable
                     fw, fh);
                 sampleRegions.Add(sample);
                 sampleBandRects.Add(band.Rect);
+                sampleClippedRects.Add(sample);
+                sampleBandIds.Add(band.BandId);
             }
 
             if (sampleRegions.Count == 0)
@@ -1982,6 +2031,9 @@ internal sealed class BackdropWindow : IDisposable
             }
 
             _lumBandRects = sampleBandRects.ToArray();
+            _lumBandSampleRects = sampleClippedRects.ToArray();
+            _lumBandIds = sampleBandIds.ToArray();
+            _lumRectOrigin = rect.Location;
             _lumBandCount = sampleRegions.Count;
             _lumSurface = Math.Clamp((double)p.SurfaceOpacity, 0.0, 1.0);
             _lumPendingSince = Environment.TickCount64;
@@ -2112,7 +2164,7 @@ internal sealed class BackdropWindow : IDisposable
             }
 
             var bandAvg = src.Average * (1.0 - _lumSurface) + _lumSurface;
-            bands[b] = new LuminanceBandSample(src.X, src.Y, src.Width, src.Height, bandAvg, bandColumns);
+            bands[b] = new LuminanceBandSample(src.X, src.Y, src.Width, src.Height, bandAvg, bandColumns, src.BandId);
         }
 
         PublishLuminance(new LuminanceSample(lum, columns, bands));
@@ -3066,14 +3118,48 @@ internal sealed class BackdropWindow : IDisposable
             PointerX = pointerX,
             PointerY = pointerY,
             PointerR = pointerR,
-            PointerOn = pointerOn,
-            Band0 = Band(0), Band1 = Band(1), Band2 = Band(2), Band3 = Band(3),
-            Band4 = Band(4), Band5 = Band(5), Band6 = Band(6), Band7 = Band(7),
-            BR0 = BandR(0), BR1 = BandR(1), BR2 = BandR(2), BR3 = BandR(3),
-            BR4 = BandR(4), BR5 = BandR(5), BR6 = BandR(6), BR7 = BandR(7),
-            BandO0 = new Vector4(BandO(0), BandO(1), BandO(2), BandO(3)),
-            BandO1 = new Vector4(BandO(4), BandO(5), BandO(6), BandO(7))
+            PointerOn = pointerOn
         };
+        cb.Band0 = Band(0); cb.BandR0 = new Vector4(BandR(0), 0, 0, 0);
+        cb.Band1 = Band(1); cb.BandR1 = new Vector4(BandR(1), 0, 0, 0);
+        cb.Band2 = Band(2); cb.BandR2 = new Vector4(BandR(2), 0, 0, 0);
+        cb.Band3 = Band(3); cb.BandR3 = new Vector4(BandR(3), 0, 0, 0);
+        cb.Band4 = Band(4); cb.BandR4 = new Vector4(BandR(4), 0, 0, 0);
+        cb.Band5 = Band(5); cb.BandR5 = new Vector4(BandR(5), 0, 0, 0);
+        cb.Band6 = Band(6); cb.BandR6 = new Vector4(BandR(6), 0, 0, 0);
+        cb.Band7 = Band(7); cb.BandR7 = new Vector4(BandR(7), 0, 0, 0);
+        cb.Band8 = Band(8); cb.BandR8 = new Vector4(BandR(8), 0, 0, 0);
+        cb.Band9 = Band(9); cb.BandR9 = new Vector4(BandR(9), 0, 0, 0);
+        cb.Band10 = Band(10); cb.BandR10 = new Vector4(BandR(10), 0, 0, 0);
+        cb.Band11 = Band(11); cb.BandR11 = new Vector4(BandR(11), 0, 0, 0);
+        cb.Band12 = Band(12); cb.BandR12 = new Vector4(BandR(12), 0, 0, 0);
+        cb.Band13 = Band(13); cb.BandR13 = new Vector4(BandR(13), 0, 0, 0);
+        cb.Band14 = Band(14); cb.BandR14 = new Vector4(BandR(14), 0, 0, 0);
+        cb.Band15 = Band(15); cb.BandR15 = new Vector4(BandR(15), 0, 0, 0);
+        cb.Band16 = Band(16); cb.BandR16 = new Vector4(BandR(16), 0, 0, 0);
+        cb.Band17 = Band(17); cb.BandR17 = new Vector4(BandR(17), 0, 0, 0);
+        cb.Band18 = Band(18); cb.BandR18 = new Vector4(BandR(18), 0, 0, 0);
+        cb.Band19 = Band(19); cb.BandR19 = new Vector4(BandR(19), 0, 0, 0);
+        cb.Band20 = Band(20); cb.BandR20 = new Vector4(BandR(20), 0, 0, 0);
+        cb.Band21 = Band(21); cb.BandR21 = new Vector4(BandR(21), 0, 0, 0);
+        cb.Band22 = Band(22); cb.BandR22 = new Vector4(BandR(22), 0, 0, 0);
+        cb.Band23 = Band(23); cb.BandR23 = new Vector4(BandR(23), 0, 0, 0);
+        cb.Band24 = Band(24); cb.BandR24 = new Vector4(BandR(24), 0, 0, 0);
+        cb.Band25 = Band(25); cb.BandR25 = new Vector4(BandR(25), 0, 0, 0);
+        cb.Band26 = Band(26); cb.BandR26 = new Vector4(BandR(26), 0, 0, 0);
+        cb.Band27 = Band(27); cb.BandR27 = new Vector4(BandR(27), 0, 0, 0);
+        cb.Band28 = Band(28); cb.BandR28 = new Vector4(BandR(28), 0, 0, 0);
+        cb.Band29 = Band(29); cb.BandR29 = new Vector4(BandR(29), 0, 0, 0);
+        cb.Band30 = Band(30); cb.BandR30 = new Vector4(BandR(30), 0, 0, 0);
+        cb.Band31 = Band(31); cb.BandR31 = new Vector4(BandR(31), 0, 0, 0);
+        cb.BandO0 = new Vector4(BandO(0), BandO(1), BandO(2), BandO(3));
+        cb.BandO1 = new Vector4(BandO(4), BandO(5), BandO(6), BandO(7));
+        cb.BandO2 = new Vector4(BandO(8), BandO(9), BandO(10), BandO(11));
+        cb.BandO3 = new Vector4(BandO(12), BandO(13), BandO(14), BandO(15));
+        cb.BandO4 = new Vector4(BandO(16), BandO(17), BandO(18), BandO(19));
+        cb.BandO5 = new Vector4(BandO(20), BandO(21), BandO(22), BandO(23));
+        cb.BandO6 = new Vector4(BandO(24), BandO(25), BandO(26), BandO(27));
+        cb.BandO7 = new Vector4(BandO(28), BandO(29), BandO(30), BandO(31));
 
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
         try
@@ -3172,8 +3258,13 @@ internal sealed class BackdropWindow : IDisposable
         var blurStepTexF = (float)(3.0 * blurSigmaTex / blurTapsF);
         var blurStepX = (float)(blurStepTexF / halfTexWd);
         var blurStepY = (float)(blurStepTexF / halfTexHd);
-        var shadowStepX = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texW;
-        var shadowStepY = (float)(Math.Max(1.0, p.ShadowRadius) / 2.39) / texH;
+        // 投影/内阴影纹理由交换链（64px 对齐后的窗口尺寸 TX/TY）承载，而不是整屏尺寸；
+        // 模糊 sigma 以玻璃局部像素为准，UV 步长 = sigma / 交换链尺寸。
+        var shadowExtentW = Math.Max(1, _swapWidth > 0 ? _swapWidth : fullW);
+        var shadowExtentH = Math.Max(1, _swapHeight > 0 ? _swapHeight : fullH);
+        var shadowSigma = Math.Max(1.0, double.IsFinite(p.ShadowRadius) ? Math.Clamp(p.ShadowRadius, 0, 96) : 24.0) / 2.39;
+        var shadowStepX = (float)(shadowSigma / shadowExtentW);
+        var shadowStepY = (float)(shadowSigma / shadowExtentH);
 
         // 不再做光标遮蔽：AvoidPointer 的「绕开采样」会把鼠标周围物体外推成缺口（Issue #3 三角），
         // 用户确认不需要排除鼠标——玻璃正常采样，光标副本随模糊自然淡化，ptrOn 恒为 0。
@@ -3459,6 +3550,8 @@ internal sealed class BackdropWindow : IDisposable
         _lumTexBands = 0;
         _lumBandCount = 0;
         _lumBandRects = Array.Empty<Rectangle>();
+        _lumBandSampleRects = Array.Empty<Rectangle>();
+        _lumBandIds = Array.Empty<int>();
         _lumPending = false;
         _backBufferRtv?.Dispose(); _backBufferRtv = null;
         _frameLatencyHandle = IntPtr.Zero;

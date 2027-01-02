@@ -21,7 +21,7 @@ internal enum HighlightStyle
 /// <summary>
 /// 一块玻璃面板的几何参数（坐标相对于绘制表面，单位为 DIP）。
 /// </summary>
-internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0);
+internal readonly record struct GlassRect(double X, double Y, double Width, double Height, double Radius, double Opacity = 1.0, int BandId = 0);
 
 /// <summary>
 /// 一次背景亮度采样的结果：<see cref="Average"/> 供材质与兼容回退使用，
@@ -58,7 +58,7 @@ internal sealed class LuminanceSample
 /// </summary>
 internal sealed class LuminanceBandSample
 {
-    public LuminanceBandSample(int x, int y, int width, int height, double average, double[] columns)
+    public LuminanceBandSample(int x, int y, int width, int height, double average, double[] columns, int bandId = 0)
     {
         X = x;
         Y = y;
@@ -66,7 +66,11 @@ internal sealed class LuminanceBandSample
         Height = height;
         Average = average;
         Columns = columns;
+        BandId = bandId;
     }
+
+    /// <summary>玻璃带身份（来自产生该带的 Border/容器）；用于跨帧匹配状态，避免按数组下标串行。</summary>
+    public int BandId { get; }
 
     public int X { get; }
     public int Y { get; }
@@ -120,3 +124,44 @@ internal sealed class GlassStyle
 /// 渲染顺序严格遵循 AndroidLiquidGlass 文档中的约定
 /// （color filter ⇒ blur ⇒ lens ⇒ surface ⇒ highlight ⇒ inner shadow），
 /// 并在最外层补上 24dp 的投影。
+
+
+/// <summary>
+/// 把「按裁切后可见区宽度均分」的 128 列亮度重映射到「按玻璃带完整宽度均分」的 128 列。
+/// 当玻璃带部分移出屏幕/输出矩形时，直接用可见区列去对完整带坐标会整体压缩或偏移，
+/// 导致文字按错误列取色；统一在回读阶段重映射，后续 UI 始终按完整带矩形映射。
+/// </summary>
+internal static class LuminanceColumnRemap
+{
+    public static double[] ToFullBand(double[] raw, int sourceX0, int sourceWidth, int fullX0, int fullWidth)
+    {
+        var cols = raw.Length;
+        if (cols == 0 || sourceWidth <= 0 || fullWidth <= 0 ||
+            (sourceX0 == fullX0 && sourceWidth == fullWidth))
+        {
+            return raw;
+        }
+
+        var result = new double[cols];
+        for (var i = 0; i < cols; i++)
+        {
+            var fullCenter = fullX0 + (i + 0.5) / cols * fullWidth;
+            var sourcePos = (fullCenter - sourceX0) / sourceWidth * cols - 0.5;
+            if (sourcePos <= 0)
+            {
+                result[i] = raw[0];
+            }
+            else if (sourcePos >= cols - 1)
+            {
+                result[i] = raw[cols - 1];
+            }
+            else
+            {
+                var i0 = (int)Math.Floor(sourcePos);
+                var f = sourcePos - i0;
+                result[i] = raw[i0] * (1.0 - f) + raw[i0 + 1] * f;
+            }
+        }
+        return result;
+    }
+}

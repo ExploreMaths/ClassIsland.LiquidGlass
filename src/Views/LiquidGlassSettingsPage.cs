@@ -176,7 +176,7 @@ public class LiquidGlassSettingsPage : SettingsPageBase
         void SyncPresetUi()
         {
             presetRow.Description = GlassPresets.Describe(_settings.Preset);
-            customSection.IsVisible = _settings.Preset == GlassPresets.Custom;
+            customSection.IsVisible = _settings.IsCustomPreset || _settings.Preset == GlassPresets.Custom;
             var lens = _settings.IsLensPreset;
             edgeRefractionRow.IsVisible = lens;
             edgeReflectionRow.IsVisible = lens && _settings.EdgeRefraction;

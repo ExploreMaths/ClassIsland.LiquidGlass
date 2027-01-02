@@ -57,10 +57,10 @@ internal sealed class LiquidWobble
         _rippleAmplitude < 0.005 && _glintAmplitude < 0.005;
 
     /// <summary>玻璃当前绘制宽度（DIP）。与目标尺寸之间存在相位差，即产生弹簧形变。</summary>
-    public double Width => Math.Max(1.0, _width);
+    public double Width => Math.Max(1.0, double.IsFinite(_width) ? _width : 1.0);
 
     /// <summary>玻璃当前绘制高度（DIP）。</summary>
-    public double Height => Math.Max(1.0, _height);
+    public double Height => Math.Max(1.0, double.IsFinite(_height) ? _height : 1.0);
 
     public double RippleAmplitude => _rippleAmplitude;
 
@@ -76,6 +76,11 @@ internal sealed class LiquidWobble
     /// <summary>接收布局的新尺寸；变化量将激发液面波与扫光。</summary>
     public void SetTarget(double width, double height, double deltaTime)
     {
+        if (!double.IsFinite(width) || !double.IsFinite(height))
+        {
+            return;
+        }
+
         if (!_initialized)
         {
             _width = _targetWidth = width;
@@ -138,7 +143,7 @@ internal sealed class LiquidWobble
     /// <summary>演示用：直接给玻璃几何一个位移冲量（不改变布局，也不改目标尺寸）。</summary>
     public void Impulse(double dw, double dh)
     {
-        if (!_initialized)
+        if (!_initialized || !double.IsFinite(dw) || !double.IsFinite(dh))
         {
             return;
         }
@@ -171,6 +176,10 @@ internal sealed class LiquidWobble
     /// </summary>
     public void SetCurrent(double width, double height)
     {
+        if (!double.IsFinite(width) || !double.IsFinite(height))
+        {
+            return;
+        }
         _width = Math.Max(1.0, width);
         _height = Math.Max(1.0, height);
         _widthVelocity = 0;
@@ -192,14 +201,16 @@ internal sealed class LiquidWobble
     /// <summary>推进一个时间步（半隐式欧拉，稳定）。</summary>
     public void Step(double deltaTime)
     {
-        if (deltaTime <= 0 || !_initialized)
+        if (!double.IsFinite(deltaTime) || deltaTime <= 0 || !_initialized)
         {
             return;
         }
 
-        var omega = 2.0 * Math.PI * Stiffness;
+        var stiffness = double.IsFinite(Stiffness) ? Math.Clamp(Stiffness, 0.5, 12.0) : 2.5;
+        var damping = double.IsFinite(Damping) ? Math.Clamp(Damping, 0.05, 2.0) : 0.6;
+        var omega = 2.0 * Math.PI * stiffness;
         var k = omega * omega;
-        var c = 2.0 * Damping * omega;
+        var c = 2.0 * damping * omega;
 
         // 子步积分：定时器一拍可能有 16~60ms，而 2.5Hz 弹簧的角频率 ω≈15.7，
         // 用 60ms 直接积分会让半隐式欧拉一步就把形变走完（示例只闪一帧），
@@ -235,6 +246,11 @@ internal sealed class LiquidWobble
     /// <summary>直接重置（用于首帧、窗口重建与主题切换）。</summary>
     public void Reset(double width, double height)
     {
+        if (!double.IsFinite(width) || !double.IsFinite(height))
+        {
+            width = double.IsFinite(_targetWidth) ? _targetWidth : 1.0;
+            height = double.IsFinite(_targetHeight) ? _targetHeight : 1.0;
+        }
         _width = _targetWidth = width;
         _height = _targetHeight = height;
         _widthVelocity = 0;
