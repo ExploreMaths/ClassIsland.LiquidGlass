@@ -2942,6 +2942,10 @@ public sealed partial class LiquidGlassSurface : Control
         var list = new List<Control>();
         foreach (var container in containers)
         {
+            // WeatherPackIconControl 自身也是 TemplatedControl（Foreground 与 TextElement.Foreground
+            // 同一继承属性）。只染可见子图标会让容器自身的 Foreground 仍停在宿主主题色（例如白），
+            // 在左白右黑分屏下与子图标/整体档位不一致；一并纳入补丁，保证容器与子图标同色。
+            list.Add(container);
             foreach (var d in container.GetVisualDescendants())
             {
                 if (d is Control c)
