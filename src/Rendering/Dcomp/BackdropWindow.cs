@@ -219,6 +219,13 @@ internal sealed class BackdropWindow : IDisposable
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hwnd, int index, int value);
 
     [StructLayout(LayoutKind.Sequential)]
+    internal struct BandData
+    {
+        public Vector4 Rect;   // 窗口像素：x, y, w, h
+        public Vector4 Meta;   // x=圆角半径，y=不透明度
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     internal struct CbParams
     {
         public float BX, BY;
@@ -254,9 +261,6 @@ internal sealed class BackdropWindow : IDisposable
         public float PointerX, PointerY;
         public float PointerR;
         public float PointerOn;
-        public Vector4 Band0, Band1, Band2, Band3, Band4, Band5, Band6, Band7, Band8, Band9, Band10, Band11, Band12, Band13, Band14, Band15, Band16, Band17, Band18, Band19, Band20, Band21, Band22, Band23, Band24, Band25, Band26, Band27, Band28, Band29, Band30, Band31;
-        public Vector4 BandO0, BandO1, BandO2, BandO3, BandO4, BandO5, BandO6, BandO7;   // 每条带子的不透明度（沿用行自身设置）
-        public Vector4 BandR0, BandR1, BandR2, BandR3, BandR4, BandR5, BandR6, BandR7, BandR8, BandR9, BandR10, BandR11, BandR12, BandR13, BandR14, BandR15, BandR16, BandR17, BandR18, BandR19, BandR20, BandR21, BandR22, BandR23, BandR24, BandR25, BandR26, BandR27, BandR28, BandR29, BandR30, BandR31;
     }
 
     private readonly IntPtr _hwnd;
@@ -283,6 +287,8 @@ internal sealed class BackdropWindow : IDisposable
     private readonly ID3D11PixelShader _psInner;
     private readonly ID3D11SamplerState _sampler;
     private readonly ID3D11Buffer _cbuffer;
+    private readonly ID3D11Buffer _bandBuffer;
+    private readonly ID3D11ShaderResourceView _bandSrv;
     private readonly ID3D11RasterizerState _raster;
 
     private IDXGISwapChain1? _swapChain;
@@ -373,7 +379,8 @@ internal sealed class BackdropWindow : IDisposable
         ID3D11VertexShader vs, ID3D11PixelShader psDown, ID3D11PixelShader psLum, ID3D11PixelShader psBlur, ID3D11PixelShader psBlurDense,
         ID3D11PixelShader psComposite,
         ID3D11PixelShader psShadow, ID3D11PixelShader psInner,
-        ID3D11SamplerState sampler, ID3D11Buffer cbuffer, ID3D11RasterizerState raster)
+        ID3D11SamplerState sampler, ID3D11Buffer cbuffer, ID3D11Buffer bandBuffer,
+        ID3D11ShaderResourceView bandSrv, ID3D11RasterizerState raster)
     {
         _hwnd = hwnd;
         _below = below;
@@ -394,6 +401,8 @@ internal sealed class BackdropWindow : IDisposable
         _psInner = psInner;
         _sampler = sampler;
         _cbuffer = cbuffer;
+        _bandBuffer = bandBuffer;
+        _bandSrv = bandSrv;
         _raster = raster;
 
         if (_belowLogged++ == 0)
@@ -430,6 +439,8 @@ internal sealed class BackdropWindow : IDisposable
         }
 
         var hwnd = IntPtr.Zero;
+        ID3D11Buffer? bandBuffer = null;
+        ID3D11ShaderResourceView? bandSrv = null;
         IDCompositionDevice? dcomp = null;
         IDCompositionTarget? target = null;
         IDCompositionVisual? visual = null;
@@ -475,6 +486,8 @@ internal sealed class BackdropWindow : IDisposable
             if (hwnd == IntPtr.Zero)
             {
                 error = "CreateWindowEx 失败，err=" + Marshal.GetLastWin32Error();
+                bandSrv?.Dispose();
+                bandBuffer?.Dispose();
                 return false;
             }
 
@@ -556,6 +569,15 @@ internal sealed class BackdropWindow : IDisposable
                 (uint)Marshal.SizeOf<CbParams>(), BindFlags.ConstantBuffer, ResourceUsage.Dynamic,
                 CpuAccessFlags.Write, ResourceOptionFlags.None, 0));
 
+            Diagnostics.Log("[INIT] 步骤：玻璃带缓冲");
+            var bandStride = (uint)Marshal.SizeOf<BandData>();
+            bandBuffer = device.CreateBuffer(new BufferDescription(
+                bandStride * MaxBands, BindFlags.ShaderResource, ResourceUsage.Dynamic,
+                CpuAccessFlags.Write, ResourceOptionFlags.None, bandStride));
+            bandSrv = device.CreateShaderResourceView(bandBuffer, new ShaderResourceViewDescription(
+                ShaderResourceViewDimension.Buffer, Format.Unknown, 0, MaxBands, 0, 0,
+                BufferExtendedShaderResourceViewFlags.None));
+
             Diagnostics.Log("[INIT] 步骤：光栅化状态");
             var raster = device.CreateRasterizerState(new RasterizerDescription
             {
@@ -577,12 +599,14 @@ internal sealed class BackdropWindow : IDisposable
 
             window = new BackdropWindow(hwnd, below, capture, dcomp, target, visual, factory,
                 device, context, vs, psDown, psLum, psBlur, psBlurDense, psComposite, psShadow, psInner,
-                sampler, cbuffer, raster);
+                sampler, cbuffer, bandBuffer, bandSrv, raster);
             return true;
         }
         catch (Exception ex)
         {
             error = ex.GetType().Name + ": " + ex.Message;
+            bandSrv?.Dispose();
+            bandBuffer?.Dispose();
             visual?.Dispose();
             target?.Dispose();
             dcomp?.Dispose();
@@ -3120,47 +3144,6 @@ internal sealed class BackdropWindow : IDisposable
             PointerR = pointerR,
             PointerOn = pointerOn
         };
-        cb.Band0 = Band(0); cb.BandR0 = new Vector4(BandR(0), 0, 0, 0);
-        cb.Band1 = Band(1); cb.BandR1 = new Vector4(BandR(1), 0, 0, 0);
-        cb.Band2 = Band(2); cb.BandR2 = new Vector4(BandR(2), 0, 0, 0);
-        cb.Band3 = Band(3); cb.BandR3 = new Vector4(BandR(3), 0, 0, 0);
-        cb.Band4 = Band(4); cb.BandR4 = new Vector4(BandR(4), 0, 0, 0);
-        cb.Band5 = Band(5); cb.BandR5 = new Vector4(BandR(5), 0, 0, 0);
-        cb.Band6 = Band(6); cb.BandR6 = new Vector4(BandR(6), 0, 0, 0);
-        cb.Band7 = Band(7); cb.BandR7 = new Vector4(BandR(7), 0, 0, 0);
-        cb.Band8 = Band(8); cb.BandR8 = new Vector4(BandR(8), 0, 0, 0);
-        cb.Band9 = Band(9); cb.BandR9 = new Vector4(BandR(9), 0, 0, 0);
-        cb.Band10 = Band(10); cb.BandR10 = new Vector4(BandR(10), 0, 0, 0);
-        cb.Band11 = Band(11); cb.BandR11 = new Vector4(BandR(11), 0, 0, 0);
-        cb.Band12 = Band(12); cb.BandR12 = new Vector4(BandR(12), 0, 0, 0);
-        cb.Band13 = Band(13); cb.BandR13 = new Vector4(BandR(13), 0, 0, 0);
-        cb.Band14 = Band(14); cb.BandR14 = new Vector4(BandR(14), 0, 0, 0);
-        cb.Band15 = Band(15); cb.BandR15 = new Vector4(BandR(15), 0, 0, 0);
-        cb.Band16 = Band(16); cb.BandR16 = new Vector4(BandR(16), 0, 0, 0);
-        cb.Band17 = Band(17); cb.BandR17 = new Vector4(BandR(17), 0, 0, 0);
-        cb.Band18 = Band(18); cb.BandR18 = new Vector4(BandR(18), 0, 0, 0);
-        cb.Band19 = Band(19); cb.BandR19 = new Vector4(BandR(19), 0, 0, 0);
-        cb.Band20 = Band(20); cb.BandR20 = new Vector4(BandR(20), 0, 0, 0);
-        cb.Band21 = Band(21); cb.BandR21 = new Vector4(BandR(21), 0, 0, 0);
-        cb.Band22 = Band(22); cb.BandR22 = new Vector4(BandR(22), 0, 0, 0);
-        cb.Band23 = Band(23); cb.BandR23 = new Vector4(BandR(23), 0, 0, 0);
-        cb.Band24 = Band(24); cb.BandR24 = new Vector4(BandR(24), 0, 0, 0);
-        cb.Band25 = Band(25); cb.BandR25 = new Vector4(BandR(25), 0, 0, 0);
-        cb.Band26 = Band(26); cb.BandR26 = new Vector4(BandR(26), 0, 0, 0);
-        cb.Band27 = Band(27); cb.BandR27 = new Vector4(BandR(27), 0, 0, 0);
-        cb.Band28 = Band(28); cb.BandR28 = new Vector4(BandR(28), 0, 0, 0);
-        cb.Band29 = Band(29); cb.BandR29 = new Vector4(BandR(29), 0, 0, 0);
-        cb.Band30 = Band(30); cb.BandR30 = new Vector4(BandR(30), 0, 0, 0);
-        cb.Band31 = Band(31); cb.BandR31 = new Vector4(BandR(31), 0, 0, 0);
-        cb.BandO0 = new Vector4(BandO(0), BandO(1), BandO(2), BandO(3));
-        cb.BandO1 = new Vector4(BandO(4), BandO(5), BandO(6), BandO(7));
-        cb.BandO2 = new Vector4(BandO(8), BandO(9), BandO(10), BandO(11));
-        cb.BandO3 = new Vector4(BandO(12), BandO(13), BandO(14), BandO(15));
-        cb.BandO4 = new Vector4(BandO(16), BandO(17), BandO(18), BandO(19));
-        cb.BandO5 = new Vector4(BandO(20), BandO(21), BandO(22), BandO(23));
-        cb.BandO6 = new Vector4(BandO(24), BandO(25), BandO(26), BandO(27));
-        cb.BandO7 = new Vector4(BandO(28), BandO(29), BandO(30), BandO(31));
-
         var mapped = _context.Map(_cbuffer, 0, MapMode.WriteDiscard);
         try
         {
@@ -3171,12 +3154,30 @@ internal sealed class BackdropWindow : IDisposable
             _context.Unmap(_cbuffer, 0);
         }
 
-        Vector4 Band(int i) => i < bands.Length
-            ? new Vector4(bands[i].Rect.X, bands[i].Rect.Y, bands[i].Rect.Width, bands[i].Rect.Height)
-            : Vector4.Zero;
-
-        float BandR(int i) => i < bands.Length ? (float)Math.Max(1, bands[i].CornerRadius) : 0;
-        float BandO(int i) => i < bands.Length ? (float)Math.Clamp(bands[i].Opacity, 0, 1) : 1;
+        var bandMapped = _context.Map(_bandBuffer, 0, MapMode.WriteDiscard);
+        try
+        {
+            var dst = (BandData*)bandMapped.DataPointer;
+            for (var i = 0; i < MaxBands; i++)
+            {
+                if (i < bands.Length)
+                {
+                    var b = bands[i];
+                    dst[i].Rect = new Vector4(b.Rect.X, b.Rect.Y, b.Rect.Width, b.Rect.Height);
+                    dst[i].Meta = new Vector4((float)Math.Max(1, b.CornerRadius),
+                        (float)Math.Clamp(b.Opacity, 0, 1), 0, 0);
+                }
+                else
+                {
+                    dst[i].Rect = Vector4.Zero;
+                    dst[i].Meta = new Vector4(1, 1, 0, 0);
+                }
+            }
+        }
+        finally
+        {
+            _context.Unmap(_bandBuffer, 0);
+        }
     }
 
     /// <summary>清空交换链并提交，用于「当前不可出图」时把上一帧的玻璃擦掉。</summary>
@@ -3195,6 +3196,7 @@ internal sealed class BackdropWindow : IDisposable
     {
         var screenSrv = CompositeSource;
         if (_swapChain == null || _backBufferRtv == null) return;
+        _context.PSSetShaderResource(3, _bandSrv);
 
         // 交换链可能大于实际玻璃（64px 步进的余量），每帧先将整张清为全透明，
         // 否则余量区会残留上一帧的像素。空带/缺源时也绝不能跳过清屏直接 Present，
@@ -3373,6 +3375,7 @@ internal sealed class BackdropWindow : IDisposable
         _context.PSSetShaderResource(0, null);
         _context.PSSetShaderResource(1, null);
         _context.PSSetShaderResource(2, null);
+        _context.PSSetShaderResource(3, null);
         _context.OMSetRenderTargets((ID3D11RenderTargetView?)null);
 
         GpuMarkEnd();
@@ -3584,6 +3587,8 @@ internal sealed class BackdropWindow : IDisposable
         _factory.Dispose();
         _raster.Dispose();
         _cbuffer.Dispose();
+        _bandSrv.Dispose();
+        _bandBuffer.Dispose();
         _sampler.Dispose();
         _psComposite.Dispose();
         _psBlur.Dispose();

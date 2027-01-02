@@ -48,87 +48,19 @@ internal static class BackdropShaders
             float PointerX, PointerY;  // 光标位置（屏幕像素）
             float PointerR;            // 需要绕开光标的半径（像素）
             float PointerOn;           // 1=本帧画面里带着光标
-            // 条带（窗口像素）：x, y, w, h
-            float4 Band0;
-            float4 Band1;
-            float4 Band2;
-            float4 Band3;
-            float4 Band4;
-            float4 Band5;
-            float4 Band6;
-            float4 Band7;
-            float4 Band8;
-            float4 Band9;
-            float4 Band10;
-            float4 Band11;
-            float4 Band12;
-            float4 Band13;
-            float4 Band14;
-            float4 Band15;
-            float4 Band16;
-            float4 Band17;
-            float4 Band18;
-            float4 Band19;
-            float4 Band20;
-            float4 Band21;
-            float4 Band22;
-            float4 Band23;
-            float4 Band24;
-            float4 Band25;
-            float4 Band26;
-            float4 Band27;
-            float4 Band28;
-            float4 Band29;
-            float4 Band30;
-            float4 Band31;
-            float4 BandO0;
-            float4 BandO1;
-            float4 BandO2;
-            float4 BandO3;
-            float4 BandO4;
-            float4 BandO5;
-            float4 BandO6;
-            float4 BandO7;
-            float4 BandR0;
-            float4 BandR1;
-            float4 BandR2;
-            float4 BandR3;
-            float4 BandR4;
-            float4 BandR5;
-            float4 BandR6;
-            float4 BandR7;
-            float4 BandR8;
-            float4 BandR9;
-            float4 BandR10;
-            float4 BandR11;
-            float4 BandR12;
-            float4 BandR13;
-            float4 BandR14;
-            float4 BandR15;
-            float4 BandR16;
-            float4 BandR17;
-            float4 BandR18;
-            float4 BandR19;
-            float4 BandR20;
-            float4 BandR21;
-            float4 BandR22;
-            float4 BandR23;
-            float4 BandR24;
-            float4 BandR25;
-            float4 BandR26;
-            float4 BandR27;
-            float4 BandR28;
-            float4 BandR29;
-            float4 BandR30;
-            float4 BandR31;
-            // BandO*: 每条带子自身的不透明度（每 float4 打包 4 条）
-            // BandR*: 各条带圆角半径（.x，像素；float4 对齐对应 C# Vector4 布局）
         };
 
         Texture2D<float4> Src : register(t0);       // 背景（窗口 uv，或全分辨率屏幕）
         Texture2D<float4> ShadowTex : register(t1); // 模糊后的投影遮罩
         Texture2D<float4> InnerTex : register(t2);  // 模糊后的内阴影遮罩
         SamplerState Samp : register(s0);
+
+        struct BandData
+        {
+            float4 Rect;   // 条带（窗口像素）：x, y, w, h
+            float4 Meta;   // x=圆角半径（像素），y=不透明度（0~1）
+        };
+        StructuredBuffer<BandData> Bands : register(t3);
 
         struct VSOut
         {
@@ -177,81 +109,17 @@ internal static class BackdropShaders
 
         float4 BandOf(int i)
         {
-            if (i == 0) return Band0;
-            if (i == 1) return Band1;
-            if (i == 2) return Band2;
-            if (i == 3) return Band3;
-            if (i == 4) return Band4;
-            if (i == 5) return Band5;
-            if (i == 6) return Band6;
-            if (i == 7) return Band7;
-            if (i == 8) return Band8;
-            if (i == 9) return Band9;
-            if (i == 10) return Band10;
-            if (i == 11) return Band11;
-            if (i == 12) return Band12;
-            if (i == 13) return Band13;
-            if (i == 14) return Band14;
-            if (i == 15) return Band15;
-            if (i == 16) return Band16;
-            if (i == 17) return Band17;
-            if (i == 18) return Band18;
-            if (i == 19) return Band19;
-            if (i == 20) return Band20;
-            if (i == 21) return Band21;
-            if (i == 22) return Band22;
-            if (i == 23) return Band23;
-            if (i == 24) return Band24;
-            if (i == 25) return Band25;
-            if (i == 26) return Band26;
-            if (i == 27) return Band27;
-            if (i == 28) return Band28;
-            if (i == 29) return Band29;
-            if (i == 30) return Band30;
-            return Band31;
+            return Bands[i].Rect;
         }
 
         float BandOpacityOf(int i)
         {
-            float4 o = i < 4 ? BandO0 : i < 8 ? BandO1 : i < 12 ? BandO2 : i < 16 ? BandO3 : i < 20 ? BandO4 : i < 24 ? BandO5 : i < 28 ? BandO6 : BandO7;
-            int c = i & 3;
-            return c == 0 ? o.x : c == 1 ? o.y : c == 2 ? o.z : o.w;
+            return Bands[i].Meta.y;
         }
 
         float BandRadiusOf(int i)
         {
-            if (i == 0) return BandR0.x;
-            if (i == 1) return BandR1.x;
-            if (i == 2) return BandR2.x;
-            if (i == 3) return BandR3.x;
-            if (i == 4) return BandR4.x;
-            if (i == 5) return BandR5.x;
-            if (i == 6) return BandR6.x;
-            if (i == 7) return BandR7.x;
-            if (i == 8) return BandR8.x;
-            if (i == 9) return BandR9.x;
-            if (i == 10) return BandR10.x;
-            if (i == 11) return BandR11.x;
-            if (i == 12) return BandR12.x;
-            if (i == 13) return BandR13.x;
-            if (i == 14) return BandR14.x;
-            if (i == 15) return BandR15.x;
-            if (i == 16) return BandR16.x;
-            if (i == 17) return BandR17.x;
-            if (i == 18) return BandR18.x;
-            if (i == 19) return BandR19.x;
-            if (i == 20) return BandR20.x;
-            if (i == 21) return BandR21.x;
-            if (i == 22) return BandR22.x;
-            if (i == 23) return BandR23.x;
-            if (i == 24) return BandR24.x;
-            if (i == 25) return BandR25.x;
-            if (i == 26) return BandR26.x;
-            if (i == 27) return BandR27.x;
-            if (i == 28) return BandR28.x;
-            if (i == 29) return BandR29.x;
-            if (i == 30) return BandR30.x;
-            return BandR31.x;
+            return Bands[i].Meta.x;
         }
 
         // —— 与 Shaders/rounded-rect-sdf.sksl 一一对应（内部为负）
@@ -366,7 +234,7 @@ internal static class BackdropShaders
         {
             float2 coord = i.uv * WinSize();
             float a = 0.0;
-            [unroll]
+            [loop]
             for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
@@ -385,7 +253,7 @@ internal static class BackdropShaders
         {
             float2 coord = i.uv * WinSize();
             float a = 0.0;
-            [unroll]
+            [loop]
             for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
@@ -446,7 +314,7 @@ internal static class BackdropShaders
             // 直接透出真实桌面，背景与屏幕完全同步。
             bool bodyInvisible = BodyInvisible > 0.5;
 
-            [unroll]
+            [loop]
             for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
@@ -586,7 +454,7 @@ internal static class BackdropShaders
             // 投影位于最底层（纯黑 0.1）；行的透明度同样作用于投影，否则岛屿淡出后投影仍为实心。
             float shadow = ShadowTex.Sample(Samp, i.uv * WinSize() / TexExtent()).a;
             float shadowScale = 0.0;
-            [unroll]
+            [loop]
             for (int k = 0; k < 32; k++)
             {
                 if (k >= (int)BandCount) break;
