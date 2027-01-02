@@ -170,6 +170,11 @@ public sealed partial class LiquidGlassSurface : Control
     private readonly ConditionalWeakTable<TextBlock, OwnBackdropPin> _ownBackdropPinned = new();
     // 记录插件为分段自适应写进每个 TextBlock 的本地画刷，避免每秒兜底同步时重复分配/重绘。
     private readonly ConditionalWeakTable<TextBlock, SolidColorBrush> _adaptiveTextBrushes = new();
+    // 行内 Run 与课程表分割线同样记住上一次写入的画刷，颜色未变时不再重复赋值；
+    // 对 Run.Foreground 重复赋值会让 TextBlock 重新测量并触发 LayoutUpdated，
+    // 若与布局触发的即时同步互相喂养会形成每帧布局死循环（E2E 启动阶段曾整窗冻住）。
+    private readonly ConditionalWeakTable<Run, SolidColorBrush> _adaptiveRunBrushes = new();
+    private readonly ConditionalWeakTable<Line, SolidColorBrush> _adaptiveLineBrushes = new();
 
     // 普通多字符 TextBlock 的逐字反色状态：把文本临时拆成同色组 Run，每个 Run 的 Foreground
     // 按组内字符中心所在采样列决定；只处理原本没有 Inlines 的纯文本块，带绑定 Run 的复杂内容保持不变。
@@ -2109,6 +2114,9 @@ public sealed partial class LiquidGlassSurface : Control
         }
 
         _immediateTickQueued = true;
+        // 不能用 Normal：Normal 高于 Render，若 OnTick 里的文字同步又碰巧引发一次布局，
+        // LayoutUpdated→Normal→OnTick 会持续抢在渲染前执行，整窗画面被饿死（E2E 启动截图冻结）。
+        // Default 在布局/渲染之后执行，既能尽快补上几何同步，又不会挡住渲染。
         Avalonia.Threading.Dispatcher.UIThread.Post(() =>
         {
             _immediateTickQueued = false;
@@ -2118,7 +2126,7 @@ public sealed partial class LiquidGlassSurface : Control
             }
 
             OnTick(this, EventArgs.Empty);
-        }, Avalonia.Threading.DispatcherPriority.Normal);
+        }, Avalonia.Threading.DispatcherPriority.Default);
     }
 
     /// <summary>
@@ -3415,11 +3423,22 @@ public sealed partial class LiquidGlassSurface : Control
                 }
 
                 var lineTarget = ResolveForegroundLevel(line) >= 0.5 ? Colors.White : Colors.Black;
+                var lineWant = Color.FromArgb(lc.A, lineTarget.R, lineTarget.G, lineTarget.B);
+                if (_adaptiveLineBrushes.TryGetValue(line, out var existingLineBrush) &&
+                    ReferenceEquals(line.Stroke, existingLineBrush) &&
+                    existingLineBrush.Color == lineWant)
+                {
+                    continue;
+                }
+
                 // 即使当前描边已经是目标色也要落成本地画刷：提醒/遮罩期间资源覆盖会被撤销，
                 // 若仍依赖 TextFillColorSecondaryBrush，撤销瞬间会退回宿主色，等覆盖恢复才又变回来。
                 RememberLine(line, new OriginalBrush(line.Stroke, line.IsSet(Avalonia.Controls.Shapes.Shape.StrokeProperty)));
                 // 保留原画刷的 alpha（次级前景约 0.78），只把颜色压到当前档位。
-                line.Stroke = new SolidColorBrush(Color.FromArgb(lc.A, lineTarget.R, lineTarget.G, lineTarget.B));
+                var lineBrushNew = new SolidColorBrush(lineWant);
+                _adaptiveLineBrushes.Remove(line);
+                _adaptiveLineBrushes.Add(line, lineBrushNew);
+                line.Stroke = lineBrushNew;
             }
         }
 
@@ -3679,9 +3698,21 @@ public sealed partial class LiquidGlassSurface : Control
             // 行内标签 Run（l-instructive/l-secondary）原本是半透明次级前景；反色时保留宿主原 alpha，
             // 否则深色背景下「本节」等会被硬改成纯白，和主文字一样亮。
             var runAlpha = c.A < 250 ? c.A : (byte)255;
+            var runWant = Color.FromArgb(runAlpha, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B);
+            // 自己写入的画刷仍是同一个且目标色未变：跳过，重复赋 Run.Foreground 会触发 TextBlock 重新布局。
+            if (_adaptiveRunBrushes.TryGetValue(run, out var existingRunBrush) &&
+                ReferenceEquals(run.Foreground, existingRunBrush) &&
+                existingRunBrush.Color == runWant)
+            {
+                continue;
+            }
+
             // 与 TextBlock 同理：始终落成本地画刷，避免全局资源按整体档位覆盖分段结果。
             RememberRun(run, new OriginalBrush(run.Foreground, run.IsSet(TextElement.ForegroundProperty)));
-            run.Foreground = new SolidColorBrush(Color.FromArgb(runAlpha, adaptiveTarget.R, adaptiveTarget.G, adaptiveTarget.B));
+            var runBrush = new SolidColorBrush(runWant);
+            _adaptiveRunBrushes.Remove(run);
+            _adaptiveRunBrushes.Add(run, runBrush);
+            run.Foreground = runBrush;
         }
     }
 
