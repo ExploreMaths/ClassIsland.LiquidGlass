@@ -1,0 +1,34 @@
+name: Release stable download asset
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要补固定名资产的版本标签
+        required: true
+        default: 2.1.72.1
+
+permissions:
+  contents: write
+
+jobs:
+  alias:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 同步固定名下载资产
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          release_id=$(gh api "repos/$REPO/releases/tags/$TAG" --jq .id)
+          name=$(gh api "repos/$REPO/releases/$release_id/assets" --paginate \
+            --jq '[.[] | select(.name | endswith(".cipx")) | select(.name != "ClassIsland.LiquidGlass.cipx")][0].name')
+          test -n "$name" && test "$name" != "null"
+          mkdir -p dist
+          gh release download "$TAG" --repo "$REPO" --pattern "$name" --dir dist --clobber
+          cp "dist/$name" dist/ClassIsland.LiquidGlass.cipx
+          gh release upload "$TAG" dist/ClassIsland.LiquidGlass.cipx --repo "$REPO" --clobber
