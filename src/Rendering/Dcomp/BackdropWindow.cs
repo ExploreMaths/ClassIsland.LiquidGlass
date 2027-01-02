@@ -573,7 +573,7 @@ internal sealed class BackdropWindow : IDisposable
             var bandStride = (uint)Marshal.SizeOf<BandData>();
             bandBuffer = device.CreateBuffer(new BufferDescription(
                 bandStride * MaxBands, BindFlags.ShaderResource, ResourceUsage.Dynamic,
-                CpuAccessFlags.Write, ResourceOptionFlags.None, bandStride));
+                CpuAccessFlags.Write, ResourceOptionFlags.BufferStructured, bandStride));
             bandSrv = device.CreateShaderResourceView(bandBuffer, new ShaderResourceViewDescription(
                 ShaderResourceViewDimension.Buffer, Format.Unknown, 0, MaxBands, 0, 0,
                 BufferExtendedShaderResourceViewFlags.None));
