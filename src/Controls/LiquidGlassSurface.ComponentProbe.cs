@@ -199,7 +199,7 @@ public sealed partial class LiquidGlassSurface
             return "FAIL 未取得屏幕信息";
         }
 
-        if (!TryGetScreenRect(out var glassScreenRect))
+        if (!TryGetScreenRect(out var glassScreenRect, out _))
         {
             pass = false;
             return "FAIL 未取得玻璃窗口屏幕位置";

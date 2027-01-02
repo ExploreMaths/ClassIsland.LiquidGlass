@@ -259,6 +259,27 @@ public sealed partial class LiquidGlassSurface : Control
     }
     private DateTime _lastTick;
     private DateTime _lastTickErrorLog;
+    // 布局 / 宿主窗口位置变化后立即补做一次几何同步，合并同一 UI 帧内的多次触发。
+    private bool _immediateTickQueued;
+
+    // 宿主用 Avalonia 合成器的 implicit Offset 动画（WrapPanelResizingAnimationAssist）平移组件行：
+    // TransformToVisual 只计算布局坐标，读不到合成线程上正在播放的偏移，玻璃会瞬间跳到终点
+    // 而文字仍在滑动。下面用合成器上一帧的全局矩阵（与命中测试同源）补上这段动画位移。
+    private static readonly System.Reflection.MethodInfo? ServerGlobalTransformMethod =
+        typeof(CompositionVisual).GetMethod("TryGetServerGlobalTransform",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+    private static readonly System.Reflection.PropertyInfo? CompositionRootProperty =
+        typeof(CompositionVisual).GetProperty("Root",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+            System.Reflection.BindingFlags.NonPublic);
+    private static bool _compositionReflectionProbed;
+    private static System.Reflection.FieldInfo? _compositionServerField;
+    private static System.Reflection.PropertyInfo? _serverReadbackProperty;
+    private static System.Reflection.MethodInfo? _readbackNextReadMethod;
+    private double _measuredAnimationDelta;
+    private bool _geometryAnimating;
+    private DateTime _geometryAnimationStart;
+    private DateTime _lastAnimationLog = DateTime.MinValue;
 
     // 内存主动回收：宿主的 MemoryWatchDog 在 1.4GiB 时终止进程（实测被终止 50 次）。
     // 在达到阈值前释放可回收的图形缓存并执行一次强制回收，以压低峰值。
@@ -305,6 +326,7 @@ public sealed partial class LiquidGlassSurface : Control
         _itemsControl ??= FindItemsControl();
         _rootGrid = _window.FindControl<Grid>("GridRoot");
         _window.PropertyChanged += OnHostWindowPropertyChanged;
+        _window.PositionChanged += OnHostWindowPositionChanged;
         if (_rootGrid != null)
         {
             _rootGrid.PropertyChanged += OnHostRootPropertyChanged;
@@ -387,6 +409,7 @@ public sealed partial class LiquidGlassSurface : Control
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         _window.PropertyChanged -= OnHostWindowPropertyChanged;
+        _window.PositionChanged -= OnHostWindowPositionChanged;
         if (_rootGrid != null)
         {
             _rootGrid.PropertyChanged -= OnHostRootPropertyChanged;
@@ -572,6 +595,7 @@ public sealed partial class LiquidGlassSurface : Control
             // 编辑模式同样收起独立玻璃窗口：原先只清 _rects 不隐藏窗口，玻璃会残留在编辑器后方。
             _backdrop?.Hide();
             ClearCpuFrame();
+            _geometryAnimating = false;
             return;
         }
 
@@ -587,6 +611,7 @@ public sealed partial class LiquidGlassSurface : Control
 
                 if (_cpu == null)
                 {
+                    _geometryAnimating = false;
                     SetTickInterval(false, idle: true);
                     return;
                 }
@@ -597,6 +622,7 @@ public sealed partial class LiquidGlassSurface : Control
             // 无 backdrop 时不绘制玻璃，失败原因记录于 LastCompositionError，并在设置页显示。
             if (_backdrop == null)
             {
+                _geometryAnimating = false;
                 SetTickInterval(false, idle: true);
                 return;
             }
@@ -606,6 +632,7 @@ public sealed partial class LiquidGlassSurface : Control
                 Diagnostics.Log("[DRAW] 帧循环停止：捕获排除未生效");
                 _backdrop.Dispose();
                 _backdrop = null;
+                _geometryAnimating = false;
                 SetTickInterval(false, idle: true);
                 return;
             }
@@ -620,6 +647,7 @@ public sealed partial class LiquidGlassSurface : Control
             }
             _backdrop?.Hide();
             ClearCpuFrame();
+            _geometryAnimating = false;
             SetTickInterval(false, idle: true);
             return;
         }
@@ -633,8 +661,24 @@ public sealed partial class LiquidGlassSurface : Control
         }
 
         var rects = MeasureRects();
+        var geometryAnimating = _measuredAnimationDelta > 0.35;
+        if (geometryAnimating != _geometryAnimating)
+        {
+            _geometryAnimating = geometryAnimating;
+            if (geometryAnimating)
+            {
+                _geometryAnimationStart = DateTime.UtcNow;
+            }
+
+            if ((DateTime.UtcNow - _lastAnimationLog).TotalSeconds > 1)
+            {
+                _lastAnimationLog = DateTime.UtcNow;
+                Diagnostics.Log($"[ANIM] 宿主合成动画{(geometryAnimating ? "开始" : "结束")} 偏差={_measuredAnimationDelta:F1}");
+            }
+        }
         if (rects.Count == 0)
         {
+            _geometryAnimating = false;
             // 无任何可见行：收起玻璃，但保留低频巡检，待行重新出现后恢复。
             if (_rects.Count > 0)
             {
@@ -714,8 +758,10 @@ public sealed partial class LiquidGlassSurface : Control
 
         // 存在挂起的文字反色时，需逐帧等待 Present 回执，不可退回 250ms 巡检周期；
         // 弹簧未停止前同样保持 16ms，否则单步跨越数十毫秒，动画将被抽成数个台阶。
+        // 宿主合成器 Offset 动画播放期间也必须高频跟随，否则玻璃停留在旧位置直到巡检才发现已错开。
         var springing = !_wobble.IsIdle;
-        SetTickInterval(springing, idle: _pendingGray < 0 && !springing);
+        var animating = springing || _geometryAnimating;
+        SetTickInterval(animating, idle: _pendingGray < 0 && !animating);
     }
 
     /// <summary>
@@ -885,9 +931,167 @@ public sealed partial class LiquidGlassSurface : Control
         }
     }
 
+    private static void EnsureCompositionReflection()
+    {
+        if (_compositionReflectionProbed)
+        {
+            return;
+        }
+
+        _compositionReflectionProbed = true;
+        try
+        {
+            var assembly = typeof(CompositionVisual).Assembly;
+            var targetType = assembly.GetType("Avalonia.Rendering.Composition.CompositionTarget");
+            var serverType = assembly.GetType("Avalonia.Rendering.Composition.Server.ServerCompositionTarget");
+            var indicesType = assembly.GetType("Avalonia.Rendering.Composition.Server.ReadbackIndices");
+            _compositionServerField = targetType?.GetField("<Server>k__BackingField",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            _serverReadbackProperty = serverType?.GetProperty("Readback",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic);
+            _readbackNextReadMethod = indicesType?.GetMethod("NextRead",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public |
+                System.Reflection.BindingFlags.NonPublic);
+        }
+        catch
+        {
+            // 内部结构变化时保持为 null，退回布局坐标。
+        }
+    }
+
+    /// <summary>
+    /// 刷新合成器读回快照（等同命中测试前的 NextRead）。Avalonia 只在命中测试时才推进
+    /// ReadIndex，不主动刷新的话无鼠标输入时读到的永远是未初始化/过期的一帧。
+    /// </summary>
+    private static void RefreshCompositionReadbackSnapshot(Visual visual)
+    {
+        EnsureCompositionReflection();
+        if (_compositionServerField == null || _serverReadbackProperty == null ||
+            _readbackNextReadMethod == null || CompositionRootProperty == null)
+        {
+            return;
+        }
+
+        try
+        {
+            var compositionVisual = ElementComposition.GetElementVisual(visual);
+            var root = compositionVisual == null ? null : CompositionRootProperty.GetValue(compositionVisual);
+            var server = root == null ? null : _compositionServerField.GetValue(root);
+            var readback = server == null ? null : _serverReadbackProperty.GetValue(server);
+            if (readback != null)
+            {
+                _readbackNextReadMethod.Invoke(readback, null);
+            }
+        }
+        catch
+        {
+            // 读回刷新失败时仍用上一次快照或退回布局坐标。
+        }
+    }
+
+    /// <summary>
+    /// 读取合成器上一帧算出的视觉全局矩阵（Avalonia 命中测试同源）。
+    /// 该矩阵包含合成线程上正在播放的 implicit Offset 动画，布局 TransformToVisual 读不到。
+    /// 通过反射调用 internal 方法，版本不匹配时返回 null，由调用方退回布局坐标。
+    /// </summary>
+    private static Matrix? TryReadServerGlobalMatrix(Visual visual)
+    {
+        if (ServerGlobalTransformMethod == null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var compositionVisual = ElementComposition.GetElementVisual(visual);
+            if (compositionVisual == null)
+            {
+                return null;
+            }
+
+            if (ServerGlobalTransformMethod.Invoke(compositionVisual, null) is Matrix matrix)
+            {
+                return matrix;
+            }
+        }
+        catch
+        {
+            // 合成器尚未出帧或内部 API 不可用：退回布局坐标。
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// 将布局矩形修正到「合成器当前实际渲染位置」。ClassIsland 的
+    /// WrapPanelResizingAnimationAssist 会给行/组件的 composition Offset 加 300ms 隐式动画，
+    /// 这期间 TransformToVisual 已经是动画终点，直接画玻璃会与仍在滑动的文字错开。
+    /// 这里用合成矩阵相对布局矩阵的差量（P = 布局⁻¹ × 合成）把布局矩形平移到动画当前位置；
+    /// 同时累计最大偏差，驱动高频跟随直到动画结束。
+    /// </summary>
+    private Rect ApplyCompositedAnimation(Visual visual, Rect layoutRect, Visual? reference,
+        Matrix? referenceServer, ref double maxDelta)
+    {
+        if (reference == null || referenceServer == null)
+        {
+            return layoutRect;
+        }
+
+        var visualServer = TryReadServerGlobalMatrix(visual);
+        if (visualServer == null)
+        {
+            return layoutRect;
+        }
+
+        // 布局：视觉本地 → 参照物；合成：视觉本地 → 同一参照物。
+        var layoutMatrix = visual.TransformToVisual(reference);
+        var refToSurface = reference.TransformToVisual(this);
+        if (layoutMatrix == null || refToSurface == null ||
+            !layoutMatrix.Value.TryInvert(out var layoutInverse) ||
+            !referenceServer.Value.TryInvert(out var referenceServerInverse))
+        {
+            return layoutRect;
+        }
+
+        var serverInReference = visualServer.Value * referenceServerInverse;
+        // 点按行向量变换：布局点 → 本地 → 合成参照系，即 inv(布局) × 合成。
+        var compositedDelta = layoutInverse * serverInReference;
+
+        var localRect = new Rect(0, 0, visual.Bounds.Width, visual.Bounds.Height);
+        var layoutInReference = localRect.TransformToAABB(layoutMatrix.Value);
+        var animatedInReference = layoutInReference.TransformToAABB(compositedDelta);
+        var animated = animatedInReference.TransformToAABB(refToSurface.Value);
+
+        if (!double.IsFinite(animated.X) || !double.IsFinite(animated.Y) ||
+            !double.IsFinite(animated.Width) || !double.IsFinite(animated.Height))
+        {
+            return layoutRect;
+        }
+
+        var dx = Math.Abs(animated.X - layoutRect.X);
+        var dy = Math.Abs(animated.Y - layoutRect.Y);
+        var dw = Math.Abs(animated.Width - layoutRect.Width);
+        var dh = Math.Abs(animated.Height - layoutRect.Height);
+        var delta = Math.Max(Math.Max(dx, dy), Math.Max(dw, dh));
+        // 异常巨大偏移说明矩阵读取有误（例如窗口切换过程中读到了另一目标的旧帧），不用它。
+        if (delta > 4096)
+        {
+            return layoutRect;
+        }
+
+        if (delta > maxDelta)
+        {
+            maxDelta = delta;
+        }
+
+        return animated;
+    }
+
     /// <summary>将 ItemsControl 中每个已实现的容器换算为本控件坐标（指定 onlyContainer 时只算该行，供探针核对单行玻璃带）。</summary>
     private List<GlassRect> MeasureRects(Control? onlyContainer = null)
     {
+        _measuredAnimationDelta = 0;
         var list = new List<GlassRect>();
         var items = _itemsControl;
         if (items == null || !items.IsEffectivelyVisible)
@@ -895,7 +1099,37 @@ public sealed partial class LiquidGlassSurface : Control
             return list;
         }
 
+        // 先让合成器读回最新完成帧，后面的矩阵读取都基于同一帧快照。
+        RefreshCompositionReadbackSnapshot(this);
+
         var radius = ReadAppSetting<double>("RadiusX", 8);
+
+        // 合成器读回异常（窗口被遮挡后不再出帧等）时，最多跟随 5 秒就退回布局坐标，
+        // 否则会一直用过期矩阵把玻璃钉在旧位置并维持 16ms 空转。
+        var trackCompositedAnimation = !_geometryAnimating ||
+            (DateTime.UtcNow - _geometryAnimationStart).TotalSeconds < 5.0;
+
+        // 合成器矩阵的参照物：优先取不会被行/组件隐式动画平移的窗口/根节点。
+        Visual? reference = null;
+        Matrix? referenceServer = null;
+        if (trackCompositedAnimation)
+        {
+            foreach (var candidate in new Visual?[] { _window, _rootGrid, _itemsControl, TopLevel.GetTopLevel(this) })
+            {
+                if (candidate == null || candidate.TransformToVisual(this) == null)
+                {
+                    continue;
+                }
+
+                var server = TryReadServerGlobalMatrix(candidate);
+                if (server != null)
+                {
+                    reference = candidate;
+                    referenceServer = server;
+                    break;
+                }
+            }
+        }
 
         var dumpGeom = Environment.GetEnvironmentVariable("LG_DUMP_GEOM") == "1";
         foreach (var container in items.GetRealizedContainers())
@@ -981,6 +1215,10 @@ public sealed partial class LiquidGlassSurface : Control
                 // 直接相乘会重复计算父容器偏移，导致玻璃整体右移。
                 var shape = new Rect(0, 0, border.Bounds.Width, border.Bounds.Height)
                     .TransformToAABB(borderMatrix.Value);
+                // 组件行/整行正在播放合成器 Offset 动画时，布局矩阵已是动画终点；
+                // 用上一帧合成矩阵把玻璃带修正到文字当前实际所在位置。
+                shape = ApplyCompositedAnimation(border, shape, reference, referenceServer,
+                    ref _measuredAnimationDelta);
                 var bg = border.Background;
                 var bgTxt = bg switch
                 {
@@ -1006,6 +1244,8 @@ public sealed partial class LiquidGlassSurface : Control
 
             var rect = new Rect(0, 0, container.Bounds.Width, container.Bounds.Height)
                 .TransformToAABB(matrix.Value);
+            rect = ApplyCompositedAnimation(container, rect, reference, referenceServer,
+                ref _measuredAnimationDelta);
             list.Add(new GlassRect(rect.X, rect.Y, rect.Width, rect.Height, radius, BandId: BandIdOf(container)));
         }
 
@@ -1846,6 +2086,39 @@ public sealed partial class LiquidGlassSurface : Control
         }
 
         _layoutTextDirty = true;
+        // 文本/组件布局一旦变化，宿主文字与新宽度已经立即生效；玻璃若等到下一次
+        // 250ms 巡检才测量，就会在中间一段时间与文字错位。这里立即补做一拍几何同步。
+        RequestImmediateTick();
+    }
+
+    /// <summary>宿主窗口被移动（拖动、贴边、分辨率/位置重排）时立即同步玻璃位置。</summary>
+    private void OnHostWindowPositionChanged(object? sender, PixelPointEventArgs e)
+    {
+        RequestImmediateTick();
+    }
+
+    /// <summary>
+    /// 合并同一 UI 帧内的布局/窗口位置变化，在下一帧渲染前补做一次 OnTick。
+    /// 不能直接同步调用：LayoutUpdated 发生在宿主布局过程中，此时测量会再次触发布局。
+    /// </summary>
+    private void RequestImmediateTick()
+    {
+        if (_immediateTickQueued || _timer == null)
+        {
+            return;
+        }
+
+        _immediateTickQueued = true;
+        Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+        {
+            _immediateTickQueued = false;
+            if (_timer == null)
+            {
+                return;
+            }
+
+            OnTick(this, EventArgs.Empty);
+        }, Avalonia.Threading.DispatcherPriority.Normal);
     }
 
     /// <summary>
@@ -3820,12 +4093,12 @@ public sealed partial class LiquidGlassSurface : Control
     {
         try
         {
-            if (!TryBuildFrame(rects, out var pxI, out var bands, out var bstyle))
+            if (!TryBuildFrame(rects, out var pxI, out var bands, out var bstyle, out var hostPx))
             {
                 return 0;
             }
 
-            return _backdrop!.Update(pxI, bands, bstyle);
+            return _backdrop!.Update(pxI, bands, bstyle, hostPx);
         }
         catch (Exception ex)
         {
@@ -3848,7 +4121,7 @@ public sealed partial class LiquidGlassSurface : Control
                 return 0;
             }
 
-            if (!TryBuildFrame(rects, out var pxI, out var bands, out var bstyle))
+            if (!TryBuildFrame(rects, out var pxI, out var bands, out var bstyle, out _))
             {
                 return 0;
             }
@@ -3932,12 +4205,13 @@ public sealed partial class LiquidGlassSurface : Control
     /// 组装一帧玻璃的像素矩形、玻璃带与材质参数（DComp 与 CPU 两条路径共用）。
     /// </summary>
     private bool TryBuildFrame(List<GlassRect> rects, out System.Drawing.Rectangle pxI,
-        out List<GlassLayer> bands, out BackdropStyle bstyle)
+        out List<GlassLayer> bands, out BackdropStyle bstyle, out System.Drawing.Rectangle hostPx)
     {
         pxI = default;
         bands = new List<GlassLayer>();
         bstyle = default;
-        if (!TryGetScreenRect(out var px))
+        hostPx = default;
+        if (!TryGetScreenRect(out var px, out hostPx))
         {
             return false;
         }
@@ -3999,15 +4273,18 @@ public sealed partial class LiquidGlassSurface : Control
         return true;
     }
 
-    private bool TryGetScreenRect(out Avalonia.Rect rect)
+    private bool TryGetScreenRect(out Avalonia.Rect rect, out System.Drawing.Rectangle hostPx)
     {
         rect = default;
+        hostPx = default;
         var top = TopLevel.GetTopLevel(this);
         var hwnd = top?.TryGetPlatformHandle()?.Handle ?? IntPtr.Zero;
         if (top == null || hwnd == IntPtr.Zero || !Win32.GetWindowRect(hwnd, out var wrc))
         {
             return false;
         }
+
+        hostPx = new System.Drawing.Rectangle(wrc.Left, wrc.Top, wrc.Right - wrc.Left, wrc.Bottom - wrc.Top);
 
         var tl0 = this.TranslatePoint(new Point(0, 0), top) ?? default;
         var tl64 = this.TranslatePoint(new Point(64, 64), top) ?? new Point(64, 64);

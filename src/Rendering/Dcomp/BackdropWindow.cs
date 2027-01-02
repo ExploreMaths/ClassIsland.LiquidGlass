@@ -334,6 +334,13 @@ internal sealed class BackdropWindow : IDisposable
     private int _screenTexHeight;
 
     private Rectangle _rect;
+    // 玻璃矩形相对宿主窗口矩形的偏移/尺寸差（在同一 UI 快照里成对计算，避免拿错时刻的宿主位置）。
+    // 帧循环每轮据此直接把玻璃窗口贴到宿主当前位置，宿主拖动时不再等下一次 UI 巡检。
+    private int _hostRelX;
+    private int _hostRelY;
+    private int _hostRelW;
+    private int _hostRelH;
+    private bool _hasHostRel;
     private BackdropStyle _params;
     private GlassLayer[] _bands = Array.Empty<GlassLayer>();
     private bool _dirty = true;
@@ -653,7 +660,8 @@ internal sealed class BackdropWindow : IDisposable
         return trimmed;
     }
 
-    public int Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters)
+    public int Update(Rectangle rectPx, IReadOnlyList<GlassLayer> bands, BackdropStyle parameters,
+        Rectangle hostRect = default)
     {
         if (_paramsLogged++ == 0)
         {
@@ -678,6 +686,19 @@ internal sealed class BackdropWindow : IDisposable
                 {
                     if (capped[i] != _bands[i]) { bandsChanged = true; break; }
                 }
+            }
+
+            if (hostRect.Width > 0 && hostRect.Height > 0)
+            {
+                _hostRelX = rectPx.X - hostRect.X;
+                _hostRelY = rectPx.Y - hostRect.Y;
+                _hostRelW = rectPx.Width - hostRect.Width;
+                _hostRelH = rectPx.Height - hostRect.Height;
+                _hasHostRel = true;
+            }
+            else
+            {
+                _hasHostRel = false;
             }
 
             if (rectPx != _rect || parameters != _params || bandsChanged || wasHidden)
@@ -951,6 +972,8 @@ internal sealed class BackdropWindow : IDisposable
             bool dirty;
             bool visible;
             int version;
+            int hostRelX, hostRelY, hostRelW, hostRelH;
+            bool hasHostRel;
             lock (_gate)
             {
                 rect = _rect;
@@ -960,6 +983,31 @@ internal sealed class BackdropWindow : IDisposable
                 visible = _visible;
                 _dirty = false;
                 version = _paramVersion;
+                hostRelX = _hostRelX;
+                hostRelY = _hostRelY;
+                hostRelW = _hostRelW;
+                hostRelH = _hostRelH;
+                hasHostRel = _hasHostRel;
+            }
+
+            // 宿主窗口移动时帧循环直接跟随：宿主文本窗口由 Avalonia 移动后，玻璃窗口若只等
+            // UI 巡检（非自适应预设 250ms）才更新位置，中间会明显与文字错位。
+            if (hasHostRel && _below != IntPtr.Zero && GetWindowRect(_below, out var hostNowNative))
+            {
+                var hostNow = new Rectangle(hostNowNative.Left, hostNowNative.Top,
+                    hostNowNative.Right - hostNowNative.Left, hostNowNative.Bottom - hostNowNative.Top);
+                if (hostNow.Width > 0 && hostNow.Height > 0)
+                {
+                    var followed = new Rectangle(
+                        hostNow.X + hostRelX, hostNow.Y + hostRelY,
+                        hostNow.Width + hostRelW, hostNow.Height + hostRelH);
+                    if (followed != rect)
+                    {
+                        rect = followed;
+                        // 位置变了就必须重画/上屏，不能因本轮无新桌面帧或指针帧跳过。
+                        dirty = true;
+                    }
+                }
             }
 
             // 帧循环自身也校验原生宿主窗口显隐（Window.Hide / 最小化 / 窗口销毁），
